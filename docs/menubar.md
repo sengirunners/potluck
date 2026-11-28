@@ -331,7 +331,7 @@ start at login, as the old one may have.
 
 ### First run, from an app that carries a release
 
-An app built with a release in it (`POTLUCK_BUNDLE_RELEASE`, below; the release's `Potluck.zip` is one, its `Potluck-Menu.zip` is not)
+An app built with a release in it (`POTLUCK_BUNDLE_RELEASE`, below; the release's `Potluck.zip` and `Potluck-unsigned.zip` are, its `Potluck-Menu.zip` is not)
 can install Potluck on a Mac that has none. When it starts and finds no potluck, nor any record of a
 Potluck daemon whose program is still there, it runs the `install.sh` in it on the
 release in it (`--from <release> --no-modify-path`): the terminal's installer, which checks the manifest's signature
@@ -425,4 +425,14 @@ When Apple's keys are set up ([release-keys.md](release-keys.md#apples-signing-k
 
 `scripts/ci/publish-app.sh` uploads it under another name and renames it only when GitHub holds all of it. A failure in
 any of this leaves the release as it is and opens an issue. While the keys are not set up, or signing fails, the app is
-ad hoc signed as `build.sh` left it.
+ad hoc signed as `build.sh` left it, and `app.yml` adds it to the release as `Potluck-unsigned.zip` instead: the same
+app with the release in it, by a name that says it is not signed. It is the zip that potluck.sh and the README link to
+while signing is off.
+
+### Opening the unsigned app
+
+A Mac refuses an app that Apple has not signed when it came from a browser: macOS 15 and later has no right-click
+shortcut for it. The one step is to double-click Potluck, and when macOS says it cannot verify the app, open System
+Settings, Privacy & Security, scroll to the message about Potluck and press "Open Anyway", then confirm with the login
+password. That is asked once; the app opens normally afterwards. Older macOS also accepts right-click, Open. A copy that
+`install.sh --menubar` puts in place was not downloaded by a browser, so it is not asked at all.

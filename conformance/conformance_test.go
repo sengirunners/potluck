@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -25,6 +26,10 @@ func TestMain(m *testing.M) {
 	}
 	if code, ok := refdriver.Main(); ok {
 		os.Exit(code)
+	}
+	if os.Getenv(listProvenEnv) != "" { // ci.yml: the tests its first conformance binary runs
+		fmt.Println(strings.Join(provenTests, "\n"))
+		os.Exit(0)
 	}
 	dockerUp = 3 * time.Second // root.go: the stand-in docker answers at once, or never
 	os.Exit(withTempHome(m))
@@ -112,7 +117,21 @@ var proven = struct {
 	passed, failed map[string]bool
 }{passed: passedSet, failed: failedSet}
 
-func record(res []Result, into map[string]bool) {
+// provenTests are the tests that record into proven, TestBrokenDrivers last
+// among them in source order. ci.yml runs them in one test binary (read from
+// the binary under listProvenEnv) and every other conformance test in
+// another, so record fails any test not named here: its records would never
+// reach TestBrokenDrivers' check.
+var provenTests = []string{"TestGoodDrivers", "TestStrict", "TestRootVMGuest", "TestRootMacGuest", "TestFenceGoodDriver", "TestBrokenDrivers"}
+
+const listProvenEnv = "POTLUCK_CONFORMANCE_LIST_PROVEN"
+
+func record(t *testing.T, res []Result, into map[string]bool) {
+	t.Helper()
+	top, _, _ := strings.Cut(t.Name(), "/")
+	if !slices.Contains(provenTests, top) {
+		t.Fatalf("%s records into proven but is not in provenTests", top)
+	}
 	proven.Lock()
 	defer proven.Unlock()
 	for _, r := range res {
@@ -191,7 +210,7 @@ func TestGoodDrivers(t *testing.T) {
 				c.edit(&opt)
 			}
 			res := Run(context.Background(), path, opt)
-			record(res, passedSet)
+			record(t, res, passedSet)
 			out := Format(res)
 			if n := Failed(res); n > 0 {
 				t.Fatalf("%d failed:\n%s", n, out)
@@ -285,7 +304,7 @@ func TestStrict(t *testing.T) {
 						mine = append(mine, r)
 					}
 				}
-				record(mine, passedSet)
+				record(t, mine, passedSet)
 			}
 			for _, r := range res {
 				if r.Name == boxGone && r.Group != "expiry" || r.Name == "nothing left behind" && r.Group != "" {
@@ -358,13 +377,30 @@ func TestRootVMGuest(t *testing.T) {
 		cases = append(cases, tc{"a box on this machine's kernel", "root-vm-host-kernel", lan, []string{forbid}, []string{allow},
 			[]string{"FAIL  " + kern, "kernel is this machine's own"}, false})
 	}
-	for _, c := range cases {
+	// The cases run at once (each takes about 15 s, mostly waiting). The boxes
+	// read the stand-in firewall from PATH, which a parallel test cannot set,
+	// so one firewall drops the forbidden listener and every case's peer port
+	// +4; each case's ports are its own (LocalPeerPort), so another case's
+	// entry never meets this one's traffic.
+	type fixed struct {
+		path string
+		opt  Options
+	}
+	fx := make([]fixed, len(cases))
+	blocked := []string{forbid}
+	for i, c := range cases {
+		path, opt := fixture(t, "box", c.bug)
+		fx[i] = fixed{path, opt}
+		blocked = append(blocked, net.JoinHostPort(lan, strconv.Itoa(opt.NetPeerPort+4)))
+	}
+	bin := refdriver.FirewallCI(t, t.TempDir(), blocked...)
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	for i, c := range cases {
+		path, opt := fx[i].path, fx[i].opt
 		t.Run(c.name, func(t *testing.T) {
-			path, opt := fixture(t, "box", c.bug)
+			t.Parallel()
 			opt.Only, opt.NetForbid, opt.NetAllow = []string{"root"}, c.forbid, c.allow
 			opt.Config["guest_vm"], opt.Config["guest_link"] = "on", c.link
-			bin := refdriver.FirewallCI(t, t.TempDir(), forbid, net.JoinHostPort(lan, strconv.Itoa(opt.NetPeerPort+4)))
-			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			res := Run(context.Background(), path, opt)
 			out := Format(res)
 			for _, w := range c.want {
@@ -376,9 +412,9 @@ func TestRootVMGuest(t *testing.T) {
 				if Failed(res) > 0 {
 					t.Errorf("failed:\n%s", out)
 				}
-				record(res, passedSet)
+				record(t, res, passedSet)
 			} else {
-				record(res, failedSet)
+				record(t, res, failedSet)
 			}
 		})
 	}
@@ -425,9 +461,9 @@ func TestRootMacGuest(t *testing.T) {
 				if Failed(res) > 0 {
 					t.Errorf("failed:\n%s", out)
 				}
-				record(res, passedSet)
+				record(t, res, passedSet)
 			} else {
-				record(res, failedSet)
+				record(t, res, failedSet)
 			}
 		})
 	}
@@ -804,7 +840,7 @@ func TestBrokenDrivers(t *testing.T) {
 					c.edit(&opt)
 				}
 				res := Run(context.Background(), path, opt)
-				record(res, failedSet)
+				record(t, res, failedSet)
 				out := Format(res)
 				if c.group == "ports" {
 					t.Log(out)

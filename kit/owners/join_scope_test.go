@@ -104,6 +104,7 @@ func TestScopedJoinCappedByGrant(t *testing.T) {
 			t.Fatalf("%s %s/%s: %+v %v, want %s in %s", machine, area, role, out, err, wantRole, wantArea)
 		}
 	}
+	logins := map[int64]string{carl.ID: "carlexample", ana.ID: "ana", bob.ID: "bob"}
 	refused := func(who int64, machine, area, role string) string {
 		t.Helper()
 		x.gh.Approver(who, 0)
@@ -112,6 +113,11 @@ func TestScopedJoinCappedByGrant(t *testing.T) {
 		if !isErr || e.Code != api.CodeForbidden || !strings.Contains(e.Message, "no grant for you") {
 			t.Fatalf("%s %s/%s: %v, want the one refusal", machine, area, role, err)
 		}
+		// The hint is the joiner's own: their login and what they asked for.
+		if want := "grant @" + logins[who] + " " + role + " orchid/" + area; !strings.HasSuffix(e.Hint, want) {
+			t.Fatalf("%s %s/%s: hint %q, want it to end %q", machine, area, role, e.Hint, want)
+		}
+		e.Hint = ""
 		b, _ := json.Marshal(e)
 		return string(b)
 	}

@@ -24,6 +24,10 @@ Install on macOS or Linux:
 curl -fsSL https://raw.githubusercontent.com/sengirunners/potluck/main/install.sh | sh
 ```
 
+On a Mac you can instead download the Mac app, with no Terminal: https://github.com/sengirunners/potluck/releases/latest/download/Potluck-unsigned.zip
+
+Apple hasn't signed the Mac app yet, so macOS asks once. Unzip it and double-click Potluck. When macOS says it can't verify the app, open System Settings, Privacy & Security, scroll down to the message about Potluck, press Open Anyway and enter your password.
+
 Free and open source (Apache-2.0) · macOS and Linux. Code: https://github.com/sengirunners/potluck
 
 ## Got an invite code?

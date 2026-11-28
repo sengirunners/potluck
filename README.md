@@ -70,7 +70,15 @@ curl -fsSL https://raw.githubusercontent.com/sengirunners/potluck/main/install.s
 
 macOS and Linux, no Go needed. The script puts `potluck`, its drivers, `potluck-conformance` and `potluck-e2b` in `~/.local/bin`. If that is not on
 your PATH, it adds one line to your shell's startup file (`~/.zshrc` on a Mac), so a new terminal finds `potluck`
-(`--no-modify-path` leaves startup files alone). Other ways to install, and what the script checks:
+(`--no-modify-path` leaves startup files alone).
+
+On a Mac you can instead [**download the Mac app**](https://github.com/sengirunners/potluck/releases/latest/download/Potluck-unsigned.zip)
+(`Potluck-unsigned.zip`): it installs Potluck and shows the setup steps in a window, so no Terminal is needed. Apple has
+not signed it yet, so macOS asks once before it opens it. Unzip it and double-click Potluck. When macOS says it cannot
+verify the app, open System Settings, then Privacy & Security, scroll down to the message about Potluck, press
+**Open Anyway** and confirm with your password ([docs/menubar.md](docs/menubar.md#opening-the-unsigned-app)).
+
+Other ways to install, and what the script checks:
 
 | You want | Do this |
 | --- | --- |
@@ -79,6 +87,7 @@ your PATH, it adds one line to your shell's startup file (`~/.zshrc` on a Mac), 
 | A release you downloaded | `sh install.sh --from <dir>` ([docs/install.md](docs/install.md)) |
 | A given release | `sh install.sh --version potluck-main-<12 hex>` |
 | What the script checks | the release signature, with macOS's own `ssh-keygen` or OpenSSL 3, before anything runs ([docs/install.md](docs/install.md#what-is-checked)) |
+| The Mac app, no Terminal (not signed by Apple yet) | [Download the Mac app](https://github.com/sengirunners/potluck/releases/latest/download/Potluck-unsigned.zip), then "Open Anyway" once (above) |
 | The Mac menu bar item (not Developer ID signed yet) | `sh install.sh --menubar` on a Mac ([docs/menubar.md](docs/menubar.md)) |
 | Later releases | `potluck upgrade`, or once a day: `potluck upgrade enable` |
 | To build from source | `go build -o ~/bin/ ./cmd/potluck ./cmd/potluck-driver-tart ./cmd/potluck-conformance` |

@@ -357,8 +357,10 @@
         <svg viewBox="0 0 16 16" aria-hidden="true"><path fill="currentColor" d="M8 0a8 8 0 0 0-2.53 15.59c.4.07.55-.17.55-.38v-1.33c-2.23.48-2.7-1.07-2.7-1.07-.36-.92-.89-1.17-.89-1.17-.73-.5.05-.49.05-.49.8.06 1.23.83 1.23.83.72 1.22 1.87.87 2.33.66.07-.52.28-.87.5-1.07-1.78-.2-3.65-.89-3.65-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82a7.6 7.6 0 0 1 4 0c1.53-1.03 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.28.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48v2.2c0 .21.15.46.55.38A8 8 0 0 0 8 0z"/></svg>
         Code on GitHub
       </a>
+      <a class="btn line" href="https://github.com/sengirunners/potluck/releases/latest/download/Potluck-unsigned.zip" id="mac-app">Download the Mac app</a>
       <a class="btn line" href="#how">How it works</a>
     </div>
+    <p class="fine" id="mac-app-step"><b>Mac app:</b> Apple hasn't signed it yet, so macOS asks once. Unzip it and double-click Potluck. When macOS says it can't verify the app, open System Settings, Privacy &amp; Security, scroll down to the message about Potluck, press <b>Open Anyway</b> and enter your password.</p>
     <p class="fine">Free and open source (Apache-2.0) · macOS and Linux</p>
   </div>
 </section>
@@ -946,7 +948,7 @@ Stop and ask me before anything that needs a password, a sign-in or deleting fil
       <div>
         <p class="step">Step 3</p>
         <h3>Leo wants his Mac back</h3>
-        <p>A Mac works for the team only while its owner is away: when Leo touches the keyboard or trackpad, the job on his MacBook ends, and nothing new starts until it has been idle for five minutes (<code>potluck host --reclaim-idle-s</code> changes that; <code>0</code> shares all the time). When he wants the machine back for good, he winds it down: jobs running now finish (up to 30 minutes by default) and no new ones start. Or he stops them now. <code>potluck host set auto</code> puts it back to normal. The picture shows a Mac set to share all the time (<code>--reclaim-idle-s 0</code>); by default, touching the trackpad would already have ended those jobs. The release carries a menu bar item for this: <code>sh install.sh --menubar</code> installs it (it isn't signed by Apple yet, so a copy downloaded in a browser needs a right-click, Open; <code>docs/menubar.md</code>). Without it, it's one command.</p>
+        <p>A Mac works for the team only while its owner is away: when Leo touches the keyboard or trackpad, the job on his MacBook ends, and nothing new starts until it has been idle for five minutes (<code>potluck host --reclaim-idle-s</code> changes that; <code>0</code> shares all the time). When he wants the machine back for good, he winds it down: jobs running now finish (up to 30 minutes by default) and no new ones start. Or he stops them now. <code>potluck host set auto</code> puts it back to normal. The picture shows a Mac set to share all the time (<code>--reclaim-idle-s 0</code>); by default, touching the trackpad would already have ended those jobs. The release carries a menu bar item for this: <code>sh install.sh --menubar</code> installs it (it isn't signed by Apple yet, so a copy downloaded in a browser needs Open Anyway in System Settings, Privacy &amp; Security; <code>docs/menubar.md</code>). Without it, it's one command.</p>
         <pre class="cmd"><span class="ln" data-mb-cmd="wind"><span class="p">$</span> potluck host set drain    <span class="c"># wind down</span></span><span class="ln" data-mb-cmd="stop"><span class="p">$</span> potluck host set closed   <span class="c"># stop now</span></span><span class="ln" data-mb-cmd="keep"><span class="p">$</span> potluck host set auto     <span class="c"># keep lending</span></span></pre>
       </div>
     </li>

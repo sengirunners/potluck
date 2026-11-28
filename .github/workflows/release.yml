@@ -12,9 +12,10 @@
 # (starts app.yml, which makes Potluck.zip, so that Apple's notary never holds this workflow's lock) and signreport (an
 # issue while signing fails).
 #
-# programs, sign, try and startapp run only with the repository variable POTLUCK_APPLE_SIGNING "on", and only on a push.
-# Off, pick says so, the app ships ad hoc signed, the programs as built, and there is no Potluck.zip. A failure in any
-# of them never blocks a release: it ships the same way, or without the app. Apple's keys are only in the potluck-apple
+# programs, sign and try run only with the repository variable POTLUCK_APPLE_SIGNING "on", and only on a push. Off,
+# pick says so, the app ships ad hoc signed, the programs as built, and app.yml adds Potluck-unsigned.zip, the ad hoc
+# app by a name that says so, in place of Potluck.zip (startapp starts it for every release, and says which kind). A
+# failure in any of them never blocks a release: it ships the same way, or without the app. Apple's keys are only in the potluck-apple
 # environment (main alone); here only sign names it, on a GitHub-hosted Mac, and it runs no code of the picked commit,
 # only sign.sh and signing-keychain.sh of this workflow's own commit. Setup and what can read what: docs/release-keys.md.
 #
@@ -106,7 +107,7 @@ jobs:
           if [[ "${{ steps.pick.outputs.skip }}" != true ]]; then
             echo "go=true" >> "$GITHUB_OUTPUT"
             if [[ "$APPLE" != on ]]; then
-              echo "::notice::Apple signing is not set up (POTLUCK_APPLE_SIGNING): the app ships ad hoc signed and there is no Potluck.zip (docs/release-keys.md)"
+              echo "::notice::Apple signing is not set up (POTLUCK_APPLE_SIGNING): the app ships ad hoc signed, as Potluck-unsigned.zip rather than Potluck.zip (docs/release-keys.md)"
             elif [[ "$EVENT" == push ]]; then
               echo "apple=on" >> "$GITHUB_OUTPUT"
             fi
@@ -469,11 +470,12 @@ jobs:
               fi
             done
 
-  # Potluck.zip is made by app.yml, in its own time: a release never waits for the notary of the one before it.
+  # The app's zip is made by app.yml, in its own time: a release never waits for the notary of the one before it.
+  # Potluck.zip when the release is signed, Potluck-unsigned.zip when it is not.
   startapp:
-    name: start Potluck.zip
+    name: start the app's zip
     needs: [pick, release]
-    if: ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.signed == 'true' }}
+    if: ${{ !cancelled() && needs.release.result == 'success' }}
     runs-on: ubuntu-slim
     permissions:
       actions: write
@@ -483,7 +485,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           SHA: ${{ needs.pick.outputs.sha }}
-        run: gh workflow run app.yml --ref main -f "sha=$SHA"
+          KIND: ${{ needs.release.outputs.signed == 'true' && 'signed' || 'unsigned' }}
+        run: gh workflow run app.yml --ref main -f "sha=$SHA" -f "kind=$KIND"
         shell: bash
 
   # A release whose signing failed still ships and looks green: one issue while that is so, closed by the next that is
@@ -506,7 +509,8 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RESULT: ${{ needs.startapp.result == 'success' && 'success' || 'failure' }}
+          # startapp now starts for an unsigned release too, so it passing says nothing of the signing.
+          RESULT: ${{ needs.release.outputs.signed == 'true' && needs.startapp.result == 'success' && 'success' || 'failure' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
         run: bash scripts/ci/failing-issue.sh "Signing the Mac app and programs failing" "$RESULT" "$URL" "Building and signing Potluck.app and the Mac programs, or starting the app workflow (the release is out, and its notes say whether it is signed)"

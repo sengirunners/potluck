@@ -52,8 +52,12 @@ func (s *Service) workflowLimit(ctx context.Context, cl workflowSource, installa
 	if err != nil {
 		return fallback("workflow source unavailable")
 	}
-	// For these events the workflow is at GITHUB_SHA. PRs have distinct code
-	// and workflow revisions; REST does not expose the caller workflow SHA.
+	// For these events the workflow is at GITHUB_SHA, the run's head SHA. A
+	// pull_request run takes its workflow from the merge commit GitHub made
+	// when the event fired, which no REST or GraphQL field we found names
+	// (the run, its check suite and its workflow file all give the PR head).
+	// Reading the head's or today's merge's file could give a job less time
+	// than GitHub does, so these use the fallback.
 	switch source.Event {
 	case "push", "workflow_dispatch":
 	default:
@@ -89,31 +93,43 @@ func (s *Service) workflowLimit(ctx context.Context, cl workflowSource, installa
 	if yaml.Unmarshal(body, &doc) != nil || len(doc.Jobs) == 0 {
 		return fallback("workflow jobs cannot be read")
 	}
-	selected := ""
+	// The candidates are every job GitHub could have shown as jc.Name: a
+	// literal name (or the key) equal to it; a matrix job's literal name
+	// followed by GitHub's " (values)" suffix; a name with an expression, or
+	// an empty one, which may show as anything. jc is one of this file's
+	// jobs, so a single candidate is it; more than one is a guess the broker
+	// refuses. The rule assumes GitHub never shortens a name it shows.
+	// A name with an expression is taken only as the file's one job: beside
+	// other jobs, a display GitHub shortened or spelled in a way this rule
+	// does not foresee would leave it the one candidate wrongly.
+	var candidates []string
+	dynamic := false
 	for key, j := range doc.Jobs {
 		if j.Uses.Kind != 0 {
 			return fallback("reusable workflow identity is unresolved")
 		}
-		if j.Strategy.Kind != 0 {
-			return fallback("matrix job identity is unresolved")
-		}
 		name := key
 		if j.Name.Kind != 0 {
-			if j.Name.Kind != yaml.ScalarNode || j.Name.Tag != "!!str" || strings.Contains(j.Name.Value, "${{") {
-				return fallback("dynamic job name is unresolved")
+			if j.Name.Kind != yaml.ScalarNode || j.Name.Tag != "!!str" || j.Name.Value == "" || strings.Contains(j.Name.Value, "${{") {
+				candidates = append(candidates, key)
+				dynamic = true
+				continue
 			}
 			name = j.Name.Value
 		}
-		if name == jc.Name {
-			if selected != "" {
-				return fallback("job display name is ambiguous")
-			}
-			selected = key
+		if name == jc.Name || j.Strategy.Kind != 0 && strings.HasPrefix(jc.Name, name+" (") && strings.HasSuffix(jc.Name, ")") {
+			candidates = append(candidates, key)
 		}
 	}
-	if selected == "" {
+	switch {
+	case dynamic && (len(candidates) > 1 || len(doc.Jobs) > 1):
+		return fallback("dynamic job name is unresolved")
+	case len(candidates) > 1:
+		return fallback("job display name is ambiguous")
+	case len(candidates) == 0:
 		return fallback("job display name does not identify a workflow job")
 	}
+	selected := candidates[0]
 	timeout := doc.Jobs[selected].Timeout
 	if timeout.Kind == 0 {
 		return fallback("workflow omits timeout-minutes")

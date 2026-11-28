@@ -12,7 +12,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -240,7 +239,6 @@ func (a *app) askForJoin(req api.JoinRequest, r api.JoinResponse) (api.JoinReque
 	}
 	if g := r.GitHub; g != nil {
 		if req.Login == "" {
-			a.showSkipped(a.host.Stderr, r.Skipped)
 			who := "tailnet owner " + g.Owner
 			switch {
 			case g.Owner == "" && req.Code != "":
@@ -269,31 +267,35 @@ func (a *app) askForJoin(req api.JoinRequest, r api.JoinResponse) (api.JoinReque
 	return req, false, nil
 }
 
-// showSkipped lists the machines a join with no code did not use, and why.
-func (a *app) showSkipped(w io.Writer, skipped []api.JoinSkipped) {
-	for _, k := range skipped {
-		fmt.Fprintf(w, "%s: skipped %s: %s\n", a.name(), k.Machine, k.Reason)
-	}
-}
-
-// pickAuthority is the person's choice of authority for a join with no
+// pickAuthority (skipped machines are named only when the person must choose by --from) is the person's choice of authority for a join with no
 // code: any machine can claim to be one, so even a sole answer is shown
 // with its node's tailnet owner and confirmed on a terminal; elsewhere
 // --from must name it.
 func (a *app) pickAuthority(proj string, r api.JoinResponse, terminal bool, in io.Reader, msg io.Writer) (string, error) {
-	a.showSkipped(msg, r.Skipped)
 	var names []string
 	for _, x := range r.Authorities {
 		names = append(names, fmt.Sprintf("%s (tailnet owner %s)", x.Machine, x.Owner))
 	}
 	if len(r.Authorities) != 1 || !terminal {
-		return "", fmt.Errorf("machines that run GitHub logins for %s: %s; choose one: %s", proj, strings.Join(names, ", "), a.cmd("join "+proj+" --from <machine>"))
+		var skipped []string // the choice is the person's: say who did not answer
+		for _, k := range r.Skipped {
+			skipped = append(skipped, k.Machine+": "+k.Reason)
+		}
+		more := ""
+		if len(skipped) > 0 {
+			more = " (skipped " + strings.Join(skipped, "; ") + ")"
+		}
+		return "", fmt.Errorf("machines that run GitHub logins for %s: %s%s; choose one: %s", proj, strings.Join(names, ", "), more, a.cmd("join "+proj+" --from <machine>"))
 	}
 	x := r.Authorities[0]
 	fmt.Fprintf(msg, "%s: join %s at %s (tailnet owner %s)? [y/N] ", a.name(), proj, x.Machine, x.Owner)
 	line, _ := bufio.NewReader(in).ReadString('\n')
 	if ans := strings.ToLower(strings.TrimSpace(line)); ans != "y" && ans != "yes" {
-		return "", errors.New("not joined")
+		why := fmt.Sprintf("you answered %q", ans)
+		if ans == "" {
+			why = "no answer was given"
+		}
+		return "", fmt.Errorf("not joined: declined (%s); rerun and answer y, or run %s", why, a.cmd("join "+proj+" --from "+x.Machine))
 	}
 	return x.Machine, nil
 }

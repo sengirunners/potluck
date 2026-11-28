@@ -15,11 +15,19 @@ host lifetime checks.
 
 For push and workflow_dispatch runs, the broker reads the workflow file at the
 run's immutable head SHA. It uses a literal positive integer `timeout-minutes`
-when a unique static job key or literal `name` identifies the job. It refuses to
-guess when names compete, a matrix or reusable workflow appears, or the name or
-timeout uses an expression. PR workflow revision identity is also unresolved:
-the run's code SHA does not prove the workflow revision. Other events currently
-use the fallback too. These cases print the reason in `limit_source`.
+when exactly one job could carry GitHub's name for the job: its static key or
+literal `name`, or, for a job with a `strategy`, that name followed by GitHub's
+matrix suffix (`Compile (linux, 1)`). A job whose name uses an expression, or
+is empty, could carry any name, so it counts only when it is the file's one
+job. The broker refuses to guess when names compete, a reusable workflow
+appears, or the timeout uses an expression (`${{ matrix.minutes }}` too).
+
+pull_request runs use the fallback: GitHub takes their workflow from the merge
+commit it made when the event fired, and no REST or GraphQL field we found
+names that commit (the run, its check suite and its workflow file all give the
+PR head). The head's file, or today's merge's, can differ from it, and reading
+either could give a job less time than GitHub does. Other events use the
+fallback too. These cases print the reason in `limit_source`.
 
 The fallback is `potluck runners set job_ttl_s <seconds>` (3600 when unset),
 changed live for the next job. A workflow that omits timeout-minutes uses this

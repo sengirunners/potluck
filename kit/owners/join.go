@@ -128,10 +128,42 @@ func orGrant(role string) string {
 
 // noGrant is the one refusal for an unknown project, a project with no
 // GitHub grants, a project that is not a team project and no grant for
-// this account: the same bytes but for what the joiner typed.
-func noGrant(ref string) error {
-	return api.Errorf(api.CodeForbidden, "no grant for you in %q on this authority", ref).
-		WithHint("the project's owner runs: " + config.Command("grant", "@<your GitHub login> member <project>"))
+// this account: the same bytes but for what the joiner typed. Its hint
+// names the approving account's login and what the join asked for, both
+// the joiner's own, so it tells no project apart.
+func noGrant(l *login, acc Account) *api.Error {
+	role, target := l.role, l.project
+	if role == "" {
+		role = api.RoleMember
+	}
+	if l.area != "" {
+		target += "/" + l.area
+	}
+	return api.Errorf(api.CodeForbidden, "no grant for you in %q on this authority", l.project).
+		WithHint("the project's owner runs: " + config.Command("grant", "@"+acc.Login, role, target))
+}
+
+// refuse is noGrant, saying so when the identity this account is linked to
+// already holds a grant in the project another way (an invite, a grant to
+// the identity; never one a GitHub join made, by its source): a GitHub join
+// takes only GitHub grants. That person already reads the project, so the
+// note tells a stranger nothing.
+func (s *Service) refuse(ctx context.Context, l *login, acc Account, pid string) error {
+	e := noGrant(l, acc)
+	var name, rel, area string
+	if err := s.d.Store.Registry().QueryRowContext(ctx, `SELECT i.name, g.relation, g.area FROM owner_links l
+		JOIN grants g ON g.subject = l.identity JOIN identities i ON i.id = l.identity
+		WHERE l.account = ? AND g.project = ? AND g.created_by NOT LIKE 'github:% grant:%' ORDER BY l.linked, l.identity, g.area != '', g.area LIMIT 1`, acc.ID, pid).Scan(&name, &rel, &area); err != nil {
+		return e
+	}
+	what := l.project
+	if area != "" {
+		what += "/" + area
+	}
+	e.Message += fmt.Sprintf(": GitHub @%s is linked to %s, which is %s of %s another way (an invite or a grant to %s), and a GitHub join takes only GitHub grants",
+		acc.Login, name, rel, what, name)
+	e.Hint += ", or makes a code for " + name + ": " + config.Command("invite", l.project, "--as", name)
+	return e
 }
 
 // admit runs when the joining node collects the outcome: the grant, the
@@ -144,15 +176,15 @@ func (s *Service) admit(ctx context.Context, l *login, acc Account) (api.RedeemR
 	}
 	p, ok := s.d.Projects.Lookup(l.project)
 	if !ok || !s.d.Projects.IsTeam(p.ID) {
-		return api.RedeemResponse{}, noGrant(l.project)
+		return api.RedeemResponse{}, noGrant(l, acc)
 	}
 	scoped := l.area != "" || l.role != ""
 	if l.area != "" && !s.d.Projects.HasArea(p.ID, l.area) {
-		return api.RedeemResponse{}, noGrant(l.project)
+		return api.RedeemResponse{}, s.refuse(ctx, l, acc, p.ID)
 	}
 	role, from, err := s.grantFor(ctx, p.ID, acc, l.orgs, scoped, l.area)
 	if err != nil || role == "" || role == "none" {
-		return api.RedeemResponse{}, noGrant(l.project)
+		return api.RedeemResponse{}, s.refuse(ctx, l, acc, p.ID)
 	}
 	area := from.area
 	if scoped {
@@ -160,7 +192,7 @@ func (s *Service) admit(ctx context.Context, l *login, acc Account) (api.RedeemR
 		// reach it: asking for more than they give is the one refusal.
 		if l.role != "" {
 			if authz.Max(authz.Relation(role), authz.Relation(l.role)) != authz.Relation(role) {
-				return api.RedeemResponse{}, noGrant(l.project)
+				return api.RedeemResponse{}, s.refuse(ctx, l, acc, p.ID)
 			}
 			role = l.role
 		}

@@ -1,11 +1,14 @@
-# Potluck.zip: the Mac app with a published release in it, Developer ID signed, notarized and stapled, added to that
-# release (docs/menubar.md, "How the release builds it"). release.yml starts this after it publishes a signed release.
+# The Mac app with a published release in it, added to that release (docs/menubar.md, "How the release builds it").
+# release.yml starts this after it publishes a release, saying which kind (the input `kind`):
+#   signed    Potluck.zip: Developer ID signed, notarized and stapled. release.yml asks for it when it signed that release.
+#   unsigned  Potluck-unsigned.zip: ad hoc signed as build.sh leaves it, and named so that nobody takes it for the other.
+#             Every other release gets this one, so a Mac can have the app while Apple signing is off (docs/release-keys.md).
 # It is not part of that workflow, so a slow notary delays no release; what it fails at leaves the release as it is, and
 # opens an issue. A run can be re-run. A newer release's run replaces one that still waits.
 #
-# fullapp builds the app and runs the released commit's code, with no Apple secret and a read-only token. notarize holds
-# Apple's keys (environment potluck-apple, main alone) and runs only sign.sh and signing-keychain.sh of this workflow's
-# own commit. publishapp can write to the release, holds no Apple secret and runs only publish-app.sh.
+# fullapp builds the app and runs the released commit's code, with no Apple secret and a read-only token. notarize
+# (signed only) holds Apple's keys (environment potluck-apple, main alone) and runs only sign.sh and signing-keychain.sh
+# of this workflow's own commit. publishapp can write to the release, holds no Apple secret and runs only publish-app.sh.
 name: app
 on:
   workflow_dispatch:
@@ -14,13 +17,19 @@ on:
         description: the released commit (release.yml fills this in; a run started by a person does nothing)
         required: true
         type: string
+      kind:
+        description: "signed (Developer ID, notarized: Potluck.zip) or unsigned (ad hoc: Potluck-unsigned.zip); release.yml fills this in"
+        required: true
+        type: choice
+        options: [signed, unsigned]
 permissions:
   contents: read
 concurrency:
   group: potluck-app
   cancel-in-progress: false
 jobs:
-  # Only release.yml starts this: Apple's keys sign what a push to main released, nothing a person chose.
+  # Only release.yml starts this: Apple's keys sign what a push to main released, nothing a person chose, and only it
+  # says which kind the release gets.
   check:
     name: the release
     if: github.ref == 'refs/heads/main' && github.repository == 'sengirunners/potluck' && github.actor == 'github-actions[bot]'
@@ -32,15 +41,23 @@ jobs:
       sha: ${{ steps.it.outputs.sha }}
       version: ${{ steps.it.outputs.version }}
       tag: ${{ steps.it.outputs.tag }}
+      kind: ${{ steps.it.outputs.kind }}
+      asset: ${{ steps.it.outputs.asset }}
     steps:
       - id: it
         env:
           SHA: ${{ inputs.sha }}
+          KIND: ${{ inputs.kind }}
         shell: bash
         run: |
           set -euo pipefail
           [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || { echo "not a commit"; exit 1; }
-          { echo "sha=$SHA"; echo "version=main-${SHA:0:12}"; echo "tag=potluck-main-${SHA:0:12}"; } >> "$GITHUB_OUTPUT"
+          case "$KIND" in
+            signed) asset=Potluck.zip ;;
+            unsigned) asset=Potluck-unsigned.zip ;;
+            *) echo "kind is signed or unsigned"; exit 1 ;;
+          esac
+          { echo "sha=$SHA"; echo "version=main-${SHA:0:12}"; echo "tag=potluck-main-${SHA:0:12}"; echo "kind=$KIND"; echo "asset=$asset"; } >> "$GITHUB_OUTPUT"
 
   # Potluck.zip: the app with the release just published in it, for a Mac with no potluck. Built after the release,
   # from its own assets, so what it carries is what everyone else installs.
@@ -102,6 +119,7 @@ jobs:
   notarize:
     name: sign and notarize Potluck.zip
     needs: [check, fullapp]
+    if: needs.check.outputs.kind == 'signed'
     runs-on: macos-latest
     environment: potluck-apple
     permissions:
@@ -164,10 +182,14 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  # Checks the zip as a stranger's Mac would, on a Mac that never had the key, then adds it to the release.
+  # Checks the zip as a stranger's Mac would, on a Mac that never had the key, then adds it to the release. The
+  # unsigned kind has no notarize job: it takes fullapp's zip, which only a notarize that was skipped may leave.
   publishapp:
-    name: publish Potluck.zip
-    needs: [check, notarize]
+    name: publish the app
+    needs: [check, fullapp, notarize]
+    if: >-
+      ${{ !cancelled() && needs.check.result == 'success' && needs.fullapp.result == 'success' &&
+      (needs.notarize.result == 'success' || (needs.notarize.result == 'skipped' && needs.check.outputs.kind == 'unsigned')) }}
     runs-on: macos-latest
     permissions:
       contents: write
@@ -183,31 +205,49 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: potluck-app
+          name: ${{ needs.check.outputs.kind == 'signed' && 'potluck-app' || 'potluck-fullapp' }}
           path: ${{ runner.temp }}/in
       - name: check the app
+        id: checked
+        env:
+          KIND: ${{ needs.check.outputs.kind }}
         shell: bash
         run: |
           set -euo pipefail
           t="$RUNNER_TEMP/check"
           mkdir "$t"
-          ditto -x -k "$RUNNER_TEMP/in/Potluck.zip" "$t"
+          if [[ "$KIND" == signed ]]; then zip="$RUNNER_TEMP/in/Potluck.zip"; else zip="$RUNNER_TEMP/in/unsigned.zip"; fi
+          ditto -x -k "$zip" "$t"
           app="$t/Potluck.app"
           codesign --verify --deep --strict "$app"
-          codesign -dvv "$app" 2>&1 | grep '^Authority=Developer ID Application'
-          xcrun stapler validate "$app"
-          spctl --assess -t exec -vv "$app" 2>&1 | tee "$t/said"
-          grep -q 'source=Notarized Developer ID' "$t/said"
+          if [[ "$KIND" == signed ]]; then
+            codesign -dvv "$app" 2>&1 | grep '^Authority=Developer ID Application'
+            xcrun stapler validate "$app"
+            spctl --assess -t exec -vv "$app" 2>&1 | tee "$t/said"
+            grep -q 'source=Notarized Developer ID' "$t/said"
+          else
+            # What Potluck-unsigned.zip says it is: ad hoc, no Developer ID, no links, both CPUs.
+            codesign -dvv "$app" 2>&1 | tee "$t/said"
+            grep -q '^Signature=adhoc' "$t/said"
+            if grep -q '^Authority=' "$t/said"; then echo "::error::signed with an identity: it is not what Potluck-unsigned.zip says"; exit 1; fi
+            links=$(find "$app" -type l)
+            [[ -z "$links" ]] || { echo "::error::links in the app: $links"; exit 1; }
+            archs=$(lipo -archs "$app/Contents/MacOS/PotluckMenu")
+            [[ " $archs " == *" arm64 "* && " $archs " == *" x86_64 "* ]]
+          fi
+          echo "zip=$zip" >> "$GITHUB_OUTPUT"
       - name: publish
         id: publish
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.check.outputs.tag }}
+          ASSET: ${{ needs.check.outputs.asset }}
+          ZIP: ${{ steps.checked.outputs.zip }}
         shell: bash
-        run: bash scripts/ci/publish-app.sh "$TAG" "$RUNNER_TEMP/in/Potluck.zip"
+        run: bash scripts/ci/publish-app.sh "$TAG" "$ZIP" "$ASSET"
 
-  # One issue while Potluck.zip fails, closed by the next that is published (a yanked release says nothing).
+  # One issue while the app's zip fails, closed by the next that is published (a yanked release says nothing).
   report:
     name: report a failed Potluck.zip
     needs: [check, publishapp]
@@ -231,4 +271,4 @@ jobs:
           RESULT: ${{ needs.publishapp.result == 'success' && 'success' || 'failure' }}
           URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         shell: bash
-        run: bash scripts/ci/failing-issue.sh "Potluck.zip failing" "$RESULT" "$URL" "Building, notarizing or publishing Potluck.zip (the release itself is out, without it)"
+        run: bash scripts/ci/failing-issue.sh "Potluck.zip failing" "$RESULT" "$URL" "Building, notarizing or publishing the Mac app's zip, Potluck.zip or Potluck-unsigned.zip (the release itself is out, without it)"

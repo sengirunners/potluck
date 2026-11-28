@@ -29,6 +29,8 @@ type hooks struct {
 	gates    []RequestGate
 	notify   []Notifier
 	sessions func() *SessionHooks
+	// projectParts are the modules' project pack parts (projectpart.go).
+	projectParts []ProjectPart
 }
 
 type healthPart struct {

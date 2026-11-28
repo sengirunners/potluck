@@ -195,8 +195,8 @@ func TestAfterJoinRunsForATeamProject(t *testing.T) {
 }
 
 // A sole authority is still shown with its tailnet owner and confirmed on a
-// terminal; elsewhere, and with several, --from must name it. Skipped
-// machines are listed with why.
+// terminal; elsewhere, and with several, --from must name it. A blank
+// answer says it declined and how to answer; skipped machines stay quiet.
 func TestPickAuthority(t *testing.T) {
 	a := newApp(Host{Prefix: "supper", Stdout: io.Discard, Stderr: io.Discard, Client: func() (*client.Client, *config.Config, error) { return nil, nil, nil }})
 	one := api.JoinResponse{Authorities: []api.JoinAuthority{{Machine: "evil", Owner: "mallory@example.com"}},
@@ -206,7 +206,7 @@ func TestPickAuthority(t *testing.T) {
 		t.Fatalf("yes: %q %v", m, err)
 	}
 	if !strings.Contains(msg.String(), "supper: join harbor at evil (tailnet owner mallory@example.com)? [y/N]") ||
-		!strings.Contains(msg.String(), "supper: skipped plain: runs no GitHub logins") {
+		strings.Contains(msg.String(), "skipped") { // an authority answered: no noise about the rest
 		t.Fatalf("prompt %q", msg.String())
 	}
 	for what, tc := range map[string]struct {
@@ -218,6 +218,8 @@ func TestPickAuthority(t *testing.T) {
 		m, err := a.pickAuthority("harbor", tc.r, tc.terminal, strings.NewReader(tc.in), &bytes.Buffer{})
 		if err == nil {
 			t.Errorf("%s: picked %q", what, m)
+		} else if what == "enter" && (!strings.Contains(err.Error(), "no answer was given") || !strings.Contains(err.Error(), "join harbor --from evil")) {
+			t.Errorf("enter: %v", err)
 		} else if what == "several" && !strings.Contains(err.Error(), "supper join harbor --from <machine>") {
 			t.Errorf("several: %v", err)
 		}

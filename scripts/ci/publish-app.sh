@@ -2,15 +2,17 @@
 # Adds Potluck.zip to a published release, whole or not at all: it is uploaded under another name, read back, and only
 # then given its own. GitHub renames an asset in one step, so nobody can download a part of it.
 #
-# usage: scripts/ci/publish-app.sh TAG ZIP
-# A Potluck.zip the release already has stays as it is. A release that is gone, a draft or yanked (a prerelease) gets
-# none. Neither is a failure; GITHUB_OUTPUT gets published=true when the release has it. The caller has checked the zip (Developer ID, notarized, stapled).
+# usage: scripts/ci/publish-app.sh TAG ZIP [NAME]
+# NAME is the asset's name: Potluck.zip (the default, the Developer ID signed and notarized app) or Potluck-unsigned.zip
+# (the ad hoc signed one, which app.yml makes while Apple signing is off). An asset of that name the release already
+# has stays as it is. A release that is gone, a draft or yanked (a prerelease) gets none. Neither is a failure; GITHUB_OUTPUT gets published=true when the release has it. The caller has checked the zip
+# (for Potluck.zip: Developer ID, notarized, stapled; for Potluck-unsigned.zip: ad hoc signed, so that what it is called is true).
 # Needs gh and jq, GH_TOKEN with contents: write, and GH_REPO.
 set -euo pipefail
 
-usage="usage: publish-app.sh TAG ZIP"
-tag="${1:?$usage}" zip="${2:?$usage}"
-name=Potluck.zip
+usage="usage: publish-app.sh TAG ZIP [Potluck.zip|Potluck-unsigned.zip]"
+tag="${1:?$usage}" zip="${2:?$usage}" name="${3:-Potluck.zip}"
+case "$name" in Potluck.zip | Potluck-unsigned.zip) ;; *) echo "publish-app: $usage" >&2; exit 1 ;; esac
 part=Potluck-upload.zip # never a name anything downloads
 [[ -f "$zip" ]] || { echo "publish-app: no $zip" >&2; exit 1; }
 sum=$( (sha256sum "$zip" 2>/dev/null || shasum -a 256 "$zip") | cut -d' ' -f1)

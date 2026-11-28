@@ -281,6 +281,44 @@ func TestJoinRefusalIsUniform(t *testing.T) {
 			t.Fatalf("refusals differ:\n%s\n%s", bodies[0], b)
 		}
 	}
+	// The hint is a line to run: the approving login and the project typed.
+	if !strings.Contains(bodies[0], "grant @eve member X") || strings.Contains(bodies[0], "<") {
+		t.Fatalf("the hint names no real login and project: %s", bodies[0])
+	}
+}
+
+// An account linked to an identity that is already in the project another
+// way (here a grant to the identity) is told so: a GitHub join takes only
+// GitHub grants. Linked to one in another project, it is the one refusal.
+func TestJoinRefusalSaysAnotherWayIn(t *testing.T) {
+	x := newOX(t, "Iv1.fakeclient")
+	ctx := context.Background()
+	teamProject(t, x, "orchid")
+	teamProject(t, x, "bare")
+	ana, _ := x.gh.AddUser("ana", "User")
+	acc := owners.Account{ID: "github:" + jsonNum(ana.ID), Login: "ana", Kind: owners.KindUser}
+	if err := owners.LinkNow(x.svc, ctx, x.identity(t, "anna", "", ""), acc); err != nil {
+		t.Fatal(err)
+	}
+	x.identity(t, "anna", "orchid", "member")
+	refusal := func(project string) *api.Error {
+		t.Helper()
+		x.gh.Approver(ana.ID, 0)
+		_, err := carlNode(x).join(t, project, "anas-mac")
+		e, ok := err.(*api.Error)
+		if !ok || e.Code != api.CodeForbidden || !strings.Contains(e.Message, "no grant for you") {
+			t.Fatalf("%s: %v, want the refusal", project, err)
+		}
+		return e
+	}
+	e := refusal("orchid")
+	if !strings.Contains(e.Message, "@ana is linked to anna, which is member of orchid another way") ||
+		!strings.Contains(e.Hint, "grant @ana member orchid") || !strings.Contains(e.Hint, "invite orchid --as anna") {
+		t.Fatalf("the refusal does not say anna is in already: %+v", e)
+	}
+	if e := refusal("bare"); strings.Contains(e.Message, "anna") || strings.Contains(e.Hint, "anna") {
+		t.Fatalf("a project anna is not in names her: %+v", e)
+	}
 }
 
 // A join acts only when the node collects: GitHub's answer alone creates

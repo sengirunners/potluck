@@ -24,6 +24,9 @@
 //	holders   integrator (services.go): AddHolderCheck/HolderLive, whether
 //	          an address holding something is live (the session module
 //	          answers for sessions; run targets renew boxes it holds)
+//	projectParts integrator (projectpart.go): AddProjectPart, each
+//	          module's registry.db rows for one project in a project
+//	          pack (zm-8fkk.3; zm's coverage test lists the tables)
 //
 // Every service method that returns data to a caller takes the caller's
 // *authz.Subject (never optional). Daemon-internal calls pass

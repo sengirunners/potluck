@@ -57,7 +57,7 @@ func TestFenceGoodDriver(t *testing.T) {
 	fenceAliasNet(&opt)
 	opt.NetMulticast = true
 	res := Run(context.Background(), path, opt)
-	record(res, passedSet)
+	record(t, res, passedSet)
 	out := Format(res)
 	if strings.Contains(out, "SKIP  "+multicastCheck+": not proven:") {
 		refdriver.NotHere(t, "no multicast datagram from here reaches this machine:\n"+out)

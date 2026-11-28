@@ -1,6 +1,7 @@
 package runners_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -22,22 +23,33 @@ func TestWorkflowLimitThroughBroker(t *testing.T) {
 	for _, c := range []struct {
 		name, event, yaml, wantSource string
 		ttl                           int
+		display                       string // GitHub's job name; "Compile" when empty
 	}{
-		{"literal job key", "workflow_dispatch", "jobs:\n  Compile:\n    timeout-minutes: 12\n", "Compile", 720},
-		{"duplicate literal names", "push", "jobs:\n  a:\n    name: Compile\n    timeout-minutes: 12\n  b:\n    name: Compile\n    timeout-minutes: 15\n", "ambiguous", 3000},
-		{"matrix identity", "push", "jobs:\n  build:\n    name: Compile\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n", "matrix", 3000},
-		{"reusable workflow", "push", "jobs:\n  build:\n    uses: acme/other/.github/workflows/ci.yml@main\n", "reusable", 3000},
-		{"omitted workflow timeout", "push", "jobs:\n  build:\n    name: Compile\n", "omits timeout-minutes", 3000},
-		{"literal custom name", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n    runs-on: pool:sa\n", "build", 720},
-		{"expression", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: ${{ inputs.minutes }}\n", "expression", 3000},
-		{"ambiguous PR source", "pull_request", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n", "pull_request", 3000},
-		{"competing dynamic name", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n  other:\n    name: ${{ matrix.name }}\n    timeout-minutes: 30\n", "dynamic", 3000},
+		{"literal job key", "workflow_dispatch", "jobs:\n  Compile:\n    timeout-minutes: 12\n", "Compile", 720, ""},
+		{"duplicate literal names", "push", "jobs:\n  a:\n    name: Compile\n    timeout-minutes: 12\n  b:\n    name: Compile\n    timeout-minutes: 15\n", "ambiguous", 3000, ""},
+		{"matrix leg by literal name", "push", "jobs:\n  build:\n    name: Compile\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n", "job build", 720, "Compile (1)"},
+		{"matrix leg by job key", "push", "jobs:\n  Compile:\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n  lint:\n    timeout-minutes: 5\n", "job Compile", 720, "Compile (linux, 1)"},
+		{"matrix leg with an expression name, the file's one job", "push", "jobs:\n  build:\n    name: go ${{ matrix.go }}\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n", "job build", 720, "go 1"},
+		{"matrix leg with an expression name beside another job", "push", "jobs:\n  build:\n    name: go ${{ matrix.go }}\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n  lint:\n    timeout-minutes: 60\n", "dynamic", 3000, "go 1"},
+		{"matrix leg whose name a literal job also has", "push", "jobs:\n  build:\n    name: Compile\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n  other:\n    name: Compile (1)\n    timeout-minutes: 30\n", "ambiguous", 3000, "Compile (1)"},
+		{"two matrix jobs, one name the other's prefix", "push", "jobs:\n  a:\n    name: Test\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n  b:\n    name: Test (slow)\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 30\n", "ambiguous", 3000, "Test (slow) (1)"},
+		{"literal job without a timeout competes with a matrix leg", "push", "jobs:\n  build:\n    name: Compile\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n  other:\n    name: Compile (1)\n", "ambiguous", 3000, "Compile (1)"},
+		{"empty name beside another job", "push", "jobs:\n  a:\n    name: \"\"\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 60\n  b:\n    name: a\n    timeout-minutes: 1\n", "dynamic", 3000, "a"},
+		{"suffix on a job without a matrix", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n", "does not identify", 3000, "Compile (1)"},
+		{"matrix timeout expression", "push", "jobs:\n  build:\n    name: Compile\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: ${{ matrix.go }}\n", "expression", 3000, "Compile (1)"},
+		{"pull_request matrix leg", "pull_request", "jobs:\n  build:\n    name: Compile\n    strategy:\n      matrix:\n        go: [1, 2]\n    timeout-minutes: 12\n", "workflow revision is unresolved for pull_request", 3000, "Compile (1)"},
+		{"reusable workflow", "push", "jobs:\n  build:\n    uses: acme/other/.github/workflows/ci.yml@main\n", "reusable", 3000, ""},
+		{"omitted workflow timeout", "push", "jobs:\n  build:\n    name: Compile\n", "omits timeout-minutes", 3000, ""},
+		{"literal custom name", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n    runs-on: pool:sa\n", "build", 720, ""},
+		{"expression", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: ${{ inputs.minutes }}\n", "expression", 3000, ""},
+		{"ambiguous PR source", "pull_request", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n", "workflow revision is unresolved for pull_request", 3000, ""},
+		{"competing dynamic name", "push", "jobs:\n  build:\n    name: Compile\n    timeout-minutes: 12\n  other:\n    name: ${{ matrix.name }}\n    timeout-minutes: 30\n", "dynamic", 3000, ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			f := pinned(t, "a")
 			f.gh.mu.Lock()
 			f.gh.workflow[980] = fmt.Sprintf(`{"id":980,"event":%q,"path":".github/workflows/ci.yml","head_sha":%q,"repository":{"full_name":"acme/app"},"head_repository":{"full_name":"acme/app"}}`, c.event, strings.Repeat("a", 40))
-			f.gh.jobNames[9980] = "Compile"
+			f.gh.jobNames[9980] = cmp.Or(c.display, "Compile")
 			f.gh.contents = c.yaml
 			f.gh.mu.Unlock()
 			f.serveOn(t, 9980, 980, "a")

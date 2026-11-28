@@ -66,11 +66,21 @@ jobs:
       # The whole suite runs on every PR and on main; internal/layers checks the layer rule and that nothing
       # here depends on zm.
       #
-      # Two go test runs at once. The conformance package alone took 15 of this job's 16 minutes at go test's
-      # default -parallel (the core count, 4): its drivers mostly wait on shell scripts and deadlines, so it runs at
-      # -parallel 16 in one go test while every other package runs in a second, the slowest of them listed first so
-      # none starts last and runs alone (a package missing from that list only starts later; go test refuses a name
-      # that is no package). The step fails if either fails.
+      # Several go test runs at once. A package's top-level tests run one at a time in its test binary, and the
+      # slow packages' tests mostly wait on shell scripts, sleeps and deadlines, so the job is as long as its
+      # slowest binary. So:
+      # - conformance runs as two binaries at -parallel 16. The first runs provenTests (conformance_test.go, read
+      #   from the test binary): every test that records which checks a good driver passes or a broken one fails,
+      #   and TestBrokenDrivers, which ends by requiring each passed check to be failed by some broken driver; that
+      #   check needs them in one binary. record fails a test not in that list, and the step fails if a name in it
+      #   lists no test. The second runs every other conformance test (-skip the same names).
+      # - vmhost and runners each run as three binaries and scripts/release as two (its install end-to-end test is
+      #   most of it), their tests dealt out by name (scripts/ci/test-shards.sh).
+      # - every other package runs in one more go test, the slowest of them listed first so none starts last and
+      #   runs alone (a package missing from that list only starts later; go test refuses a name that is no
+      #   package).
+      # Each binary's lines come as they are written, each starting with its name, so a timeout or a cancel still
+      # shows them; the step fails if any fails.
       - name: go test
         # umask 022: the runner's shell has 077, under which boxcp's TestDirRoundTrip fails (the reference box's
         # tar extracts through the umask). It fails the same way in zm under 077 and passes in zm's CI.
@@ -82,29 +92,43 @@ jobs:
           export GOCACHE="$(go env GOCACHE)" GOMODCACHE="$(go env GOMODCACHE)" GOPATH="$(go env GOPATH)" \
             HOME="$tmp/home" ZM_HOME="$tmp/zm"
           mod=github.com/sengirunners/potluck
-          slow="$mod/vmhost $mod/runners $mod/scripts/release $mod/runtarget $mod/kit/owners"
-          rest=$(go list ./... | grep -vxF "$mod/conformance")
-          for p in $slow; do rest=$(printf '%s\n' "$rest" | grep -vxF "$p"); done
+          sharded="$mod/conformance $mod/vmhost $mod/runners $mod/scripts/release"
+          slow="$mod/runtarget $mod/cli $mod/kit/owners"
+          rest=$(go list ./...)
+          for p in $sharded $slow; do rest=$(printf '%s\n' "$rest" | grep -vxF "$p"); done
           [ "$(printf '%s\n' "$rest" | wc -l)" -gt 10 ] || { echo "go list named too few packages"; exit 1; }
-          # conformance's lines come as they are written, each starting "conformance: ", so a timeout or a cancel
-          # still shows them.
-          # Under pipefail the pipeline's status is go test's, and waiting on it waits for sed's last line too.
-          # Each run also writes go test -json (every test's pass, fail or skip) for the improvement loop's merge step,
-          # uploaded below as go-test-json; the log stays go test's own (scripts/ci/go-test-json.sh).
-          scripts/ci/go-test-json.sh "$GITHUB_WORKSPACE/go-test-conformance.json" -timeout 30m -parallel 16 ./conformance/ 2>&1 | sed -u 's/^/conformance: /' &
-          conf=$!
+          go test -c -o "$tmp/conformance.test" ./conformance/
+          proven=$(POTLUCK_CONFORMANCE_LIST_PROVEN=1 "$tmp/conformance.test")
+          listed=$("$tmp/conformance.test" -test.list .)
+          [ -n "$proven" ] && [ -n "$listed" ] || { echo "conformance listed no proven tests or no tests"; exit 1; }
+          for n in $proven; do printf '%s\n' "$listed" | grep -qxF "$n" || { echo "conformance lists no $n"; exit 1; }; done
+          proven="^($(echo $proven | tr ' ' '|'))\$"
+          # Under pipefail a pipeline's status is go test's, and waiting on it waits for sed's last line too.
+          # Each run also writes go test -json (every test's pass, fail or skip) for the improvement loop's merge
+          # step, uploaded below as go-test-json; the log stays go test's own (scripts/ci/go-test-json.sh).
+          pids=""
+          run() { # run NAME GO-TEST-ARGS...: one go test in the background, its lines prefixed "NAME: "
+            name=$1; shift
+            scripts/ci/go-test-json.sh "$GITHUB_WORKSPACE/go-test-$name.json" -timeout 30m "$@" 2>&1 | sed -u "s/^/$name: /" &
+            pids="$pids $!"
+          }
+          run conformance -parallel 16 -run "$proven" ./conformance/
+          run conformance-rest -parallel 16 -skip "$proven" ./conformance/
+          for ps in vmhost:3 runners:3 scripts/release:2; do
+            p=${ps%:*} n=${ps#*:} i=0
+            while read -r re; do i=$((i + 1)); run "${p##*/}-$i" -run "$re" "./$p/"; done < <(scripts/ci/test-shards.sh "./$p/" "$n")
+            [ "$i" -eq "$n" ] || { echo "$p: $i shards, want $n"; exit 1; }
+          done
           code=0
           scripts/ci/go-test-json.sh "$GITHUB_WORKSPACE/go-test.json" -timeout 30m $slow $rest || code=$?
-          wait "$conf" || code=$?
+          for pid in $pids; do wait "$pid" || code=$?; done
           exit "$code"
       - if: ${{ always() }}
         continue-on-error: true # a report for a person and the loop to read; a full storage quota must not red the run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: go-test-json
-          path: |
-            go-test.json
-            go-test-conformance.json
+          path: go-test*.json
           if-no-files-found: ignore
           retention-days: 30
   # Conformance as a report: potluck-conformance against potluck-driver-local (scripts/ci/conformance-report.sh), its

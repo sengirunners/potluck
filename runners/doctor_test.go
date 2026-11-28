@@ -202,8 +202,8 @@ func TestDoctorFaults(t *testing.T) {
 		{name: "On is read as on", check: 10, workflow: strings.ReplaceAll(goodDoctorWorkflow, "on: push", "On: issues"), status: "fail", text: "issues"},
 		{name: "no on", check: 8, workflow: strings.ReplaceAll(goodDoctorWorkflow, "on: push\n", ""), status: "fail", text: "no `on` key"},
 		{name: "timeout expression", check: 11, workflow: strings.ReplaceAll(goodDoctorWorkflow, "10", "${{ inputs.minutes }}"), status: "warn", text: "expression is unresolved"},
-		{name: "matrix job's timeout is not used", check: 11, workflow: strings.ReplaceAll(goodDoctorWorkflow, "    steps:", "    strategy:\n      matrix:\n        go: [1, 2]\n    steps:"), status: "warn", text: "matrix"},
-		{name: "another job's matrix", check: 11, workflow: goodDoctorWorkflow + "  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        go: [1, 2]\n    steps:\n      - run: echo ok\n", status: "warn", text: "matrix"},
+		{name: "matrix job's timeout is used", check: 11, workflow: strings.ReplaceAll(goodDoctorWorkflow, "    steps:", "    strategy:\n      matrix:\n        go: [1, 2]\n    steps:"), status: "pass", text: "passed"},
+		{name: "another job's matrix leaves the timeout used", check: 11, workflow: goodDoctorWorkflow + "  test:\n    runs-on: ubuntu-latest\n    strategy:\n      matrix:\n        go: [1, 2]\n    steps:\n      - run: echo ok\n", status: "pass", text: "passed"},
 		{name: "pull request runs get job_ttl_s", check: 11, workflow: strings.ReplaceAll(goodDoctorWorkflow, "on: push", "on: [push, pull_request]"), status: "warn", text: "on pull_request"},
 		{name: "timeout past job_ttl_s is honoured", check: 11, workflow: strings.ReplaceAll(goodDoctorWorkflow, "10", "600"), status: "pass", text: "passed"},
 		{name: "job waits in partially running workflow", check: 16, waiting: true, status: "fail", text: "never told"},
@@ -827,16 +827,16 @@ func TestDoctorPoolAsleepMac(t *testing.T) {
 	}
 }
 
-// Checks 11 and 12 use the broker's runtime limit (workflowLimit): where it
-// gives job_ttl_s instead of timeout-minutes (a matrix in the file, a pull
-// request run), placement asks for job_ttl_s.
+// Checks 11 and 12 use the broker's runtime limit (workflowLimit): a matrix
+// job's timeout-minutes counts like any other's; where it gives job_ttl_s
+// instead (a pull request run), placement asks for job_ttl_s.
 func TestDoctorLimitIsTheBrokers(t *testing.T) {
 	long := strings.ReplaceAll(goodDoctorWorkflow, "timeout-minutes: 10", "timeout-minutes: 600")
 	for _, tt := range []struct {
 		name, workflow, check12 string
 	}{
 		{"literal timeout past the host's cap", long, "fail"},
-		{"matrix", strings.ReplaceAll(long, "    steps:", "    strategy:\n      matrix:\n        go: [1, 2]\n    steps:"), "pass"},
+		{"matrix", strings.ReplaceAll(long, "    steps:", "    strategy:\n      matrix:\n        go: [1, 2]\n    steps:"), "fail"},
 		{"pull request", strings.ReplaceAll(long, "on: push", "on: pull_request"), "pass"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

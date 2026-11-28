@@ -86,10 +86,12 @@ repository's releases) or hand someone a `--release` directory.
 
 Separate from the release key, and not needed for a release. With them, the release workflow signs the Mac programs
 and `Potluck.app` with a Developer ID certificate, and `.github/workflows/app.yml` then publishes `Potluck.zip`: the app
-with that release in it, signed, notarized by Apple and stapled. `Potluck.zip` is never published otherwise.
+with that release in it, signed, notarized by Apple and stapled. Without them every release still gets the app as a zip,
+by another name: `Potluck-unsigned.zip`, the same app signed ad hoc, which macOS opens only after "Open Anyway" in System
+Settings (below). A release has one of the two, never both.
 
 The repository variable `POTLUCK_APPLE_SIGNING` turns it on (`on`). Without it the release workflow says so and passes,
-nothing of Apple's runs, and the app ships ad hoc signed. Deleting it turns signing off again: the quick way out when
+nothing of Apple's runs, the app ships ad hoc signed, and `app.yml` publishes `Potluck-unsigned.zip`. Deleting it turns signing off again: the quick way out when
 Macs or Apple's services hold up releases (a run that already waits for a Mac must be cancelled; run the workflow again). But a lender's signed app that a later release replaces with an ad hoc one may lose its login item.
 
 They are in the GitHub environment `potluck-apple` of the repository the releases run in:
@@ -149,7 +151,11 @@ and revoked by itself. The two are told apart by `macos/PotluckMenu/sign.sh`; a 
    does, and the release has `Potluck.zip`. While signing fails there is one open issue, "Signing the Mac app and
    programs failing"; while the zip does, "Potluck.zip failing". A failed `app` run can be re-run (all jobs: what they hand on is kept a day). A release whose `sign`
    failed is out unsigned and stays so: do not re-run it, the next push signs. A release started by hand
-   (`workflow_dispatch`) is not signed with Apple's key and has no `Potluck.zip`.
+   (`workflow_dispatch`) is not signed with Apple's key and has `Potluck-unsigned.zip`, not `Potluck.zip`.
+6. **Point the download links at `Potluck.zip`**: the Mac app link on potluck.sh (`site/content/home.md` and
+   `site/public/index.html`, then `npm run build` in `site/`) and the README's "Download the Mac app" line name
+   `Potluck-unsigned.zip`; with signing on, a signed release has no such asset. Say that a downloaded copy now opens
+   with a double-click, and drop the "Open Anyway" step and the word "unsigned" from both.
 
 Keep one offline copy of the private key with the owners, as for the release key. When the certificate expires or the
 team changes, replace `POTLUCK_SIGN_CERT` and `POTLUCK_SIGN_KEY` together. Programs already signed keep working: the
