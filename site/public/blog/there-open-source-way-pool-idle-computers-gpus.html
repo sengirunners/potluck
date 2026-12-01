@@ -1,0 +1,174 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Open-source ways to pool idle computers and GPUs | Potluck</title>
+<meta name="description" content="Yes: BOINC, exo, Petals, Golem and Potluck. Which one fits GPUs, AI models, science work, builds or coding agents, and how to start.">
+<link rel="canonical" href="https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus">
+<meta property="og:site_name" content="Potluck">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Open-source ways to pool idle computers and GPUs | Potluck">
+<meta property="og:description" content="Yes: BOINC, exo, Petals, Golem and Potluck. Which one fits GPUs, AI models, science work, builds or coding agents, and how to start.">
+<meta property="og:url" content="https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus">
+<meta property="og:image" content="https://potluck.sh/og/blog/there-open-source-way-pool-idle-computers-gpus.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="Is there an open-source way to pool idle computers and GPUs with friends?">
+<meta property="article:published_time" content="2026-12-01">
+<meta property="article:modified_time" content="2026-12-01">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Open-source ways to pool idle computers and GPUs | Potluck">
+<meta name="twitter:description" content="Yes: BOINC, exo, Petals, Golem and Potluck. Which one fits GPUs, AI models, science work, builds or coding agents, and how to start.">
+<meta name="twitter:image" content="https://potluck.sh/og/blog/there-open-source-way-pool-idle-computers-gpus.png">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="application/atom+xml" title="Potluck blog" href="/feed.xml">
+<link rel="alternate" type="text/markdown" href="/blog/there-open-source-way-pool-idle-computers-gpus.md">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","@id":"https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus#post","mainEntityOfPage":"https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus","url":"https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus","headline":"Is there an open-source way to pool idle computers and GPUs with friends?","description":"Yes: BOINC, exo, Petals, Golem and Potluck. Which one fits GPUs, AI models, science work, builds or coding agents, and how to start.","datePublished":"2026-12-01","dateModified":"2026-12-01","inLanguage":"en","keywords":"is there an open source way to pool my idle computers and GPUs with friends","image":"https://potluck.sh/og/blog/there-open-source-way-pool-idle-computers-gpus.png","author":{"@id":"https://sengi.run/#organization"},"publisher":{"@type":"Organization","@id":"https://sengi.run/#organization","name":"Sengi","url":"https://sengi.run"},"isPartOf":{"@type":"Blog","@id":"https://potluck.sh/blog#blog","name":"Potluck blog","url":"https://potluck.sh/blog"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Potluck","item":"https://potluck.sh/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://potluck.sh/blog"},{"@type":"ListItem","position":3,"name":"Is there an open-source way to pool idle computers and GPUs with friends?","item":"https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus"}]}]}</script>
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M4 14h24a12 10 0 0 1-24 0z' fill='%23C8402F'/><rect x='13' y='9' width='6' height='3' rx='1.5' fill='%232F6B34'/></svg>">
+<link rel="preload" href="/fonts/newsreader-roman.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/blog.css">
+</head>
+<body class="blog">
+<header class="masthead wrap">
+  <a class="logo" href="/" aria-label="Potluck home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 14h24a12 10 0 0 1-24 0z" fill="#C8402F"/><rect x="13" y="9" width="6" height="3" rx="1.5" fill="#2F6B34"/></svg>
+    Potluck
+  </a>
+  <nav aria-label="Main">
+    <a href="/blog">Blog</a>
+    <a class="sec mezze" href="https://mezze.sh/">Mezze for agents</a>
+    <a class="sec" href="https://sengi.run">Sengi runners</a>
+    <a class="sec" href="https://github.com/sengirunners/potluck">GitHub</a>
+    <a class="btn line" href="/#install">Install</a>
+  </nav>
+</header>
+<main class="wrap">
+<article class="post">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Potluck</a><span aria-hidden="true"> / </span><a href="/blog">Blog</a></nav>
+  <h1>Is there an open-source way to pool idle computers and GPUs with friends?</h1>
+  <p class="meta"><time datetime="2026-12-01">December 1, 2026</time> · by <a href="https://sengi.run">Sengi</a></p>
+  <div class="prose">
+<p><strong>Short answer:</strong> Yes. This post compares five open-source projects, and each one is built for a different kind of pooling. BOINC gives idle CPU and GPU time to science projects. exo and Petals split one large AI model across several machines' GPUs. Golem is a market where people pay each other for compute. Potluck, free under Apache-2.0, pools a team's idle Macs and Linux boxes to run GitHub Actions jobs and coding agents, each in a fresh VM or sandbox. If you want to run a language model on your friends' GPUs, use exo or Petals. Potluck shares CPU cores and RAM, not GPUs (by default a host shares half, its <code>--share</code> setting of 0.5), and caps macOS guests at two per Mac. Potluck is early, and it is made by Sengi, which sells hosted GitHub Actions runners.</p>
+<p>When we asked Claude, ChatGPT and Perplexity this exact question on December 1, 2026 (our own answer-rank check, with web search on), the answers named four projects: BOINC, exo, Petals and Golem. All four are fair answers. This post adds Potluck as a fifth and says which question each one answers.</p>
+<h2 id="pooling-means-three-different-things">&quot;Pooling&quot; means three different things</h2>
+<p>People who ask this usually want one of three things, and the projects split the same way.</p>
+<ol>
+<li><strong>Give spare cycles to someone else's work.</strong> You leave a machine idle and a project sends it tasks. BOINC is the long-running example.</li>
+<li><strong>Run one job that is too big for one machine.</strong> A large language model may not fit in one laptop's memory, so you spread it across several. exo and Petals do this.</li>
+<li><strong>Run many small jobs on whichever machine is free.</strong> CI builds, test runs and coding agents each fit on one machine, but you have more of them than one machine can take. Potluck does this. Golem also places jobs on other people's machines, but as a paid market.</li>
+</ol>
+<p>Pick the category first. A tool built for the second will not run your CI, and a tool built for the third will not hold a model that needs the memory of several laptops.</p>
+<h2 id="the-options-compared">The options compared</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Project</th><th>What the pool runs</th><th>Who sends the work</th><th>Uses GPUs</th><th>Friends-only pool</th></tr></thead>
+<tbody>
+<tr><td>BOINC</td><td>Science project tasks</td><td>Project servers</td><td>Yes, for projects that use them</td><td>Possible, but you run your own project server</td></tr>
+<tr><td>exo</td><td>One AI model split across your devices</td><td>You</td><td>Yes</td><td>Yes, devices you own</td></tr>
+<tr><td>Petals</td><td>Large language models, layers spread over peers</td><td>You</td><td>Yes</td><td>Yes, with a private swarm</td></tr>
+<tr><td>Golem</td><td>Tasks bought and sold on an open market</td><td>Buyers on the network</td><td>Some providers offer them</td><td>Not the main design; payment is in tokens</td></tr>
+<tr><td>Potluck</td><td>GitHub Actions jobs and coding agents, each in a fresh VM or sandbox</td><td>You and the people in your pool</td><td>No, it shares cores and RAM</td><td>Yes, that is the design</td></tr>
+</tbody>
+</table></div>
+<h2 id="boinc-donate-idle-time-to-science">BOINC: donate idle time to science</h2>
+<p>BOINC is the volunteer computing platform behind many research projects. You install the client, pick projects, and your machine works on their tasks when you are not using it. It is mature, runs on most operating systems and can use GPUs for projects that support them.</p>
+<p>Where it needs more work: the tasks come from project servers. If you and your friends want to run your own jobs, you have to set up and run a BOINC project server yourselves, which is a real project. BOINC is a good answer to &quot;how do I give my idle GPU to something useful&quot;, and a heavier answer to &quot;how do my friends and I share machines for our own work&quot;.</p>
+<h2 id="exo-run-one-model-across-your-own-devices">exo: run one model across your own devices</h2>
+<p>exo splits an AI model across several devices you own, such as a few Macs or a Mac and a Linux box, so you can run a model that does not fit on any one of them. It finds devices on your network and serves the model from the group.</p>
+<p>It does one thing well: model inference across machines. It is not a general job runner, so it will not run your test suite or a build.</p>
+<h2 id="petals-share-a-large-language-model-swarm">Petals: share a large language model swarm</h2>
+<p>Petals runs large language models the way file sharing spreads a big file: each peer holds some of the model's layers, and a request passes through the peers in turn. You can join a public swarm or run a private one with friends.</p>
+<p>The cost is the network. Every step of every request crosses machines, so speed depends on the links between peers. Like exo, it is for language models, not general work.</p>
+<h2 id="golem-a-market-for-compute">Golem: a market for compute</h2>
+<p>Golem is a decentralized network where providers rent out compute and requestors pay for it in tokens. It can run general tasks, and some providers offer GPUs.</p>
+<p>For a group of friends it brings more than you may want: a wallet, token payments and an open market of strangers. It fits better when you want to sell spare capacity or buy it from people you do not know.</p>
+<h2 id="potluck-builds-and-coding-agents-on-machines-you-already-own">Potluck: builds and coding agents on machines you already own</h2>
+<p>Potluck is free, open-source software (Apache-2.0) that puts a team's idle Macs and Linux boxes to work. Each job runs in a fresh VM or sandbox. The two kinds of work it targets are GitHub Actions jobs and coding agents. For more on the setup, see <a href="/blog/pool-spare-macs-and-linux-boxes-for-builds-and-agents">pool spare Macs and Linux boxes for builds and agents</a>.</p>
+<p>What it does today:</p>
+<ul>
+<li>One person runs a pool; friends join to run sandboxes, or host to share a machine. Machines reach each other over Tailscale, or over a tunnel you configure.</li>
+<li>A host shares a fraction of its cores and RAM, set with <code>--share</code>. The default is 0.5.</li>
+<li>Sandboxes are available as commands and as an MCP server, so an agent can create and use them directly. See <a href="/blog/give-your-ai-agent-a-sandbox-over-mcp">give your AI agent a sandbox over MCP</a> and the <a href="/agent-sandbox">agent sandbox</a> page.</li>
+<li><code>potluck agent-runner</code> runs a coding-agent vendor's self-hosted runners in fresh sandboxes.</li>
+</ul>
+<p>What is not done yet: a real GitHub Actions job has run through the runner broker by hand, on a Mac with Tart and on a Linux box on another machine with gVisor, but not yet daily in our own CI. Details are on the <a href="/github-actions-runner">GitHub Actions runner</a> page. On Linux, handing a machine back when its owner returns works only as a time window today.</p>
+<p>What it is not: a hosted cloud, a sandbox runtime of its own (it drives Tart, Kata, gVisor and Incus), a scheduler for clusters, or a GPU pool. It runs without Sengi and without a Sengi account. Sengi sells hosted GitHub Actions runners; Potluck is a separate free project.</p>
+<h2 id="what-about-the-gpus">What about the GPUs?</h2>
+<p>If the GPU is the point, Potluck is the wrong tool. It shares cores and RAM for builds and agents. For model work across friends' GPUs, exo (your own devices) and Petals (a swarm of peers) are built for it, and BOINC will put an idle GPU to work on science.</p>
+<p>Some groups will want two tools: one for model inference across GPUs, and one for builds and agent sandboxes.</p>
+<h2 id="trust-what-pooling-with-friends-means">Trust: what pooling with friends means</h2>
+<p>Any pool means running other people's work on your machine, or yours on theirs. For Potluck, the rules are plain:</p>
+<ul>
+<li>The machine that runs a VM can read everything in it, including secrets.</li>
+<li>The machine that runs a pool can read commands and output passing through it.</li>
+<li>Join only a pool whose owner you trust. Use it at your own risk; there are no promises.</li>
+</ul>
+<p>For the host's side, <code>potluck isolation test &lt;size&gt;</code> checks that a box cannot reach the host, its LAN or its tailnet. On the OCI layer the default is no network at all. On a Mac, a sandbox ends when the owner touches the keyboard or pointer, and when an owner takes a machine back, running VMs end and new work is refused.</p>
+<p>Macs have one more rule. Apple's licence allows up to two macOS VMs on a Mac you own, and Potluck caps macOS guests at two per Mac. Lending a macOS guest to your team or invited friends is fine; selling Mac time to the public is not, and neither is pooling iOS Simulator time. This is not legal advice. The <a href="/tart">Tart</a> page covers the Mac side.</p>
+<h2 id="how-to-start-with-potluck">How to start with Potluck</h2>
+<p>Sharing needs Tart on an Apple silicon Mac, or Docker or Podman with Kata or gVisor on Linux. To install on macOS or Linux (no Go needed), fetch the install script, install.sh, from the main branch of the sengirunners/potluck repository on GitHub with curl and pipe it to sh. Then start the daemon:</p>
+<pre><code>potluck daemon --detach
+</code></pre>
+<p>On the machine that will run the pool:</p>
+<pre><code>potluck create friends
+potluck invite ana
+potluck invite carl --host
+</code></pre>
+<p>The first <code>potluck create</code> prints a Tailscale login URL. <code>potluck invite ana</code> makes a code for a friend who runs sandboxes; <code>potluck invite carl --host</code> makes one for a friend who shares a machine.</p>
+<p>A friend who runs sandboxes uses <code>potluck join '&lt;code&gt;'</code>. A friend who shares a machine first checks it with <code>potluck doctor</code> and <code>potluck host --dry-run</code>, then runs <code>potluck host '&lt;code&gt;'</code>. That command checks the machine, pulls the image, runs a quick conformance check per size and joins the pool only when a size passes. <code>potluck host stop</code> stops sharing.</p>
+<p>Try a sandbox:</p>
+<pre><code>potluck sandbox create
+potluck sandbox exec &lt;id&gt; -- uname -a
+potluck sandbox rm &lt;id&gt;
+</code></pre>
+<p>To hand sandboxes to an agent, run <code>potluck --pool friends mcp</code>. The code is on GitHub under sengirunners/potluck.</p>
+<h2 id="questions-people-ask">Questions people ask</h2>
+<h3 id="can-i-pool-gpus-with-friends-using-potluck">Can I pool GPUs with friends using Potluck?</h3>
+<p>No. Potluck shares CPU cores and RAM for builds and coding agents. For GPU work across friends' machines, look at exo or Petals.</p>
+<h3 id="which-open-source-tool-lets-friends-run-a-big-language-model-together">Which open-source tool lets friends run a big language model together?</h3>
+<p>exo splits a model across devices you own, and Petals spreads a model's layers across a swarm of peers, public or private. Both are built for language models rather than general jobs.</p>
+<h3 id="is-boinc-a-way-to-share-computers-with-friends">Is BOINC a way to share computers with friends?</h3>
+<p>BOINC sends your idle time to science projects. To run your own jobs on friends' machines you would need to run your own BOINC project server, which is a sizeable setup.</p>
+<h3 id="do-i-need-to-pay-anyone-to-use-potluck">Do I need to pay anyone to use Potluck?</h3>
+<p>No. Potluck is free and open source under Apache-2.0, and it runs without Sengi and without a Sengi account. Golem, by contrast, is built around paying providers in tokens.</p>
+<h3 id="is-it-safe-to-run-a-friends-jobs-on-my-mac">Is it safe to run a friend's jobs on my Mac?</h3>
+<p>Each job runs in a fresh VM, the sandbox ends when you touch the keyboard or pointer, and <code>potluck isolation test &lt;size&gt;</code> checks that the box cannot reach your host, LAN or tailnet. There are no promises, so share only with people you trust.</p>
+<h3 id="can-potluck-run-my-github-actions-jobs-today">Can Potluck run my GitHub Actions jobs today?</h3>
+<p>A real Actions job has run through the runner broker by hand on a Mac and on a Linux box, but it is not yet used daily in our own CI. Potluck is early, so treat it that way.</p>
+<h3 id="how-many-macos-vms-can-one-mac-lend">How many macOS VMs can one Mac lend?</h3>
+<p>Two. Apple's licence allows up to two macOS VMs on a Mac you own, and Potluck caps macOS guests at that number.</p>
+  </div>
+<aside class="cta" aria-labelledby="cta-h">
+  <h2 id="cta-h">Try Potluck on your own machines</h2>
+  <p>Potluck is free and open source (Apache-2.0). Install it on macOS or Linux:</p>
+  <pre><code>curl -fsSL https://raw.githubusercontent.com/sengirunners/potluck/main/install.sh | sh</code></pre>
+  <p class="actions"><a class="btn solid" href="https://github.com/sengirunners/potluck">Code on GitHub</a> <a class="btn line" href="/">What Potluck does</a></p>
+</aside>
+<nav class="related" aria-labelledby="related-h">
+  <h2 id="related-h">More from Potluck</h2>
+  <ul>
+    <li><a href="/agent-sandbox">A sandbox for AI coding agents on machines you own</a></li>
+    <li><a href="/github-actions-runner">Self-hosted GitHub Actions runner with a fresh VM for every job</a></li>
+    <li><a href="/tart">Tart VMs for CI and agents: what Tart does, its licence, and what Potluck adds</a></li>
+  </ul>
+</nav>
+  <p class="alt"><a href="/blog/there-open-source-way-pool-idle-computers-gpus.md">This post as Markdown</a></p>
+</article>
+</main>
+<footer class="wrap">
+  <span>Potluck is open source under Apache-2.0, made by <a href="https://sengi.run">Sengi</a>. This site has no tracking.</span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/sengirunners/potluck">GitHub</a>
+    <a href="https://github.com/sengirunners/potluck/releases">Releases</a>
+    <a href="/blog">Blog</a>
+    <a href="/#founders">Contact</a>
+    <a href="https://mezze.sh/">Mezze: mail and work items for coding agents</a>
+    <a href="https://sengi.run">Sengi</a>
+  </nav>
+</footer>
+</body>
+</html>

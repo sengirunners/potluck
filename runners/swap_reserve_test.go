@@ -107,7 +107,7 @@ func TestJobGrantSwapWithinARunServesTheOwnerAgainAtOnce(t *testing.T) {
 	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9401-2"))
 	eventually(t, "A's token in its new box", func() bool {
 		all, _ := df.issued()
-		return len(all) == 2 && df.svc.JobSecretsState(ctx, 9401) == "issued"
+		return len(all) == 2 && df.issuedAndMarked(ctx, 9401)
 	})
 	if w := df.boxWrites(); w["box:small/b2"][protocol.SecretNameReady] != "940" {
 		t.Fatalf("box writes %v, want A's new box under run 940's marker", w)

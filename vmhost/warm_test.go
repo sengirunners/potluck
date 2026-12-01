@@ -152,7 +152,22 @@ func TestWarmBoxLeasesAtTheTake(t *testing.T) {
 		t.Errorf("taking a warm box with no room: %v, want unavailable", err)
 	}
 	// A refused take backs the refill off: the box booted at that take is the last (review: churn).
-	waitWarm(t, m, 1)
+	// The take boots its refill on its own call unless the taken box's refusal
+	// lands first (a loaded machine: its supervisor polls every warmPoll), so
+	// one ready box or none; either way none boots after it.
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(50 * time.Millisecond) {
+		d, err := call(t, m, "describe", "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		w, _ := d["warm"].(map[string]any)
+		if w != nil && w["booting"] == float64(0) && (w["ready"] == float64(0) || w["ready"] == float64(1)) {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("warm boxes never settled after a refused take: %v", d["warm"])
+		}
+	}
 	if _, err := call(t, m, "acquire", "", map[string]any{"request_id": "k3", "ttl_s": 60}); code(err) != "unavailable" {
 		t.Errorf("a second take with no room: %v", err)
 	}

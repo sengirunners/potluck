@@ -35,14 +35,14 @@ jobs:
           ROUTING: ${{ vars.CI_ROUTING }}
           ROUTE_LABEL: ${{ vars.CI_ROUTE_LABEL }}
           CAPACITY_URL: ${{ secrets.CI_CAPACITY_URL }}
-          ROUTE_FALLBACK: sengi-standard-4-ubuntu-2404
+          ROUTE_FALLBACK: oncall-pc-potluck-4
         run: scripts/ci/runner-route.sh
   go:
     needs: route
     # A failed or skipped route still runs go, on the fallback.
     if: ${{ !cancelled() }}
     # Four cores: the kit, compute and vmhost packages test beside conformance.
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.label || 'sengi-standard-4-ubuntu-2404' }}
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.label || 'oncall-pc-potluck-4' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7

@@ -123,7 +123,7 @@ CREATE TABLE runners_bounce_reruns (
 const (
 	secretsPlanned = "planned" // the box is guarded to the run; nothing minted
 	secretsIssuing = "issuing" // one issueSecrets holds it and is minting
-	secretsIssued  = "issued"  // every credential and the marker are in the box
+	secretsIssued  = "issued"  // every credential is in the box and recorded; the marker follows
 	secretsFailed  = "failed"  // nothing is left in the box; the hook stops the job
 	secretsEnded   = "ended"   // the job completed: revoked
 )
@@ -544,9 +544,8 @@ func (s *Service) completed(ctx context.Context, job int64) bool {
 }
 
 // issueInto issues grants gs, for job (GitHub's answer for d), into box,
-// the box of row id (claimed issuing by d), then writes marker, the ready
-// marker the box's hook passes d on, and records the row issued. fail
-// revokes and records; a completion while minting revokes what was issued.
+// the box of row id (claimed issuing by d), records the row issued, then writes marker, the
+// ready marker the box's hook passes d on. fail revokes and records; a completion while minting revokes what was issued.
 func (s *Service) issueInto(ctx context.Context, d delivery, owner, id int64, box issuers.Box, gs []computeapi.SecretGrant, job jobrule.Job,
 	marker string, fail func(string)) bool {
 	iss, door := issuers.From(s.d), rt.DoorFrom(s.d)
@@ -564,6 +563,29 @@ func (s *Service) issueInto(ctx context.Context, d delivery, owner, id int64, bo
 			return false
 		}
 	}
+	// Recorded issued BEFORE the marker: the marker is what lets the box's
+	// hook start the job, so a job must never start on credentials this
+	// broker then revokes because the row could not be recorded. A row that
+	// cannot be recorded (or whose job completed meanwhile) revokes and
+	// returns with no marker written: the hook stops the job (bounced or
+	// re-run on a box of its own). A marker that then fails to write is
+	// fail()'s: secretsFailed accepts an issued row.
+	n, err := s.recordIssued(ctx, d, id, box)
+	if err != nil {
+		// Not recorded: fail() revokes, records the row failed (best effort)
+		// and, for a taker, bounces it. No marker: the hook stops the job.
+		fail("recording its box's secrets issued: " + err.Error())
+		return false
+	}
+	if n != 1 {
+		// The job completed while minting (endJobSecrets): what was just
+		// issued must not outlive it.
+		s.logf("runners: job %d completed while its box's secrets were issued; revoking them", d.Job.ID)
+		if err := iss.End(context.WithoutCancel(ctx), box, issuers.EndJobCompleted); err != nil {
+			s.logf("runners: job %d: revoking its box's credentials: %v", owner, err)
+		}
+		return false
+	}
 	if err := door.BoxSecret(ctx, box.Project, box.ID, protocol.SecretNameReady, secrets.NewValue(marker)); err != nil {
 		if errors.Is(err, rt.ErrMaybeDelivered) {
 			fail("the ready marker may have reached the box (its credentials are revoked): " + err.Error())
@@ -572,22 +594,44 @@ func (s *Service) issueInto(ctx context.Context, d delivery, owner, id int64, bo
 		fail("the ready marker: " + err.Error())
 		return false
 	}
-	res, err := s.db().ExecContext(context.WithoutCancel(ctx), `UPDATE runners_job_secrets SET state = ?, handle = ?, holder = ?, updated = ? WHERE id = ? AND state = ?`,
-		secretsIssued, box.ID, d.Job.ID, s.now().Unix(), id, secretsIssuing)
-	if n, _ := rowsOf(res, err); n != 1 {
-		// The job completed while minting (endJobSecrets), or the row could
-		// not be recorded issued: what was just issued must not outlive it.
-		if err != nil {
-			s.logf("runners: job %d: recording its box's secrets issued: %v; revoking them", d.Job.ID, err)
-		} else {
-			s.logf("runners: job %d completed while its box's secrets were issued; revoking them", d.Job.ID)
-		}
-		if err := iss.End(context.WithoutCancel(ctx), box, issuers.EndJobCompleted); err != nil {
-			s.logf("runners: job %d: revoking its box's credentials: %v", owner, err)
-		}
-		return false
-	}
 	return true
+}
+
+// recordIssuedTries bounds recordIssued's tries on a busy database.
+const recordIssuedTries = 3
+
+// recordIssuedPause is the wait between them.
+var recordIssuedPause = 50 * time.Millisecond
+
+// recordIssuedExec is the statement recordIssued runs (a test replaces it).
+var recordIssuedExec = func(ctx context.Context, db *sql.DB, q string, args ...any) (sql.Result, error) {
+	return db.ExecContext(ctx, q, args...)
+}
+
+// recordIssued moves row id, claimed issuing by d, to issued for box, trying
+// again briefly while the database is busy. It returns the rows changed: 0
+// with no error means the job completed meanwhile.
+func (s *Service) recordIssued(ctx context.Context, d delivery, id int64, box issuers.Box) (int64, error) {
+	var n int64
+	var err error
+	for try := 0; try < recordIssuedTries; try++ {
+		if try > 0 {
+			time.Sleep(recordIssuedPause)
+		}
+		var res sql.Result
+		res, err = recordIssuedExec(context.WithoutCancel(ctx), s.db(), `UPDATE runners_job_secrets SET state = ?, handle = ?, holder = ?, updated = ? WHERE id = ? AND state = ?`,
+			secretsIssued, box.ID, d.Job.ID, s.now().Unix(), id, secretsIssuing)
+		if n, err = rowsOf(res, err); err == nil || !busyErr(err) {
+			return n, err
+		}
+	}
+	return n, err
+}
+
+// busyErr is whether err is SQLite saying the database is locked or busy.
+func busyErr(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "sqlite_busy") || strings.Contains(m, "database is locked") || strings.Contains(m, "database table is locked")
 }
 
 // takeOver serves job d, of another run than the one job owner's box is

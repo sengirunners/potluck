@@ -35,7 +35,7 @@ The script refuses a commit that does not contain the private commit the public 
 the whole tree, so publishing an older commit would undo everything merged since. When two people publish close
 together, the second publishes `origin/main` again after `git fetch origin`.
 
-Before `--push`, read the gitleaks output and the changed file list. Test fixtures and public keys are expected.
+Before `--push`, read the gitleaks output and the changed file list. Test fixtures and public keys are expected. `--push` refuses while gitleaks reports any hit not listed in `.gitleaks-reviewed` at the repository root. Each line there is a hit someone read and allowed, with the hash of its value (`<file:rule:line> <sha256>`, printed by the refusal), so a real secret later put on a listed line is still refused, and a moved line is read again. Changes to that file deserve the same care as the code.
 Stop if you see a real secret, a person's address, a private repository's name or a machine's name: fix it on the
 private main first, then sync again.
 

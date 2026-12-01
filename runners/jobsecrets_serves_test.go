@@ -77,7 +77,7 @@ func TestJobGrantServedAgainAfterASwap(t *testing.T) {
 	// marker are in the box, after GitHub's fake has counted the mint.
 	eventually(t, "A's token in its new box", func() bool {
 		all, _ := df.issued()
-		return len(all) == 2 && df.svc.JobSecretsState(ctx, 8301) == "issued"
+		return len(all) == 2 && df.issuedAndMarked(ctx, 8301)
 	})
 
 	df.deliver(t, "workflow_job", jobEvent("completed", 8302, 830, "acme/app", true, "self-hosted", "sengi"))
@@ -115,7 +115,7 @@ func TestJobGrantRowsForgotten(t *testing.T) {
 	}
 	df.served(t, 7921, 792, 3)
 	df.applied(t, df.startOn(7921, 792, "acme/app", "potluck-7921"))
-	eventually(t, "the box's secrets issued", func() bool { return df.svc.JobSecretsState(ctx, 7921) == "issued" })
+	eventually(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(ctx, 7921) })
 
 	for _, job := range []int64{7901, 7921} {
 		if err := df.svc.AgeJobSecrets(ctx, job, 31*24*time.Hour); err != nil {
@@ -161,7 +161,7 @@ func TestJobGrantStartedBeforeTheHandle(t *testing.T) {
 	if err := os.Remove(gate); err != nil {
 		t.Fatal(err)
 	}
-	eventuallyBox(t, "the box's secrets issued", func() bool { return df.svc.JobSecretsState(context.Background(), 8001) == "issued" })
+	eventuallyBox(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(context.Background(), 8001) })
 	if all, rev := df.issued(); len(all) != 1 || len(rev) != 0 || !df.marked() {
 		t.Fatalf("issued %+v (revoked %v), marker %v; want one token and the marker", all, rev, df.marked())
 	}
@@ -269,7 +269,7 @@ func TestJobGrantStartWhileGitHubLags(t *testing.T) {
 	delete(df.gh.status, 8201)
 	df.gh.runnerOf[8201] = "potluck-8201"
 	df.gh.mu.Unlock()
-	eventuallyBox(t, "the box's secrets issued", func() bool { return df.svc.JobSecretsState(context.Background(), 8201) == "issued" })
+	eventuallyBox(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(context.Background(), 8201) })
 }
 
 // A stale in_progress of a job of the run, applied after that job's

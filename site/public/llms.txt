@@ -19,6 +19,7 @@ Potluck is a program (`potluck`) for macOS and Linux. One machine runs a pool; f
 
 ## Blog
 
+- [Is there an open-source way to pool idle computers and GPUs with friends?](https://potluck.sh/blog/there-open-source-way-pool-idle-computers-gpus.md): Yes: BOINC, exo, Petals, Golem and Potluck. Which one fits GPUs, AI models, science work, builds or coding agents, and how to start.
 - [How a group of people can share their spare compute with each other](https://potluck.sh/blog/group-people-share-their-spare-compute-each-other.md): Ways for a group to share spare compute: BOINC, Folding@home, Petals, Golem, Akash, or a private Potluck pool of Macs and Linux boxes you already own.
 - [macOS Runners Cheaper Than GitHub Hosted, Plus Linux Runners With gVisor or Kata (November 2026)](https://potluck.sh/blog/macos-runners-cheaper-than-github-hosted.md): Self-hosted macOS runners on Macs you own beat per-minute hosted billing. How to run GitHub Actions on Linux with gVisor or Kata, and where Potluck fits.
 - [Actions Runner Controller (ARC): Self-Hosted GitHub Actions Runners on Kubernetes in 2026](https://potluck.sh/blog/actions-runner-controller-github-actions-runner-controller-arc.md): How to install Actions Runner Controller (ARC) with Helm: controller chart, GitHub auth, runner scale sets, workflows. Plus Potluck for spare Macs.

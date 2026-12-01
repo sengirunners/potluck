@@ -20,6 +20,7 @@ import (
 	"github.com/sengirunners/potluck/issuers"
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/protocol"
+	"github.com/sengirunners/potluck/runners"
 )
 
 // Job grants end to end (runners/jobsecrets.go): a real daemon, the broker,
@@ -865,7 +866,7 @@ func TestJobGrantRestart(t *testing.T) {
 			df.served(t, 7701, 770, 1)
 			df.ready(t, 1)
 			df.deliver(t, "workflow_job", df.startOn(7701, 770, "acme/app", "potluck-7701"))
-			eventually(t, "the box's secrets issued", func() bool { return df.svc.JobSecretsState(context.Background(), 7701) == "issued" })
+			eventually(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(context.Background(), 7701) })
 			df.gh.mu.Lock()
 			df.gh.runnerOf[7701], df.gh.jobRun[7701] = "potluck-7701", 770
 			df.gh.jobDone[7701] = completed // no webhook: the daemon is down
@@ -882,4 +883,48 @@ func TestJobGrantRestart(t *testing.T) {
 			eventually(t, "a fresh token for the running job", func() bool { all, _ := df.issued(); return len(all) == 2 })
 		})
 	}
+}
+
+// (h) The row cannot be recorded issued (SQLITE_BUSY past the retries): the
+// ready marker is never written, so the box's hook stops the job, and what
+// was minted is revoked. A job must never start on credentials revoked
+// after its marker went out.
+func TestJobGrantNoMarkerWhenTheRowCannotBeRecordedIssued(t *testing.T) {
+	_, restore := runners.FailRecordIssued(-1)
+	t.Cleanup(restore) // before the fixture's cleanup, so it runs after it
+	df := newDoorFixture(t, true, grantGH)
+	df.set(func(d *doorGitHub) { d.runs[760] = doorRun{event: "push", branch: "main", sha: mainSHA} })
+	df.served(t, 7601, 760, 1)
+	df.deliver(t, "workflow_job", df.startOn(7601, 760, "acme/app", "potluck-7601"))
+	eventually(t, "the token revoked", func() bool { all, rev := df.issued(); return len(all) == 1 && len(rev) == 1 })
+	time.Sleep(300 * time.Millisecond)
+	if df.marked() {
+		t.Fatalf("a ready marker reached the box though its secrets were never recorded issued: %v", df.boxSecrets())
+	}
+	if state, err := df.svc.JobSecretsHeldBy(context.Background(), 7601); err != nil || state != runners.SecretsFailedState {
+		t.Fatalf("row state %q (%v), want %q: the hook stops the job", state, err, runners.SecretsFailedState)
+	}
+}
+
+// A busy database that clears within the tries records the row, and the
+// marker follows.
+func TestJobGrantRecordIssuedRetriesWhenBusy(t *testing.T) {
+	tries, restore := runners.FailRecordIssued(2)
+	t.Cleanup(restore) // before the fixture's cleanup, so it runs after it
+	df := newDoorFixture(t, true, grantGH)
+	df.set(func(d *doorGitHub) { d.runs[770] = doorRun{event: "push", branch: "main", sha: mainSHA} })
+	df.served(t, 7701, 770, 1)
+	df.deliver(t, "workflow_job", df.startOn(7701, 770, "acme/app", "potluck-7701"))
+	eventually(t, "the marker", df.marked)
+	if all, rev := df.issued(); len(all) != 1 || len(rev) != 0 || tries() != 3 {
+		t.Fatalf("issued %+v, revoked %v, %d tries; want one live token after 3 tries", all, rev, tries())
+	}
+}
+
+// issuedAndMarked is whether job's row is issued and no issue is still
+// running: the row is recorded issued before the ready marker is written, so
+// the state alone does not say the marker is in the box (a driver sees the
+// write before the broker's call returns).
+func (df *doorFixture) issuedAndMarked(ctx context.Context, job int64) bool {
+	return df.svc.JobSecretsState(ctx, job) == "issued" && df.svc.IssuingNow() == 0
 }

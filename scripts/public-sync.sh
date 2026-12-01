@@ -7,7 +7,7 @@
 # usage: scripts/public-sync.sh <commit> [--push]
 # Without --push it makes the commit, scans the tree and prints what changed, and pushes nothing.
 # It pushes nothing while a hold is on (a file under public-hold/: a security fix not yet on our machines).
-# Needs git, gitleaks and write access to the public repository (an admin: main is protected).
+# Needs git, gitleaks, python3 and write access to the public repository (an admin: main is protected).
 set -euo pipefail
 
 PUBLIC="https://github.com/sengirunners/potluck.git"
@@ -17,6 +17,7 @@ EMAIL="ops@sengi.run"
 commit="${1:?usage: scripts/public-sync.sh <commit> [--push]}"
 push="${2:-}"
 command -v gitleaks >/dev/null || { echo "public-sync: gitleaks is not installed" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "public-sync: python3 is not installed" >&2; exit 1; }
 self="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 # Paths below are read from the top of the repository, wherever the script was started.
 cd "$(git rev-parse --show-toplevel)"
@@ -75,11 +76,44 @@ fi
 # real secret, a person's address, a private repository or a machine name is not.
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
-mkdir "$work/tree"
+mkdir "$work/tree" "$work/none"
 git archive "$sha" | tar -x -C "$work/tree"
+# Every hit is checked against .gitleaks-reviewed at the top of the published tree: one line per hit that was
+# read and allowed (a fixture or a public value), "<file:rule:line> <sha256 of the matched secret>". The hash pins
+# the reviewed value, so a real secret later put on a listed line is a new hit. Any other hit refuses --push.
 status=0
-gitleaks detect --no-git --no-banner -s "$work/tree" || status=$?
+(cd "$work/tree" && gitleaks detect --no-git --no-banner -s . -i "$work/none" -f json -r "$work/leaks.json") || status=$?
 [ "$status" -le 1 ] || { echo "public-sync: gitleaks failed (exit $status)" >&2; exit 1; }
+unreviewed=0
+if [ "$status" -eq 1 ]; then
+	python3 -I - "$work/leaks.json" "$work/tree/.gitleaks-reviewed" <<'PY' || unreviewed=$?
+import hashlib, json, sys
+report, reviewed_path = sys.argv[1], sys.argv[2]
+reviewed = set()
+try:
+    with open(reviewed_path) as f:
+        for line in f:
+            line = line.strip()
+            if line and not line.startswith("#"):
+                reviewed.add(tuple(line.split()[:2]))
+except FileNotFoundError:
+    pass
+bad = 0
+for hit in json.load(open(report)):
+    key = (hit["Fingerprint"], hashlib.sha256(hit["Secret"].encode()).hexdigest())
+    if key not in reviewed:
+        bad += 1
+        print("public-sync: unreviewed gitleaks hit: %s %s" % key, file=sys.stderr)
+sys.exit(1 if bad else 0)
+PY
+fi
+if [ "$unreviewed" -ne 0 ]; then
+	echo "public-sync: gitleaks found hits not in .gitleaks-reviewed (above). Read each: remove a real secret, or add a reviewed fixture's line (as printed) to .gitleaks-reviewed on the private main." >&2
+	if [ "$push" = "--push" ]; then
+		echo "public-sync: refusing --push while gitleaks has unreviewed hits" >&2
+		exit 1
+	fi
+fi
 
 new="$(printf 'Potluck: sync from the private main\n\nSigned-off-by: %s <%s>\n' "$NAME" "$EMAIL" |
 	GIT_AUTHOR_NAME="$NAME" GIT_AUTHOR_EMAIL="$EMAIL" GIT_COMMITTER_NAME="$NAME" GIT_COMMITTER_EMAIL="$EMAIL" \

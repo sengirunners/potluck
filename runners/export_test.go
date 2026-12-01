@@ -2,8 +2,10 @@ package runners
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -457,4 +459,44 @@ func (s *Service) StopCause(ctx context.Context, id int64) (cause string) {
 // job's runner is being decided.
 func (s *Service) EndJobSecrets(ctx context.Context, job int64) error {
 	return s.endJobSecrets(ctx, job)
+}
+
+// FailRecordIssued makes the UPDATE that records a job grant row issued fail
+// with SQLITE_BUSY its first n times (every time when n < 0), with no pause
+// between tries; it returns the tries made so far and a restore.
+func FailRecordIssued(n int) (tries func() int, restore func()) {
+	old, pause := recordIssuedExec, recordIssuedPause
+	recordIssuedPause = time.Millisecond
+	var mu sync.Mutex
+	count := 0
+	recordIssuedExec = func(ctx context.Context, db *sql.DB, q string, args ...any) (sql.Result, error) {
+		mu.Lock()
+		count++
+		fail := n < 0 || count <= n
+		mu.Unlock()
+		if fail {
+			return nil, errors.New("database is locked (5) (SQLITE_BUSY)")
+		}
+		return old(ctx, db, q, args...)
+	}
+	return func() int { mu.Lock(); defer mu.Unlock(); return count },
+		func() { recordIssuedExec, recordIssuedPause = old, pause }
+}
+
+// JobSecretsHeldBy is the state of the newest job grant row job holds.
+func (s *Service) JobSecretsHeldBy(ctx context.Context, job int64) (string, error) {
+	var state string
+	err := s.db().QueryRowContext(ctx, `SELECT state FROM runners_job_secrets WHERE holder = ? ORDER BY id DESC LIMIT 1`, job).Scan(&state)
+	return state, err
+}
+
+// SecretsFailedState is the state of a job grant row that got nothing.
+const SecretsFailedState = secretsFailed
+
+// IssuingNow is how many job grant rows this process is issuing: an
+// issueSecrets or takeOver still running, marker write included.
+func (s *Service) IssuingNow() int {
+	s.issuingMu.Lock()
+	defer s.issuingMu.Unlock()
+	return len(s.issuing)
 }

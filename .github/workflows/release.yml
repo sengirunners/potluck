@@ -36,7 +36,7 @@ concurrency:
 jobs:
   pick:
     name: pick the last green main
-    runs-on: ${{ vars.RELEASE_RUNNER || 'sengi-standard-4-ubuntu-2404' }}
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}
     if: github.ref == 'refs/heads/main' && github.repository == 'sengirunners/potluck'
     permissions:
       contents: read
@@ -348,7 +348,7 @@ jobs:
     name: build, sign, publish
     needs: [pick, menubar, sign, try]
     if: ${{ !cancelled() && needs.pick.outputs.go == 'true' }}
-    runs-on: ${{ vars.RELEASE_RUNNER || 'sengi-standard-4-ubuntu-2404' }}
+    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}
     environment: potluck-release
     permissions:
       contents: write

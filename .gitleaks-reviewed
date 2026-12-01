@@ -1,0 +1,15 @@
+# Reviewed gitleaks hits allowed into the public sync (scripts/public-sync.sh), one per line:
+# <file:rule:line> <sha256 of the matched secret>. Each is a test fixture or a value public by design.
+# Reviewed 2026-11-28 (sengi-tyhz.34). A moved line or a changed value is a new hit and is read again.
+agenttasks/credentials_test.go:generic-api-key:33 ef34bf9b4991d024eb049dbd225e5828657559e4fd15ac453d0add8393d6e525
+install.sh:generic-api-key:59 132b7566a428da509bd8ba5ec17c18e6481f5a8282b3d81894ed3e9937f64db3
+internal/e2bgateway/harness_test.go:generic-api-key:28 4e9c0c2b80c6f520a61df4b7de8815e68c5c7025ebac2fde60aef658e38bb6ac
+internal/e2bgateway/review_test.go:generic-api-key:20 9c0541bb9102229efba5a9de0b919eb920892440ff69022d2393a9d1700474e4
+kit/secrets/inventory/rows.go:generic-api-key:6 330ebc258aab0e1e490135156eecff594ce1ce10b00d07424a947f8347cb3ca3
+kit/teamlink/ops_test.go:generic-api-key:475 026ca6fd9a33df06c498ec5aca0f0fca5807acb5ae7192df8cb837952660df2b
+kit/tunnel/cfsetup/cfsetup_test.go:generic-api-key:604 3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9
+kit/tunnel/rename_test.go:generic-api-key:223 1bd8fd47297046f993e608e398d5905b00a33e163c6b1172dd38887fed05ed6a
+kit/tunnel/tunnel_test.go:generic-api-key:495 1bd8fd47297046f993e608e398d5905b00a33e163c6b1172dd38887fed05ed6a
+kit/tunnel/tunnel_test.go:generic-api-key:758 5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720
+runtarget/boxsecrets_internal_test.go:generic-api-key:21 82b0c435d5d8842bd862ef7b1b99886b675d3c5b16beaa1443d652f02e146e67
+site/build/pages.mjs:generic-api-key:30 aebdc171609438c61fa93a40b614f2f30cab9d82fc272e02a64b675f0b9d3376

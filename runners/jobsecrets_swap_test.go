@@ -72,13 +72,13 @@ func endOn(job, run int64, conclusion string, attempt int, runner string) []byte
 	return b
 }
 
-// issuedFor waits until job's newest row is recorded issued: the marker's
-// write is seen by the driver before the broker records it, and a
-// completion applied in between finds the row still issuing.
+// issuedFor waits until job's newest row is recorded issued and its marker
+// written: the row is recorded first, and a completion applied before that
+// finds the row still issuing.
 func (df *doorFixture) issuedFor(t *testing.T, job int64) {
 	t.Helper()
 	eventually(t, fmt.Sprintf("job %d's row issued", job), func() bool {
-		return df.svc.JobSecretsState(context.Background(), job) == "issued"
+		return df.issuedAndMarked(context.Background(), job)
 	})
 }
 
@@ -174,7 +174,7 @@ func TestJobGrantTakeOverGivesTheTakerItsOwnGrant(t *testing.T) {
 	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9401-2"))
 	eventually(t, "A's token in its new box", func() bool {
 		all, _ := df.issued()
-		return len(all) == 2 && df.svc.JobSecretsState(ctx, 9401) == "issued"
+		return len(all) == 2 && df.issuedAndMarked(ctx, 9401)
 	})
 	if all, _ := df.issued(); all[1].perms != permsA {
 		t.Fatalf("issued %+v, want B's issues token, then A's contents token", all)

@@ -118,7 +118,9 @@ func TestProxyEntryCleanup(t *testing.T) {
 			if mode != "exit" {
 				script += "sleep 30"
 				if mode == "timeout" {
-					limit = "0.5"
+					// Covers the proxy's start and the agent's first write on a
+					// loaded machine; the agent's sleep 30 still outlasts it.
+					limit = "3"
 				}
 			} else {
 				script += "exit 0"

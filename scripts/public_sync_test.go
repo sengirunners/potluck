@@ -29,7 +29,10 @@ func syncRepos(t *testing.T) (private, public string) {
 		t.Fatal(err)
 	}
 	// The stand-in for gitleaks lists the folder it was asked to scan, so a test can see what was scanned.
-	leaks := "#!/bin/sh\nfor a; do last=$a; done\nls \"$last\" > \"$HOME/scanned\"\n"
+	// It writes $LEAKS_JSON (default no hits) as its JSON report and exits with $LEAKS_EXIT (gitleaks exits 1
+	// when it finds anything).
+	leaks := "#!/bin/sh\nreport=\nwhile [ $# -gt 0 ]; do case $1 in -r) report=$2; shift;; -s) src=$2;; esac; shift; done\n" +
+		"ls \"$src\" > \"$HOME/scanned\"\n[ -n \"$report\" ] && printf '%s' \"${LEAKS_JSON:-[]}\" > \"$report\"\nexit \"${LEAKS_EXIT:-0}\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "gitleaks"), []byte(leaks), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -242,5 +245,62 @@ func TestPublicSyncSeesAHoldThisCloneHasNotFetched(t *testing.T) {
 	}
 	if got := git(t, public, "rev-parse", "main"); got != before {
 		t.Fatalf("public main moved to %s", got)
+	}
+}
+
+// A gitleaks hit that is not in .gitleaks-reviewed refuses --push and leaves the public main as it was; without
+// --push the script still makes and prints the commit so the hits can be read.
+func TestPublicSyncRefusesToPushWithUnreviewedLeaks(t *testing.T) {
+	private, public := syncRepos(t)
+	before := git(t, public, "rev-parse", "main")
+	commit(t, private, "new.txt", "two\n")
+	t.Setenv("LEAKS_EXIT", "1")
+	t.Setenv("LEAKS_JSON", `[{"Fingerprint":"new.txt:generic-api-key:1","Secret":"two"}]`)
+	out, err := sync(t, private, ".", "origin/main", "--push")
+	if err == nil || !strings.Contains(out, "refusing --push") {
+		t.Fatalf("sync pushed despite unreviewed leaks: %v: %s", err, out)
+	}
+	if after := git(t, public, "rev-parse", "main"); after != before {
+		t.Fatalf("public main moved from %s to %s", before, after)
+	}
+	if out, err := sync(t, private, ".", "origin/main"); err != nil || !strings.Contains(out, "not in .gitleaks-reviewed") {
+		t.Fatalf("dry run: %v: %s", err, out)
+	}
+}
+
+// gitleaks failing to run (exit 2 and up) stops the script with or without --push.
+func TestPublicSyncStopsWhenGitleaksFails(t *testing.T) {
+	private, public := syncRepos(t)
+	before := git(t, public, "rev-parse", "main")
+	commit(t, private, "new.txt", "two\n")
+	t.Setenv("LEAKS_EXIT", "2")
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil || !strings.Contains(out, "gitleaks failed") {
+		t.Fatalf("sync went on after gitleaks failed: %v: %s", err, out)
+	}
+	if after := git(t, public, "rev-parse", "main"); after != before {
+		t.Fatalf("public main moved from %s to %s", before, after)
+	}
+}
+
+// A hit listed in .gitleaks-reviewed with its value's hash publishes; the same place with another value does not.
+func TestPublicSyncPinsReviewedHitsToTheirValue(t *testing.T) {
+	private, public := syncRepos(t)
+	// sha256("two")
+	commit(t, private, ".gitleaks-reviewed", "# reviewed\nnew.txt:generic-api-key:1 3fc4ccfe745870e2c0d99f71f30ff0656c8dedd41cc1d7d3d376b0dbe685e2f3\n")
+	commit(t, private, "new.txt", "two\n")
+	t.Setenv("LEAKS_EXIT", "1")
+	t.Setenv("LEAKS_JSON", `[{"Fingerprint":"new.txt:generic-api-key:1","Secret":"two"}]`)
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err != nil {
+		t.Fatalf("a reviewed hit refused the push: %v: %s", err, out)
+	}
+	samePublicTree(t, private, public)
+	before := git(t, public, "rev-parse", "main")
+	commit(t, private, "new.txt", "three\n")
+	t.Setenv("LEAKS_JSON", `[{"Fingerprint":"new.txt:generic-api-key:1","Secret":"three"}]`)
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil || !strings.Contains(out, "refusing --push") {
+		t.Fatalf("a new value on a reviewed line was pushed: %v: %s", err, out)
+	}
+	if after := git(t, public, "rev-parse", "main"); after != before {
+		t.Fatalf("public main moved from %s to %s", before, after)
 	}
 }
