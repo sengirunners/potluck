@@ -979,8 +979,13 @@ func (r *Registry) Grants(ctx context.Context, sub *authz.Subject, project strin
 
 // Mint creates a bearer token for an identity, capped at a role (and a
 // project/area). Unless NoGrant, the matching grant is added first. Local
-// callers only. The secret is returned once; only its sha256 is stored.
+// callers only. The caller's scope covers everything the token can reach:
+// admin on its project/area, or, with no project, an unrestricted scope.
+// The secret is returned once; only its sha256 is stored.
 func (r *Registry) Mint(ctx context.Context, sub *authz.Subject, req api.MintTokenRequest) (api.MintTokenResponse, error) {
+	if sub == nil {
+		return api.MintTokenResponse{}, api.Errorf(api.CodeForbidden, "minting a token needs a caller")
+	}
 	if req.Limit != "" || req.Node != "" {
 		// Only MintLimited, with its device resolved, mints a limited token.
 		return api.MintTokenResponse{}, api.Errorf(api.CodeBadRequest, "a limited token needs both a limit and a device")
@@ -1009,6 +1014,13 @@ func (r *Registry) Mint(ctx context.Context, sub *authz.Subject, req api.MintTok
 		}
 	} else if req.Area != "" {
 		return api.MintTokenResponse{}, api.Errorf(api.CodeBadRequest, "--area needs --project")
+	} else if !sub.Scope.IsAll() {
+		// A token with no project reaches every project its identity is
+		// granted, now or later: only a caller whose scope is everything
+		// (the socket's owner, the daemon) covers that. A capped session or
+		// a token caller names the project, where the admin check applies.
+		return api.MintTokenResponse{}, api.Errorf(api.CodeForbidden, "a token with no project reaches every project its identity is granted, more than your scope covers").
+			WithHint("name the project the token is for (--project)")
 	}
 	who, err := r.ensureIdentity(ctx, req.As, api.IdentityHuman)
 	if err != nil {
