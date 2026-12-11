@@ -148,6 +148,38 @@ TEMPLATE
 }
 seed="user-data meta-data network-config potluck-guest potluck-guest.service docker.tgz docker.service"
 [ -z "$template" ] || agent_tools
+# With CLOUDHV_ENVD naming E2B's envd program (a static Linux binary), the image has it, on port 49983, for a
+# gateway started with --envd (docs/daemon.md, "E2B gateway"). envd runs as root and serves anyone inside the
+# box until the gateway gives it a token, so it starts only in a box whose user has root already: envd.path
+# starts it when the guest agent writes that user's sudo rule, which it does in a box whose binding has
+# root=on, at the box's first command (the gateway's first connection is one).
+if [ -n "${CLOUDHV_ENVD:-}" ]; then
+  cp "$CLOUDHV_ENVD" "$work/seed/envd"
+  cat > "$work/seed/envd.service" <<'EOF'
+[Unit]
+Description=E2B envd (commands, files and terminals for the E2B gateway)
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/bin/envd -isnotfc -no-cgroups
+Restart=always
+RestartSec=1
+OOMScoreAdjust=-800
+LimitNOFILE=1048576
+EOF
+  cat > "$work/seed/envd.path" <<'EOF'
+[Unit]
+Description=Start E2B envd once the box's user has root
+After=potluck-guest.service
+
+[Path]
+PathExists=/etc/sudoers.d/potluck-box
+
+[Install]
+WantedBy=multi-user.target
+EOF
+  seed="$seed envd envd.service envd.path"
+fi
 # Not enabled: potluck-guest starts it in a box whose binding has docker=on.
 cat > "$work/seed/docker.service" <<'EOF'
 [Unit]
@@ -203,6 +235,10 @@ runcmd:
   - groupadd --system docker
   - useradd --create-home --shell /bin/bash --uid 1000 --groups docker box
   - '[ ! -f /mnt/seed/template.sh ] || sh /mnt/seed/template.sh > /dev/ttyS0 2>&1'
+  - '[ ! -f /mnt/seed/envd ] || install -m 0755 /mnt/seed/envd /usr/local/bin/envd'
+  - '[ ! -f /mnt/seed/envd.service ] || install -m 0644 /mnt/seed/envd.service /etc/systemd/system/envd.service'
+  - '[ ! -f /mnt/seed/envd.path ] || install -m 0644 /mnt/seed/envd.path /etc/systemd/system/envd.path'
+  - '[ ! -f /mnt/seed/envd.path ] || systemctl enable envd.path'
   - umount /mnt/seed
   - printf '127.0.1.1 box\n' >> /etc/hosts
   - systemctl enable potluck-guest.service

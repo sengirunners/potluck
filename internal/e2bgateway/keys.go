@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/sengirunners/potluck/kit/client"
 )
@@ -23,6 +24,9 @@ type apiKey struct {
 	key  string
 	name string // a short, non-secret tag for logs and access tokens
 	c    *client.Client
+
+	admit  sync.Mutex     // one create of this key is counted at a time (--key-sandboxes)
+	making map[string]int // request ids of its creates in flight; under admit
 }
 
 // readSecretFile reads a file that must be a regular 0600 file, trimmed.
@@ -71,8 +75,7 @@ func loadKeys(path string, base *client.Client) ([]*apiKey, error) {
 			cp.Token, cp.As = f[1], ""
 			c = &cp
 		}
-		sum := sha256.Sum256([]byte(f[0]))
-		name := hex.EncodeToString(sum[:4])
+		name := keyName(f[0])
 		if seen[name] { // the tag in request ids must name one key
 			return nil, fmt.Errorf("%s line %d: key tag collides with another key's; make a new key", path, n)
 		}
@@ -83,6 +86,13 @@ func loadKeys(path string, base *client.Client) ([]*apiKey, error) {
 		return nil, errors.New("keys file: no keys (potluck-e2b keygen adds one)")
 	}
 	return keys, nil
+}
+
+// keyName is a key's tag: short, not secret, and the same wherever the key
+// is read.
+func keyName(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return hex.EncodeToString(sum[:4])
 }
 
 // match finds the key equal to k, comparing every key in constant time.

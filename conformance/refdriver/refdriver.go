@@ -559,6 +559,10 @@ func (d *drv) dispatch(req request) (any, error) {
 		if d.cfg["kind"] == "box" {
 			return d.port(req)
 		}
+	case protocol.VerbStream:
+		if d.cfg["kind"] == "box" && !d.is("box-no-stream") {
+			return d.stream(req) // stream.go
+		}
 	case "input":
 		return d.input(req) // pty.go
 	case "stop", "start":
@@ -604,6 +608,9 @@ func (d *drv) describe() map[string]any {
 	if out["kind"] == "box" {
 		if !d.is("box-no-exec") {
 			out["verbs"] = append(verbs, "exec", protocol.VerbPort)
+			if !d.is("box-no-stream") {
+				out["verbs"] = append(out["verbs"].([]string), protocol.VerbStream)
+			}
 		}
 		switch {
 		case d.is("box-no-spawn", "spawn-unlisted", "box-no-exec"):

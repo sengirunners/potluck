@@ -2,8 +2,9 @@
 
 Softnet is the helper Tart starts for each box's isolated network. It runs as root (setuid), keeps the box off this
 Mac and its LAN, lets it reach this Mac only for DNS, and blocks outbound mail ports. Potluck needs a Softnet that
-accepts protocol and port rules (`out proto udp @host port 53`); `potluck doctor` and `potluck host` run it on the
-exact rules a box boots with before lending ([hosts.md](hosts.md)).
+accepts protocol and port rules (`out proto udp @host port 53`); `potluck doctor` and `potluck host` run it on
+rules of the kind a box boots with before lending ([hosts.md](hosts.md)): this Mac's own addresses, with a
+documentation address where a boot names the Mac's public one.
 
 ## Which Softnet a Mac uses
 

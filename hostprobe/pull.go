@@ -3,15 +3,15 @@ package hostprobe
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os/exec"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sengirunners/potluck/imagepins"
 )
 
 // StreamRunner is a Runner that can also hand a command's output on as it
@@ -161,13 +161,6 @@ const ociHeldWait = 30 * time.Second
 func ociHolds(ctx context.Context, run Runner, cli, image string) bool {
 	ctx, cancel := context.WithTimeout(ctx, ociHeldWait)
 	defer cancel()
-	r, err := run.Run(ctx, cli, "image", "inspect", "--format", "{{json .RepoDigests}}", "--", image)
-	if err != nil || r.Exit != 0 {
-		return false
-	}
-	var digests []string
-	if json.Unmarshal([]byte(strings.TrimSpace(r.Stdout)), &digests) != nil {
-		return false
-	}
-	return slices.Contains(digests, image)
+	r, err := run.Run(ctx, cli, imagepins.HeldArgs(image)...)
+	return err == nil && r.Exit == 0 && imagepins.Held(r.Stdout, image)
 }

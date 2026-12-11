@@ -134,7 +134,78 @@ func TestHandleAreas(t *testing.T) {
 	if hs, err := computeclient.ListHandles(ctx, ana, "sandbox", mine); err != nil || len(hs) != 1 || hs[0].Handle != h.Handle {
 		t.Errorf("the holder's own list: %+v %v", hs, err)
 	}
+	// The list reads the newest handles up to its bound and only then leaves out other actors', so a member's
+	// list can lack her own handle. It says so, and request=<text> reads only the handles the caller's own
+	// address acquired with a request id that starts with the text (and says that address), so hers are found
+	// among any number of others', and nobody's request id puts a handle in another actor's list.
+	for _, id := range []string{"c1", "c2"} {
+		if _, err := computeclient.AcquireRunTarget(ctx, cy, "sandbox", computeapi.AcquireRunTargetRequest{RequestID: id, TTLS: 120}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	page := func(c *client.Client, request string) computeapi.RunTargetHandles {
+		t.Helper()
+		l, err := computeclient.HandlesPage(ctx, c, "sandbox", computeclient.HandleFilter{Live: true, Request: request})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return l
+	}
+	if l := page(owner, ""); len(l.Handles) != 3 || l.Truncated || l.Actor != "" {
+		t.Errorf("the owner's live list, three handles under the bound: %+v", l)
+	}
+	restore := runtarget.SetListMaxForTest(3)
+	if l := page(owner, ""); len(l.Handles) != 3 || l.Truncated {
+		t.Errorf("the owner's live list, three handles at a bound of three: %+v", l)
+	}
+	restore()
+	defer runtarget.SetListMaxForTest(2)()
+	if l := page(owner, ""); len(l.Handles) != 2 || !l.Truncated {
+		t.Errorf("the owner's live list, three handles at a bound of two: %+v", l)
+	}
+	if l := page(ana, ""); len(l.Handles) != 0 || !l.Truncated {
+		t.Errorf("ana's live list behind two newer handles of cy's: %+v", l)
+	}
+	if l := page(ana, "a"); len(l.Handles) != 1 || l.Handles[0].Handle != h.Handle || l.Truncated || l.Actor != h.Actor || h.Actor == "" {
+		t.Errorf("ana's live list asked by the start of her request id: %+v, want her handle and her address %q", l, h.Actor)
+	}
+	if l := page(ana, "1"); len(l.Handles) != 0 || l.Truncated {
+		t.Errorf("ana's live list asked by text her request id holds but does not start with: %+v", l)
+	}
+	if l := page(cy, "c"); len(l.Handles) != 2 || l.Truncated {
+		t.Errorf("cy's live list asked by the start of his request ids: %+v", l)
+	}
+	if l := page(cy, "c1"); len(l.Handles) != 1 || l.Truncated {
+		t.Errorf("cy's live list asked by one of his request ids: %+v", l)
+	}
+	// Another actor's handles are no part of it: not for the owner, who sees them in a list not asked by request,
+	// and not for a member whose own request id starts the same.
+	if l := page(owner, "c"); len(l.Handles) != 0 || l.Truncated || l.Actor == "" || l.Actor == h.Actor {
+		t.Errorf("the owner's live list asked by the start of cy's request ids: %+v", l)
+	}
+	dee := member("dee", "team1")
+	for _, id := range []string{"c3", "c4", "c5"} {
+		if _, err := computeclient.AcquireRunTarget(ctx, dee, "sandbox", computeapi.AcquireRunTargetRequest{RequestID: id, TTLS: 120}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if l := page(cy, "c"); len(l.Handles) != 2 || l.Truncated {
+		t.Errorf("cy's live list asked by the start of his request ids, behind three newer of dee's that start the same: %+v", l)
+	}
 	if rel, err := computeclient.ReleaseRunTarget(ctx, ana, "sandbox", idOf(h.Handle)); err != nil || !rel.Released {
 		t.Errorf("release by the holder: %+v %v", rel, err)
+	}
+	if l := page(ana, "a1"); len(l.Handles) != 0 || l.Truncated {
+		t.Errorf("ana's live list asked by the request id of a box that ended: %+v", l)
+	}
+	// The text is where a request id starts, not anywhere in what the daemon keeps of it.
+	if _, err := computeclient.AcquireRunTarget(ctx, ana, "sandbox", computeapi.AcquireRunTargetRequest{RequestID: "z-" + h.RequestID, TTLS: 120}); err != nil {
+		t.Fatal(err)
+	}
+	if l := page(ana, "a"); len(l.Handles) != 0 || l.Truncated {
+		t.Errorf("ana's live list asked by text her live request id holds past its start: %+v", l)
+	}
+	if l := page(ana, "z"); len(l.Handles) != 1 || l.Truncated {
+		t.Errorf("ana's live list asked by the start of her live request id: %+v", l)
 	}
 }

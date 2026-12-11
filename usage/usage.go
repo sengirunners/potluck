@@ -29,6 +29,7 @@ import (
 // Migrations are the usage module's tables (New adds them).
 var Migrations = []store.Migration{
 	{Kind: store.KindProject, Name: "usage/0001_box_usage", Script: ddl},
+	{Kind: store.KindProject, Name: "usage/0002_request_id", Script: `ALTER TABLE box_usage ADD COLUMN request_id TEXT NOT NULL DEFAULT '';`},
 }
 
 // box_usage is this brick's table (project.db). handle is the key, so a
@@ -176,16 +177,25 @@ func (s *Service) reconcile(ctx context.Context, project string, full bool) (int
 	if err != nil {
 		return 0, err
 	}
+	unnamed, err := unnamedSince(ctx, db, since)
+	if err != nil {
+		return 0, err
+	}
 	wrote := 0
 	complete, err := endedPages(ctx, svc, project, rt.EndedOnly{}, since, 1000, func(hs []computeapi.RunTargetHandle) error {
 		var missing []computeapi.BoxUsage
+		var named []computeapi.RunTargetHandle
 		for _, h := range hs {
 			if h.Kind == computeapi.RunTargetKindBox && h.Ended != "" && !have[h.Handle] {
 				missing = append(missing, Compute(h))
 				have[h.Handle] = true
 			}
+			if unnamed[h.Handle] && h.RequestID != "" {
+				named = append(named, h)
+				delete(unnamed, h.Handle)
+			}
 		}
-		n, err := s.insertAll(ctx, db, missing)
+		n, err := s.insertAll(ctx, db, missing, named)
 		wrote += n
 		return err
 	})
@@ -220,6 +230,26 @@ func endedPages(ctx context.Context, svc rt.Service, project string, only rt.End
 	return false, nil
 }
 
+// unnamedSince is the set of rows that ended at or after t and lack their
+// request id: written by a build that did not record it. reconcile fills
+// each in from its handle, the one thing it changes in a written row.
+func unnamedSince(ctx context.Context, db queryer, t time.Time) (map[string]bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT handle FROM box_usage WHERE ended >= ? AND request_id=''`, t.UTC().Format(wireTime))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	unnamed := map[string]bool{}
+	for rows.Next() {
+		var h string
+		if err := rows.Scan(&h); err != nil {
+			return nil, err
+		}
+		unnamed[h] = true
+	}
+	return unnamed, rows.Err()
+}
+
 // handlesSince is the set of rows already written in area ("": every area)
 // that ended at or after t.
 func handlesSince(ctx context.Context, db queryer, area string, t time.Time) (map[string]bool, error) {
@@ -239,9 +269,11 @@ func handlesSince(ctx context.Context, db queryer, area string, t time.Time) (ma
 	return have, rows.Err()
 }
 
-// insertAll writes rows in one transaction and answers how many were new.
-func (s *Service) insertAll(ctx context.Context, db *sql.DB, us []computeapi.BoxUsage) (int, error) {
-	if len(us) == 0 {
+// insertAll writes rows us, and gives each written row of named that lacks
+// its request id its handle's, in one transaction; it answers how many rows
+// were new.
+func (s *Service) insertAll(ctx context.Context, db *sql.DB, us []computeapi.BoxUsage, named []computeapi.RunTargetHandle) (int, error) {
+	if len(us) == 0 && len(named) == 0 {
 		return 0, nil
 	}
 	tx, err := db.BeginTx(ctx, nil)
@@ -257,6 +289,11 @@ func (s *Service) insertAll(ctx context.Context, db *sql.DB, us []computeapi.Box
 		}
 		if k, _ := res.RowsAffected(); k > 0 {
 			n++
+		}
+	}
+	for _, h := range named {
+		if _, err := tx.ExecContext(ctx, `UPDATE box_usage SET request_id=? WHERE handle=? AND request_id=''`, h.RequestID, h.Handle); err != nil {
+			return 0, err
 		}
 	}
 	return n, tx.Commit()
@@ -345,7 +382,7 @@ func fixed(s string) string {
 // Reclaimed boxes are never billed; lost ones are held unbilled; a box that
 // never answered acquire, or whose end is not after its start, bills nothing.
 func Compute(h computeapi.RunTargetHandle) computeapi.BoxUsage {
-	u := computeapi.BoxUsage{Handle: h.Handle, Target: h.Target, Area: h.Area, Actor: h.Actor, Size: h.Size,
+	u := computeapi.BoxUsage{Handle: h.Handle, Target: h.Target, Area: h.Area, Actor: h.Actor, RequestID: h.RequestID, Size: h.Size,
 		ImageDigest: h.ImageDigest, EndState: h.State, Acquired: fixed(h.Acquired), Ended: fixed(h.Ended)}
 	if h.Spend != nil {
 		u.DriverUnit, u.DriverAmount = h.Spend.Unit, &h.Spend.Amount
@@ -398,12 +435,12 @@ func (s *Service) insert(ctx context.Context, project string, u computeapi.BoxUs
 	return err
 }
 
-const insertSQL = `INSERT INTO box_usage (handle, target, area, actor, size, image_digest,
+const insertSQL = `INSERT INTO box_usage (handle, target, area, actor, request_id, size, image_digest,
   end_state, acquired, ended, lease_s, driver_unit, driver_amount, billable_minutes, billed, recorded)
-  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(handle) DO NOTHING`
+  VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(handle) DO NOTHING`
 
 func (s *Service) insertArgs(u computeapi.BoxUsage) []any {
-	return []any{u.Handle, u.Target, u.Area, u.Actor, u.Size, u.ImageDigest, u.EndState, u.Acquired, u.Ended, u.LeaseS,
+	return []any{u.Handle, u.Target, u.Area, u.Actor, u.RequestID, u.Size, u.ImageDigest, u.EndState, u.Acquired, u.Ended, u.LeaseS,
 		u.DriverUnit, u.DriverAmount, u.BillableMinutes, u.Billed, s.now().UTC().Format(wireTime)}
 }
 
@@ -436,14 +473,17 @@ func (s *Service) read(r *http.Request) (computeapi.UsageList, error) {
 	if err != nil {
 		return computeapi.UsageList{}, err
 	}
-	since := r.URL.Query().Get("since")
-	if since != "" {
-		at, err := time.Parse(time.RFC3339Nano, since)
-		if err != nil {
-			return computeapi.UsageList{}, api.Errorf(api.CodeBadRequest, "since: want RFC 3339: %v", err)
+	var bounds [2]string // since (inclusive) and until (exclusive), as rows keep times
+	for i, name := range []string{"since", "until"} {
+		if v := r.URL.Query().Get(name); v != "" {
+			at, err := time.Parse(time.RFC3339Nano, v)
+			if err != nil {
+				return computeapi.UsageList{}, api.Errorf(api.CodeBadRequest, "%s: want RFC 3339: %v", name, err)
+			}
+			bounds[i] = at.UTC().Format(wireTime)
 		}
-		since = at.UTC().Format(wireTime)
 	}
+	since, until := bounds[0], bounds[1]
 	sc, err := s.d.ReadScope(r.Context(), t.Project.ID)
 	if err != nil {
 		return computeapi.UsageList{}, err
@@ -453,11 +493,21 @@ func (s *Service) read(r *http.Request) (computeapi.UsageList, error) {
 		return computeapi.UsageList{}, err
 	}
 	where, args := sc.AreaSQL(t.Project.ID, "area", authz.Read)
+	out := computeapi.UsageList{Project: t.Project.Slug, Boxes: []computeapi.BoxUsage{}}
+	sub := core.SubjectOf(r.Context())
+	if r.URL.Query().Get("mine") == "1" { // only the boxes the caller's own address acquired, and the answer says whose
+		where += ` AND actor = ?`
+		args = append(args, sub.Address)
+		out.Actor = sub.Address
+	}
 	if since != "" {
 		where += ` AND ended >= ?`
 		args = append(args, since)
 	}
-	out := computeapi.UsageList{Project: t.Project.Slug, Boxes: []computeapi.BoxUsage{}}
+	if until != "" {
+		where += ` AND ended < ?`
+		args = append(args, until)
+	}
 	// One read, so the count, the sum and the rows agree.
 	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
@@ -472,7 +522,7 @@ func (s *Service) read(r *http.Request) (computeapi.UsageList, error) {
 		return computeapi.UsageList{}, err
 	}
 	out.Truncated = total > maxRows
-	rows, err := tx.QueryContext(r.Context(), `SELECT handle, target, area, actor, size, image_digest, end_state, acquired,
+	rows, err := tx.QueryContext(r.Context(), `SELECT handle, target, area, actor, request_id, size, image_digest, end_state, acquired,
   ended, lease_s, driver_unit, driver_amount, billable_minutes, billed FROM box_usage WHERE `+where+
 		` ORDER BY ended DESC, handle LIMIT `+strconv.Itoa(maxRows), args...)
 	if err != nil {
@@ -482,12 +532,15 @@ func (s *Service) read(r *http.Request) (computeapi.UsageList, error) {
 	for rows.Next() {
 		var u computeapi.BoxUsage
 		var amount sql.NullFloat64
-		if err := rows.Scan(&u.Handle, &u.Target, &u.Area, &u.Actor, &u.Size, &u.ImageDigest, &u.EndState, &u.Acquired,
+		if err := rows.Scan(&u.Handle, &u.Target, &u.Area, &u.Actor, &u.RequestID, &u.Size, &u.ImageDigest, &u.EndState, &u.Acquired,
 			&u.Ended, &u.LeaseS, &u.DriverUnit, &amount, &u.BillableMinutes, &u.Billed); err != nil {
 			return computeapi.UsageList{}, err
 		}
 		if amount.Valid {
 			u.DriverAmount = &amount.Float64
+		}
+		if !s.d.OwnAddress(sub, u.Actor) { // a request id is its actor's: a caller reads only their own
+			u.RequestID = ""
 		}
 		out.Boxes = append(out.Boxes, u)
 	}

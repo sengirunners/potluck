@@ -234,6 +234,32 @@ type Status struct {
 	// ImagesBehind is a line per shared size that lends other images than
 	// the daemon's build pins, and why (computeapi.ImagesBehind).
 	ImagesBehind []string `json:"images_behind,omitempty"`
+	// Followed is a line per shared size that follows its pool's database
+	// images: the ones it lends, and each one it does not lend now, with why
+	// (computeapi.FollowedImages).
+	Followed []string `json:"followed,omitempty"`
+}
+
+// followed is Status.Followed of targets.
+func followed(targets []computeapi.RunTargetView) []string {
+	var out []string
+	for _, t := range targets {
+		f := t.Followed
+		if f == nil {
+			continue
+		}
+		if len(f.Lends) > 0 {
+			out = append(out, t.Name+" also lends its pool's database images "+strings.Join(f.Lends, ", "))
+		}
+		for _, m := range f.Missing {
+			line := t.Name + " does not lend its pool's database image " + m.Image + ": " + m.Why
+			if m.Detail != "" {
+				line += " (" + m.Detail + ")"
+			}
+			out = append(out, line)
+		}
+	}
+	return out
 }
 
 // imagesBehind is Status.ImagesBehind of targets.
@@ -364,6 +390,7 @@ func Build(f Facts) Status {
 	case f.Background != nil && f.Background.State == "running":
 		m.Note = join(m.Note, "sharing goes on in the background: "+f.Background.Last)
 	}
+	st.Followed = followed(f.Targets)
 	if st.ImagesBehind = imagesBehind(f.Targets); len(st.ImagesBehind) > 0 {
 		lend := " lend"
 		if len(st.ImagesBehind) == 1 {

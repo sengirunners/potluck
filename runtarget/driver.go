@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/sengirunners/potluck/boxport"
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/config"
@@ -108,6 +109,13 @@ func (s *Service) callWithin(ctx context.Context, t computeapi.RunTarget, verb, 
 	if t.Host != "" { // a binding another machine serves (remote.go)
 		return s.callRemote(ctx, t, verb, id, args, out, limit)
 	}
+	return s.callHere(ctx, t, verb, id, args, out, limit, nil)
+}
+
+// callHere runs one verb of a driver on this machine. sock, when not nil, is
+// the driver's end of a port stream (protocol.VerbStream): the driver gets it
+// open, and its number in protocol.StreamFDEnv.
+func (s *Service) callHere(ctx context.Context, t computeapi.RunTarget, verb, id string, args any, out any, limit time.Duration, sock *os.File) error {
 	exe, findErr := s.lookPath(t.Driver)
 	v, err := s.pins.open(t.Name, t.Driver, exe, findErr) // pin.go: refused unless it is the pinned file
 	if err != nil {
@@ -140,6 +148,10 @@ func (s *Service) callWithin(ctx context.Context, t computeapi.RunTarget, verb, 
 	cmd.WaitDelay = waitDelay
 	if err := execVerified(cmd, v); err != nil {
 		return api.Errorf(api.CodeUnavailable, "run target %q: driver %s refused: %v", t.Name, t.Driver, err)
+	}
+	if sock != nil { // after execVerified, which may have given the driver a file of its own
+		cmd.ExtraFiles = append(cmd.ExtraFiles, sock)
+		cmd.Env = append(cmd.Env, boxport.StreamEnv(2+len(cmd.ExtraFiles)))
 	}
 	runErr := cmd.Run()
 	if runErr != nil { // a failed call leaves nothing of its group running, as on a timeout

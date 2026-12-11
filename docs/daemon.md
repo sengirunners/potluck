@@ -1307,7 +1307,7 @@ When a box ends (the daemon's final status recorded), the usage module (`usage/`
 handle (`GET /v0/usage`, rows in the areas the caller reads; a member's machine forwards the call to the pool's
 machine; `potluck usage`):
 
-- area, actor, target, size, image digest, end state;
+- area, actor, the box's request id as its handle has it, target, size, image digest, end state;
 - lease seconds from `acquire`'s answer to the recorded end (never past `expires_at`);
 - the driver's spend;
 - `billable_minutes` = ceil(min(lease minutes, the driver's minutes where its unit is time));
@@ -1315,8 +1315,16 @@ machine; `potluck usage`):
 
 A repeated end report writes nothing. A failed write is retried, and a row still missing comes back when the module
 reconciles from run targets' ended handles (the whole record at start, then every 10 minutes from a day before its
-newest row). Area guests read their area's rows. Nothing a box was sent is recorded. Rates come later; the team pool
-is free.
+newest row). The same pass gives a row that lacks its request id the one its handle has. Area guests read their
+area's rows. A row's request id is its actor's: the read gives it only in the caller's own rows, and another actor's
+row comes with none. Nothing a box was sent is recorded. Rates come later; the team pool is free.
+
+One read lists the newest 1000 rows that ended at or after `since` and before `until` (RFC 3339, each optional;
+`potluck usage --since --until`), says `truncated` when more matched, and sums the billed minutes of every row that
+matched. A reader that wants each row of a long span reads it as smaller spans. `mine=1` keeps only the rows of the
+boxes the caller's own address acquired, and the answer names that address (`actor`), as the daemon that keeps the
+rows records it. A daemon of a build that reads neither `until` nor `mine` answers with rows past `until`, or with
+everyone's rows and no `actor`; `potluck usage` and `potluck-e2b usage` refuse such an answer.
 
 An area can have a sandbox minute limit per UTC day, ISO week or month: `[[box_minutes]]` in project.toml (`area`,
 `minutes`, `period`), set by an owner or admin of the whole project with `potluck usage limit <area> <minutes> --per
@@ -1346,12 +1354,109 @@ its own) that lets the unmodified E2B SDKs run on boxes.
   one (`~/.zm`, `ZM_HOME`), else uses the machine's one daemon. `POTLUCK_BOX_CREDENTIAL` is not read: the gateway
   runs on a host.
 - Control plane: create (placement as `potluck sandbox create`), get, list, kill, timeout and connect (a renew within
-  `ttl_max_s`). A sandbox id is a hash of the handle.
-- Data plane: it answers envd's `process.Process/Start` (Connect, JSON) and `GET`/`POST /files` itself with `exec`
-  (no envd in the box), routed by `E2b-Sandbox-Id` and authenticated by `X-Access-Token` (an HMAC per key and
-  sandbox).
+  `ttl_max_s`), resume, and with `--pause-nap` pause and paused-retention. A sandbox id is a hash of the handle.
+- A key's sandboxes are the boxes its own zm address acquired with a request id that starts with `e2b-<tag>-`. The
+  tag is the first 8 hex digits of the key's SHA-256, which `keygen` prints beside the key. The address tells a key's
+  boxes from every other actor's, whatever request id that actor chose; the tag tells apart the keys that share one
+  address, whose request ids only the gateway writes. The list, the count and the usage report all go by it. Which
+  address a key acts as is the word of the daemon that keeps the boxes (on a member's machine, the pool's): the
+  gateway asks each box binding with `GET .../handles?live=1&request=e2b-<tag>-`, which lists the live handles the
+  caller's own address acquired with a request id that starts with that text, at most 500 with `truncated` when more
+  matched, and names that address (`actor`). A list that names none comes from a build that does not read `request`.
+  The gateway takes nothing from it: the list of sandboxes, the search for a sandbox the gateway does not remember,
+  and a create or a resume under `--key-sandboxes` answer `503`.
+- `--key-sandboxes N` (1 to 499): an API key runs at most N sandboxes at once, and a create or a resume past that
+  answers `429` (the SDKs' rate limit error). `--key-kept M` (1 to 499, no less than N) bounds the sandboxes a key
+  keeps, running and paused together: a create past it answers `429`. With `--pause-nap` and no `--key-kept`, M is N. A
+  paused sandbox is one of the N until it has been paused for the `--pause-nap` time; from then it is only one of the M.
+  The count is the daemon's: the key's live boxes, and its creates still running, so creates sent at one moment do not
+  pass together, and a gateway that started again counts the same. A create that repeats its `Idempotency-Key` is the
+  sandbox it made, not one more; once that sandbox has ended, the repeat counts as one more create: at the limit it
+  answers `429`, and under it `409` (the key's sandbox has ended). If the key's sandboxes cannot be counted (a binding
+  did not answer, or its list was cut), the create or the resume is refused (`503`). Two limits of the count: one
+  gateway counts a keys file's creates, so two that serve the same key at once can each let one pass at the limit; and a
+  binding on another machine is counted while that machine is in touch, so a key's boxes there are outside the count
+  until it is back. With or without the flag, the daemon's `handles_max` holds per zm address, so keys without a token
+  of their own share the gateway's.
+- `--pause-nap S` (1 to 3600) serves E2B's pause: `POST /sandboxes/{id}/pause`, `autoPause` and `pausedRetentionSeconds`
+  on create (by either route), and `PUT /sandboxes/{id}/paused-retention`. Without it those are refused (`501`, and
+  `400` for the create and for a `resume` that names `autoPause: true`). A pause that names `requireHealthyGuest: true`
+  needs `--envd` (`400` without); with it, an envd that does not answer is `503` and the sandbox runs on. A paused
+  sandbox keeps its box. The gateway ends the requests in flight to it, answers the ones that follow `502` ("is
+  paused"), closes its connections to the box's envd, and asks the box for nothing, so a binding that naps an idle box
+  (cloudhv's `ch_nap_idle_s`, `docs/cloudhv.md`) writes the box's memory out and frees it after that idle time. S is
+  that time in seconds and a few more, long enough for whatever keeps a box awake after its requests end: the gateway
+  cannot see a box nap, so it counts a paused sandbox as running for S seconds, for `--key-sandboxes` and in
+  `pauses.jsonl`, and as asleep from then. Set the flag over bindings that nap within S: nothing checks that they do,
+  and on one that does not a paused box goes on running, so a key whose `--key-kept` is above its `--key-sandboxes`
+  keeps more boxes awake than N. `connect` resumes a paused sandbox (`201`; `200` for one that runs) for the timeout it
+  names, and so does the older `resume` route (`409` for one that runs). A `/v2` connect that names no timeout means 300
+  seconds, with the flag or without, and a `resume` that names none 15; the older `connect` that names none, or 0,
+  leaves a running sandbox's timeout as it is and is refused for a paused one (`400`), and `/v2` refuses 0. A connect
+  that names `autoPause` is refused (`400`): the `resume` route sets it. With `--envd` the resume first asks the box's
+  envd for its health, which wakes the box; an envd that does not answer leaves the sandbox paused (`503`), counted as
+  running for S seconds more. A paused sandbox has no timeout to set (`404`). `GET /sandboxes` lists the running
+  sandboxes and `GET /v2/sandboxes` the paused ones too, or those of `?state=` (`running`, `paused`, or both; any other
+  is `400`). A paused sandbox's `endAt` and `expiresAt` are the end of its retention or of its box's lease, whichever is
+  first. A create that repeats an `Idempotency-Key` is the sandbox the first made, as it stands (`409` once it has
+  ended): a paused sandbox stays paused, and for a sandbox the gateway keeps a record of (below) the repeat's
+  `autoPause` and `pausedRetentionSeconds` are not read. For one with no record they start the record, as on a first
+  create. A create with an `Idempotency-Key` that fails once its box is made leaves the box to its repeat: until then
+  the sandbox is listed and counts toward the key's limits. It ends at its timeout, unless the gateway had begun its
+  record: an `autoPause` create that failed while its box's lease was raised can be paused there instead.
+  - The gateway keeps a record of each sandbox that was made with `autoPause` or `pausedRetentionSeconds`, was given a
+    paused retention, or was paused once (a pause that fails at raising the box's lease leaves the record too), in
+    `<state>/lifecycle.json`, and runs it by its own clock. It raises the box's lease to 5 seconds short of the lifetime
+    cap (the lower of the binding's `ttl_max_s` and the driver's; 30 days at a time where there is none). Once a second
+    it looks at every record: a sandbox at its timeout is paused (`autoPause`) or ended, and a paused one past its
+    retention is ended. A sandbox at its timeout takes no request from that instant; its `GET` and the lists say so from
+    the next look. One that is ended is gone for its key (`404`) whether or not the daemon has released its box, which
+    counts toward the key's limits until it has; a release the daemon refuses is tried again at each look. A retention
+    counts from the sandbox's pause; set while the sandbox is paused, from that request. At every 30th look the gateway
+    also asks the daemon about each record's box, drops the record of a box that has ended, and raises a lease that is
+    short. Each sandbox is seen to by itself, for 30 seconds at most, so one the daemon is slow about holds up no other.
+    Every other sandbox ends by its box's lease, as without the flag. The gateway does not start over a `lifecycle.json`
+    that does not read or holds a record no gateway writes, or a `pauses.jsonl` it cannot read, nor without the flag
+    while the file keeps a sandbox of a key in its keys file: run it with the flag until they have ended. The records of
+    a key that has left the keys file hold no gateway back. One that runs without the flag pauses or ends them when they
+    are due, as their records say, and writes no `pause` line: that line waits for a gateway that runs with the flag,
+    and a sandbox whose retention ends before one does has its `end` line only.
+  - Limits. A sandbox, running or paused, ends at its lifetime cap, counted from its create: a resume does not start the
+    cap again, and a timeout that would pass it is refused (`400`). A paused box's memory is the binding's to keep:
+    cloudhv's nap does not outlive the box's monitor process or a restart of its host (`docs/cloudhv.md`, The nap). A
+    pause is of memory and files together (`memory: false` and `autoPauseMemory: false` are refused), a resume keeps the
+    sandbox's size (`memoryMB` and `cpuCount` are refused), and a sandbox resumes when asked, never because a request
+    came for it (`autoResume` is refused). While the gateway is down nothing is paused or ended at its timeout: it is
+    done when the gateway is back, and the box runs until then, to the end of its lease at most. A sandbox whose key has
+    left the keys file is closed to requests at its timeout or its retention's end, but its box is not released and its
+    record stays: the box ends with its lease, which is the lifetime cap, or 30 days on a binding with none.
+  - `<state>/pauses.jsonl` gets one line each time a sandbox stops counting as running, counts again, or is ended by the
+    gateway's clock: `at`, `event` (`pause`, `resume`, `end`), `sandbox`, `handle`, `key` (the key's tag). A `pause`
+    line's time is the pause (for an `autoPause`, the timeout) plus S; a pause that is resumed within S seconds has no
+    line, and neither has its resume. A `resume` line's time is when the resume began. An `end` line's time is the
+    timeout or the retention's end. A line is written when the gateway gets to it, at its next look or the next request
+    that changes the sandbox, and after the gateway was down when it is back: the lines are not in the order of their
+    times. A sandbox's other ends (a kill its key asked for, the end of its box's lease) are in the daemon's usage rows,
+    not here. A line that cannot be written is said on stderr, kept in the sandbox's record and written at a later look;
+    after a failed write a line can stand twice, and a line that is not JSON is one a crash or a failed write cut.
+    Whoever reads the file leaves it whole: a gateway that starts looks in it for the lines its records owe, and writes
+    the ones it does not find.
+- `potluck-e2b usage [--since TIME] [--until TIME] [--json]` prints, per API key and size, the sandboxes that ended in
+  that time and their billed minutes (a sandbox's paused time counts as its running time does), from the daemon's usage
+  rows (Usage, above), read with `mine=1` once per token of the keys file and once for the keys with none. A key is
+  named by its tag, never by the key. Boxes a key's address acquired whose request id starts with no tag of a key of
+  that address (made without the gateway, or by a key since removed) are one more line; boxes of any other address are
+  in none. It reads a span with more than 1000 rows as smaller spans, and prints no sums when it cannot read every row
+  and tell its key: a read that does not name whose boxes it listed or gives a row past `--until` (a daemon of an older
+  build), a row with no request id (a daemon that has not yet filled in the rows an older build wrote), or more than
+  1000 boxes ended in one instant. Reports that must meet end to end give both bounds. A row whose write failed is
+  written by the daemon's next reconcile pass (Usage, above), so a span that closed in the last minutes can still gain a
+  row.
+- Data plane: without `--envd` it answers envd's `process.Process/Start` (Connect, JSON) and `GET`/`POST /files`
+  itself with `exec` (no envd in the box), routed by `E2b-Sandbox-Id` and authenticated by `X-Access-Token` (an HMAC
+  per key and sandbox).
 - Output past exec's 1 MiB is `out_of_range`, and a command past its deadline or 600 s `deadline_exceeded`, never a
-  cut copy. Network rules, pause, volumes, PTY and stdin streaming are refused, not dropped.
+  cut copy. Network rules, volumes, PTY and stdin streaming are refused, not dropped.
 - A sandbox's `envVars` and a command's `envs` go to the box as that command's `exec` secrets (the command's own
   win), never in argv: a fixed `sh` wrapper in the guest reads each file under `POTLUCK_SECRETS` into the
   command's environment. So the secrets rules apply: a trusted host whose driver lists `secrets`, under a grant;
@@ -1359,11 +1464,57 @@ its own) that lets the unmodified E2B SDKs run on boxes.
   command (exit 125). Like any exec with secrets, a command with envs gets its own secrets directory in
   `POTLUCK_SECRETS`, not the box's (`secrets` verb). A name is a secret's name, `[A-Z][A-Z0-9_]{0,63}` (an E2B lower-case
   name is refused), and all of one command's envs are at most 64 KiB.
+- With `--envd` the boxes run E2B's own envd (an image built with `CLOUDHV_ENVD`, `docs/cloudhv.md`) and the gateway
+  answers no envd route itself. It passes each one to the box's envd on port 49983 over a port stream to the box
+  (the `stream` verb; port calls, the `port` verb, where the daemon has no stream for the sandbox:
+  `docs/sandbox-previews.md`), after the same token and sandbox checks, so commands, files, terminals, stdin and
+  watches are envd's own, and a sandbox says its envd's version (the imitation's until the gateway has asked that
+  envd). What differs from the rows above:
+  - Passed: `process.Process/*`, `filesystem.Filesystem/*`, `GET /health`, `/metrics` and `/envs`, `GET` and `POST
+    /files`, `POST /files/compose`. Any other route asked with the sandbox's token is `404` and never reaches the
+    box: `/init` (it sets and clears envd's token), `/upgrade`, and envd's freeze and reclaim calls. A file URL the
+    SDK signed carries no token and is `401`, and a sandbox's other ports (the SDK's `get_host`) are not served.
+  - Every connection the gateway opens to a box's envd begins with envd's `POST /init`: the sandbox's access token,
+    `--envd-user` (default `box`, never empty) as the user of a call that names none, and the sandbox's `envVars`.
+    So an envd that started again is told again before it serves a request from the gateway, and so is the envd of
+    a gateway that started again (which, as without `--envd`, does not have the sandbox's `envVars` to give).
+  - A new sandbox is handed out once its envd has taken that and answers. One that does not within 30 s gets no
+    sandbox: create answers `502` and the box is released. A create with an `Idempotency-Key` keeps the box, since
+    an earlier create with that key may have handed it out: the same key asks again, and kill ends it.
+  - envd runs as root in the box, and its file calls act as root whatever user they name. So `--envd` makes a
+    sandbox only on a binding whose boxes have root (capability `root`): placement passes over any other, and with
+    none (or with `--on` naming one without) create answers `503` and makes no box. A sandbox found on a binding
+    without root (a gateway without `--envd` made it) stays: its envd calls answer `502`, and a create that repeats
+    its `Idempotency-Key` is refused (`503`, or `400` when the pool has a binding with root).
+  - `envVars` and a command's `envs` are envd's, not exec secrets: any name envd takes, held in envd's memory in the
+    box, and the secrets rules above do not apply to them. Run `--envd` only over hosts you would send secrets to.
+  - A connection to a box's envd is closed within 2 s of its last request: an open one is read all the time, and to a
+    box that naps when idle (`ch_nap_idle_s`) a read is work. A command whose caller is still attached keeps the box
+    awake; one nobody is attached to stops with the box while it naps and goes on when the next call wakes it.
+  - Each request in flight holds one port stream of its sandbox (32 a sandbox, 1024 a daemon), and up to 8 a
+    sandbox keep theirs for the 2 s after. Past either, a request is `502`, and at the daemon's 1024 a create is
+    `502` too, for every key. The 1024 are shared by every sandbox of the daemon with no share kept for a key: a
+    key takes at most 32 for each sandbox it holds, so `--key-sandboxes` is what bounds one key's part. A stream
+    counts until the box's side of it is gone (`docs/sandbox-previews.md`), which for envd is when the gateway
+    closes it. A command or watch that streams is a request in flight for as long as its caller is attached. A
+    stream is its sandbox's for as long as the lease stands: a command still streaming when the sandbox's timeout
+    is moved later goes on. A sandbox the gateway runs by its own clock (`--pause-nap`) loses its streams sooner,
+    at its pause and at its timeout.
+  - `GET /sandboxes/<id>/metrics` answers one sample, what the box's envd measures now (E2B keeps a history; the
+    gateway keeps none), and an empty list for a paused sandbox, whose envd is not asked. Without `--envd` it is
+    not served.
+  - A file moves at some hundreds of MB/s and a command's output at about 100 MB/s on the cloudhv layer, and a
+    command that does nothing answers in about 40 ms. The limits of the rows above (1 MiB of output, 600 s a
+    command) are not the gateway's to set here: envd and the sandbox's timeout bound a command and a file.
+  - Where the gateway uses port calls, each request in flight holds a port channel (32 a sandbox, 128 a daemon;
+    at the daemon's 128 a create is `502` too, for every key), a channel ends at the deadline its sandbox had when
+    it was opened, so a command still streaming then is cut there although the sandbox's timeout was moved later,
+    and bytes move a page (64 KiB) per call, about 1 MB/s.
 - API keys come from a `0600` keys file, each acting as the gateway's own identity or a token.
 - Clients set `E2B_DOMAIN=<domain>:<port>`. `*.localhost` is loopback (RFC 6761), and the gateway signs a certificate
   per name from its own CA, name-constrained to the domain. One port serves TLS and plain HTTP (plain only on
   loopback: a non-loopback `--addr` needs `--tls-only`).
-- A scanned box belongs to the key whose tag its request id carries.
+- A scanned box belongs to the key whose address acquired it and whose tag its request id carries.
 
 ## GitHub runner broker
 
@@ -1880,7 +2031,8 @@ or one it cannot build (a key it cannot read), leave that kind unminted, and the
 one lifecycle (`issuers.Minted`: admission, renewal, revocation, ledger, restarts); a kind's own part is a backend. Each
 issuer starts on its own, so one whose source is down holds up neither the other's issues nor its renewals; the
 runner broker passes over a job grant of a kind no issuer here mints.
-Their callers are the runner broker's job grants (below) and, later, identities asking through the door.
+Their callers are the runner broker's job grants (below) and identities asking through the door for a box they hold
+("Asking as a box's holder", below; `github-token` only).
 
 - It writes into a box as the authority (`rt.Door`: the box secrets verb without the holder check and reserved names,
   every other gate kept: a ready box on a pinned image before its expiry, a trusted host, a driver listing
@@ -1970,6 +2122,32 @@ What the plain and elevated permissions amount to, so a ceiling is written knowi
 - A 5xx, a 429 or a rate-limit 403 from GitHub is tried 3 times in all, waiting at most 30 s; a limit that resets
   later fails at once. A failed mint, a failed delivery or a ledger that refuses the row fails closed, and whatever
   was minted is revoked.
+
+### Asking as a box's holder
+
+`POST /v0/secret_issues` (authed; a member's machine forwards it to the pool's machine, sealed on every leg) lets the
+identity that holds a box ask for a `github-token` in it, so a program in the box can push and open a pull request
+for one repository with no long-lived credential anywhere:
+
+```json
+{"box": "box:small/1", "kind": "github-token", "name": "GH_TOKEN", "repo": "acme/app",
+ "permissions": {"contents": "write", "pull_requests": "write"}, "reason": ""}
+```
+
+- The box is one of the resolved project's; its area is the run targets' record, never the caller's word. Only its
+  holder may ask, operating in its area, as for the box `secrets` verb: another holder's box is `403`; a box that has
+  ended, a box in an area the caller may not operate in, or none, `404` (nothing is minted).
+- The subject is the caller as authenticated (an identity; a caller with none is refused), its token's cap
+  included, so the grant that covers it is an `identity` or `role` grant of kind `github-token` at scope `box`
+  whose ceiling holds the repository and permissions. Everything above then holds as for a job: the config
+  ceiling, one repository, the trusted class at every issue and renewal, renewal at two thirds of the hour,
+  revocation at every way the box ends and when the grant is removed. A rule naming `workflows` never serves it.
+- Only `kind` `github-token`. A field the request does not have (an `installation`, say) is refused.
+- The answer names what was issued, never the value: `name`, `repo`, `permissions`, `expires_at` and
+  `hashed_token`; over a tunnel without `name`. The same request again answers what the box holds; another request
+  under the same name is `409`.
+- The token is the caller's for as long as this authority runs: it is revoked when the authority stops and not
+  issued again after a restart (the caller is not kept), so the holder asks again.
 
 ### What a box can get (`potluck-token`)
 

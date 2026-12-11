@@ -5,13 +5,16 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
+	"testing"
 	"time"
 )
 
@@ -29,6 +32,8 @@ import (
 //   - the private, shared, loopback, link-local (cloud metadata), benchmark
 //     and multicast ranges (the list in docs/network.md), which covers the
 //     LAN, tailnets and every other VM's link;
+//   - the addresses the internet sees this machine at (publicaddr.go), where
+//     the router in front of it answers;
 //   - outbound mail (tcp 25, 465, 587, 2525).
 //
 // Nothing is forwarded to a VM but replies to what it started, and the
@@ -39,9 +44,11 @@ import (
 // root. So those two steps are this file's helper: the driver re-executed as
 // `potluck-driver-tart --cloudhv-net up|down ...` through `sudo -n`, which
 // the host's owner allows for exactly that command (docs/cloudhv.md). It
-// takes a tap name of the layer's own form, a user id and an address inside
-// 10/8, and does nothing else. Boot refuses a VM whose helper call failed:
-// without the fence the VM must not start.
+// takes a tap name of the layer's own form, a user id, an address inside
+// 10/8 and the public addresses its caller knows, keeps those addresses in
+// files of its own (cloudhvPublicDir), and does nothing else.
+// Boot refuses a VM whose helper call failed: without the fence the VM must
+// not start.
 
 var cloudhvTapName = regexp.MustCompile(`^pch[0-9a-f]{6}$`)
 
@@ -95,12 +102,13 @@ func cloudhvTapBusy(tap string) bool {
 	return err == nil && strings.TrimSpace(string(b)) == "1"
 }
 
-// cloudhvNetUp makes the VM's tap and loads the fence; cloudhvNetDown
-// removes the tap. Tests replace them. held is the VM's network lock
-// (cloudhvNetLock): the helper is given it and holds it until it ends.
+// cloudhvNetUp makes the VM's tap and loads the fence, which names public,
+// this machine's public addresses (publicBlock); cloudhvNetDown removes the
+// tap. Tests replace them. held is the VM's network lock (cloudhvNetLock):
+// the helper is given it and holds it until it ends.
 var (
-	cloudhvNetUp = func(v cloudhvVM, held *os.File) error {
-		return cloudhvHelper(held, "up", v.Tap, strconv.Itoa(os.Getuid()), v.HostIP)
+	cloudhvNetUp = func(v cloudhvVM, held *os.File, public []netip.Addr) error {
+		return cloudhvHelper(held, cloudhvUpArgs(v, public)...)
 	}
 	cloudhvNetDown = func(v cloudhvVM) {
 		if cloudhvTapExists(v.Tap) {
@@ -108,6 +116,12 @@ var (
 		}
 	}
 )
+
+// cloudhvUpArgs is the helper's arguments for v's link on a machine the
+// internet sees at pub.
+func cloudhvUpArgs(v cloudhvVM, pub []netip.Addr) []string {
+	return append([]string{"up", v.Tap, strconv.Itoa(os.Getuid()), v.HostIP}, publicAddrStrings(pub)...)
+}
 
 // cloudhvNetLock takes the VM's network lock, waiting up to wait for it. The
 // helper that makes the tap runs as root, so the driver cannot end it: a
@@ -153,6 +167,9 @@ func cloudhvHelperCmd(self string, root bool, held *os.File, args ...string) *ex
 }
 
 func cloudhvHelper(held *os.File, args ...string) error {
+	if testing.Testing() {
+		return errors.New("a test ran the network helper as root: replace cloudhvNetUp and cloudhvNetDown")
+	}
 	self, err := os.Executable()
 	if err != nil {
 		return err
@@ -169,9 +186,15 @@ func cloudhvHelper(held *os.File, args ...string) error {
 	return nil
 }
 
-// cloudhvForbidden is docs/network.md's list: what no guest may reach.
-var cloudhvForbidden = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "168.63.129.16", "169.254.0.0/16",
-	"172.16.0.0/12", "192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"}
+// cloudhvForbidden is docs/network.md's list (boxForbidden): what no guest
+// may reach.
+var cloudhvForbidden = func() []string {
+	out := make([]string, len(boxForbidden))
+	for i, p := range boxForbidden {
+		out[i] = strings.TrimSuffix(p.String(), "/32")
+	}
+	return out
+}()
 
 // cloudhvFence is the nftables table, loaded whole in one transaction each
 // time a VM boots, so a fence someone flushed is back before the next guest
@@ -183,13 +206,24 @@ var cloudhvForbidden = []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127
 // guest can give its link any address; the link's network and broadcast
 // addresses are routed to the tap too, and replies to them would be the
 // host's to receive, or the link's next VM's.
-func cloudhvFence() string {
+//
+// public is the addresses the internet sees this machine at, which the
+// router in front of it answers at (publicaddr.go): the ones the helper
+// keeps for its callers (cloudhvPublicKeep).
+func cloudhvFence(public []netip.Addr) string {
+	elements := ""
+	if len(public) > 0 {
+		elements = "\n\t\telements = { " + strings.Join(publicAddrStrings(public), ", ") + " }"
+	}
 	return `table inet potluck_cloudhv
 delete table inet potluck_cloudhv
 table inet potluck_cloudhv {
 	set forbidden {
 		type ipv4_addr; flags interval
 		elements = { ` + strings.Join(cloudhvForbidden, ", ") + ` }
+	}
+	set public {
+		type ipv4_addr` + elements + `
 	}
 	chain from_guest {
 		type filter hook prerouting priority raw; policy accept;
@@ -201,6 +235,7 @@ table inet potluck_cloudhv {
 		ip saddr & 0.0.0.3 != 0.0.0.2 drop
 		fib daddr type { local, broadcast } drop
 		ip daddr @forbidden drop
+		ip daddr @public drop
 		tcp dport { 25, 465, 587, 2525 } drop
 	}
 	chain to_guest {
@@ -216,44 +251,199 @@ table inet potluck_cloudhv {
 `
 }
 
-// cloudhvNetArgs reads the helper's arguments: up <tap> <uid> <host address>,
-// or down <tap>. The tap is one of the layer's own names, and the host's
-// address the first of a /30 inside 10.0.0.0/8, so the helper can be allowed
-// in sudoers for any arguments.
-func cloudhvNetArgs(args []string) (op, tap string, uid int, host net.IP, err error) {
-	usage := fmt.Errorf("usage: %s up <tap> <uid> <host address> | down <tap>", flagCloudHVNet)
+// cloudhvNetArgs reads the helper's arguments: up <tap> <uid> <host address>
+// <public address>..., or down <tap>. The tap is one of the layer's own
+// names, the host's address the first of a /30 inside 10.0.0.0/8, and a
+// public address (one at least, publicAddrKept at most) one that can be a
+// machine's (PublicAddressOK), so the helper can be allowed in sudoers for
+// any arguments. An up that names no public address is refused: its caller
+// does not know where the router is.
+func cloudhvNetArgs(args []string) (op, tap string, uid int, host net.IP, public []netip.Addr, err error) {
+	usage := fmt.Errorf("usage: %s up <tap> <uid> <host address> <public address>... | down <tap>", flagCloudHVNet)
 	if len(args) < 2 || !cloudhvTapName.MatchString(args[1]) {
-		return "", "", 0, nil, usage
+		return "", "", 0, nil, nil, usage
 	}
 	switch {
 	case args[0] == "down" && len(args) == 2:
-		return "down", args[1], 0, nil, nil
-	case args[0] == "up" && len(args) == 4:
+		return "down", args[1], 0, nil, nil, nil
+	case args[0] == "up" && len(args) >= 5 && len(args) <= 4+publicAddrKept:
 	default:
-		return "", "", 0, nil, usage
+		return "", "", 0, nil, nil, usage
 	}
 	uid, err = strconv.Atoi(args[2])
 	if err != nil || uid < 0 {
-		return "", "", 0, nil, errors.New("bad user id")
+		return "", "", 0, nil, nil, errors.New("bad user id")
 	}
 	host = net.ParseIP(args[3]).To4()
 	if host == nil || host[0] != 10 || host[3]&3 != 1 {
-		return "", "", 0, nil, errors.New("bad address: the host's end must be the first address of a /30 inside 10.0.0.0/8")
+		return "", "", 0, nil, nil, errors.New("bad address: the host's end must be the first address of a /30 inside 10.0.0.0/8")
 	}
 	if args[1] != cloudhvTapOf(binary.BigEndian.Uint32(host)+1) {
-		return "", "", 0, nil, errors.New("bad tap: a link's tap is named for its guest address")
+		return "", "", 0, nil, nil, errors.New("bad tap: a link's tap is named for its guest address")
 	}
-	return "up", args[1], uid, host, nil
+	for _, s := range args[4:] {
+		a, perr := netip.ParseAddr(s)
+		if perr != nil || !PublicAddressOK(a) {
+			return "", "", 0, nil, nil, fmt.Errorf("bad public address %q: want an IPv4 address outside the private and reserved ranges", s)
+		}
+		public = append(public, a)
+	}
+	return "up", args[1], uid, host, public, nil
+}
+
+// cloudhvPublicDir is where the helper keeps the public addresses its
+// callers named, one file a user ("public.<uid>": the last publicAddrKept
+// that user named, oldest first, a line each). It is root's alone (0700),
+// under /run, so it starts empty when the machine does, as the VMs do, and
+// only a user who may run the helper can hold its lock. Tests replace it.
+var cloudhvPublicDir = "/run/potluck-cloudhv"
+
+// cloudhvPublicLockWait is how long a helper waits for another to load its
+// fence. With the rest of an up (cloudhvHelperUpEnd) it stays under what a
+// stop waits for a helper (cloudhvNetWait).
+const cloudhvPublicLockWait = 5 * time.Second
+
+// cloudhvHelperUpEnd is how long after an up began its wait for udev is cut
+// off: the up's two waits, for the fence's lock and for udev, end by then
+// together, and udev's own limit (cloudhvUdevWait) fits after the longest
+// wait for the lock.
+const cloudhvHelperUpEnd = 12 * time.Second
+
+// cloudhvUdevWait is how long udev is given to settle a tap just made.
+const cloudhvUdevWait = 5 * time.Second
+
+// cloudhvHelperUser is the user the helper runs as (root), whose own the
+// helper's directory must be. Tests replace it.
+var cloudhvHelperUser = os.Geteuid
+
+// cloudhvHelperFence is the fence and the tap of the up that args is, in
+// that order: the public addresses args names are added to the list of the
+// user the helper was run for, load is handed the fence that blocks every
+// user's (cloudhvFenceLoad), and only then is tap called. A tap never exists
+// without the fence: when the fence is not loaded, tap is not called.
+func cloudhvHelperFence(args []string, load func(fence string) error, tap func() error) error {
+	op, _, _, _, public, err := cloudhvNetArgs(args)
+	if err != nil {
+		return err
+	}
+	if op != "up" {
+		return errors.New("only an up loads the fence")
+	}
+	if err := cloudhvFenceLoad(cloudhvPublicDir, cloudhvPublicUser(), public, cloudhvPublicLockWait, load); err != nil {
+		return err
+	}
+	return tap()
+}
+
+// cloudhvPublicUser is whose list a call adds to: the user sudo ran the
+// helper for, else the helper's own (root's, when the driver runs as root).
+func cloudhvPublicUser() string {
+	if u, err := strconv.Atoi(os.Getenv("SUDO_UID")); err == nil && u >= 0 {
+		return strconv.Itoa(u)
+	}
+	return strconv.Itoa(os.Getuid())
+}
+
+// cloudhvFenceLoad adds named to user's kept public addresses in dir and
+// hands load the fence that blocks every user's. It holds dir's lock from
+// before it reads until load has ended, so of two helpers the one that loads
+// last has read what the other wrote. Without the lock inside wait it fails
+// and loads nothing.
+func cloudhvFenceLoad(dir, user string, named []netip.Addr, wait time.Duration, load func(fence string) error) error {
+	all, lock, err := cloudhvPublicKeep(dir, user, named, wait)
+	if err != nil {
+		return fmt.Errorf("the public addresses the fence blocks could not be kept: %v", err)
+	}
+	defer lock.Close()
+	return load(cloudhvFence(all))
+}
+
+// cloudhvPublicKeep adds named to user's list in dir and answers every
+// user's addresses, sorted, each once: what the fence blocks. A user's list
+// is that user's alone, so one user naming addresses never drops what
+// another named, and each list holds publicAddrKept. The lock it answers is
+// held on a file in dir, waited for up to wait; the caller keeps it until
+// the fence is loaded.
+func cloudhvPublicKeep(dir, user string, named []netip.Addr, wait time.Duration) (all []netip.Addr, lock *os.File, err error) {
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, nil, err
+	}
+	// The directory is the helper's own: a real one, and its user's. What is
+	// anything else is not written into.
+	fi, err := os.Lstat(dir)
+	if err != nil {
+		return nil, nil, err
+	}
+	if st, ok := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || !ok || int(st.Uid) != cloudhvHelperUser() {
+		return nil, nil, fmt.Errorf("%s is not a directory of the helper's own user", dir)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil { // one made with another mode
+		return nil, nil, err
+	}
+	lock, err = os.OpenFile(filepath.Join(dir, "lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		return nil, nil, err
+	}
+	fail := func(err error) ([]netip.Addr, *os.File, error) {
+		lock.Close()
+		return nil, nil, err
+	}
+	for start := time.Now(); ; time.Sleep(20 * time.Millisecond) {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if err != syscall.EWOULDBLOCK && err != syscall.EINTR {
+			return fail(err)
+		}
+		if time.Since(start) > wait {
+			return fail(fmt.Errorf("%s was not free for %s: other helpers held it", lock.Name(), wait))
+		}
+	}
+	read := func(name string) []netip.Addr {
+		b, _ := os.ReadFile(filepath.Join(dir, name))
+		if len(b) > 4<<10 {
+			b = b[:4<<10]
+		}
+		var out []netip.Addr
+		for _, line := range strings.Fields(string(b)) {
+			if a, err := netip.ParseAddr(line); err == nil {
+				out = append(out, a)
+			}
+		}
+		return publicAddrList(out)
+	}
+	if len(named) > 0 {
+		mine, file := publicAddrList(append(read("public."+user), named...)), filepath.Join(dir, "public."+user)
+		if err := os.WriteFile(file+".new", []byte(strings.Join(publicAddrStrings(mine), "\n")+"\n"), 0o644); err != nil {
+			return fail(err)
+		}
+		if err := os.Rename(file+".new", file); err != nil {
+			return fail(err)
+		}
+	}
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return fail(err)
+	}
+	for _, f := range files {
+		if u, ok := strings.CutPrefix(f.Name(), "public."); ok && u != "" && strings.Trim(u, "0123456789") == "" {
+			all = append(all, read(f.Name())...)
+		}
+	}
+	slices.SortFunc(all, func(x, y netip.Addr) int { return x.Compare(y) })
+	return slices.Compact(all), lock, nil
 }
 
 // cloudhvNetHelper is the --cloudhv-net process (root). It prints nothing on
 // success and one plain line on failure.
 func cloudhvNetHelper(args []string) int {
+	began := time.Now()
 	fail := func(f string, a ...any) int {
 		fmt.Fprintf(os.Stderr, f+"\n", a...)
 		return 1
 	}
-	op, tap, uid, host, err := cloudhvNetArgs(args)
+	op, tap, uid, host, _, err := cloudhvNetArgs(args)
 	if err != nil {
 		return fail("%v", err)
 	}
@@ -301,28 +491,39 @@ func cloudhvNetHelper(args []string) int {
 	if _, ok := cloudhvTool("conntrack"); !ok {
 		return fail("conntrack is not installed (the conntrack package): it clears what a link's last VM left before the next VM uses it")
 	}
-	// The fence first: a tap never exists without it.
-	nft := toolCmd("nft", "-f", "-")
-	nft.Stdin = strings.NewReader(cloudhvFence())
-	if out, err := nft.CombinedOutput(); err != nil {
-		return fail("nft: %v: %s", err, strings.TrimSpace(string(out)))
+	// The fence first: a tap never exists without it. It blocks every
+	// public address any caller has named, this one's among them.
+	load := func(fence string) error {
+		nft := toolCmd("nft", "-f", "-")
+		nft.Stdin = strings.NewReader(fence)
+		if out, err := nft.CombinedOutput(); err != nil {
+			return fmt.Errorf("nft: %v: %s", err, strings.TrimSpace(string(out)))
+		}
+		return nil
 	}
-	if !cloudhvTapExists(tap) {
+	err = cloudhvHelperFence(args, load, func() error {
+		if cloudhvTapExists(tap) {
+			return nil
+		}
 		if err := run("ip", "tuntap", "add", "dev", tap, "mode", "tap", "user", strconv.Itoa(uid)); err != nil {
-			return fail("%v", err)
+			return err
 		}
 		// udev gives a new device an address of its choosing a moment after
 		// the device is made, and leaves alone one a program has set. It is
 		// given its turn first, so the address set below is not set under
 		// it; the address is read back at the end either way.
 		if _, ok := cloudhvTool("udevadm"); ok {
-			settle := toolCmd("udevadm", "settle", "--timeout=5")
+			settle := toolCmd("udevadm", "settle", "--timeout="+strconv.Itoa(int(cloudhvUdevWait/time.Second)))
 			if settle.Start() == nil {
-				kill := time.AfterFunc(12*time.Second, func() { _ = settle.Process.Kill() })
+				kill := time.AfterFunc(time.Until(began.Add(cloudhvHelperUpEnd)), func() { _ = settle.Process.Kill() })
 				_ = settle.Wait()
 				kill.Stop()
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return fail("%v", err)
 	}
 	if err := run("ip", "link", "set", "dev", tap, "address", cloudhvTapMAC(tap)); err != nil {
 		return fail("%v", err)

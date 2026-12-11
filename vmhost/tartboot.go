@@ -25,6 +25,18 @@ func TartBootArguments(isolated bool) ([]string, error) {
 	return a, nil
 }
 
+// TartProbeArguments is an isolated boot's arguments for preflight to check
+// against what the selected Tart takes: TartBootArguments(true) with
+// SoftnetProbeRules, so reading a Tart's options asks the internet nothing.
+func TartProbeArguments() ([]string, error) {
+	block, err := SoftnetProbeRules()
+	if err != nil {
+		return nil, err
+	}
+	a, _ := TartBootArguments(false)
+	return append(a, softnetArgs(block)...), nil
+}
+
 // TartHardening is a boot option that takes away something Tart gives a
 // guest which exposes nothing of the host: a box gets it whenever the host's
 // Tart knows it, and boots without it on an older Tart, which preflight

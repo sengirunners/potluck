@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -35,6 +36,7 @@ import (
 	"github.com/sengirunners/potluck/menubar"
 	"github.com/sengirunners/potluck/protocol"
 	"github.com/sengirunners/potluck/runtarget"
+	"github.com/sengirunners/potluck/vmhost"
 	"github.com/sengirunners/potluck/wiring"
 )
 
@@ -44,6 +46,12 @@ func TestMain(m *testing.M) {
 	}
 	// A host's adverts carry its swap state: not this machine's, whatever runs the tests.
 	hostswap.Local = func(context.Context) hostswap.Reading { return hostswap.Reading{State: hostswap.Encrypted} }
+	// Nor does a test ask the internet where this machine is seen: a box is
+	// kept from a documentation address, and the sources are said to have
+	// named none, so no check dials a public address.
+	vmhost.PublicAddresses = func(context.Context) (vmhost.PublicAddrs, error) {
+		return vmhost.PublicAddrs{Block: []netip.Addr{netip.MustParseAddr("203.0.113.7")}}, nil
+	}
 	UseHome()
 	// No test writes or loads a real update job: the ones that need a
 	// schedule replace this (upgrade_auto_test.go).

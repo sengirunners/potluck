@@ -13,3 +13,6 @@ kit/tunnel/tunnel_test.go:generic-api-key:495 1bd8fd47297046f993e608e398d5905b00
 kit/tunnel/tunnel_test.go:generic-api-key:758 5947d7c33d783f94b3b4c1a96ebc8991ed28f1b069b71e03376cba8caa98a720
 runtarget/boxsecrets_internal_test.go:generic-api-key:21 82b0c435d5d8842bd862ef7b1b99886b675d3c5b16beaa1443d652f02e146e67
 site/build/pages.mjs:generic-api-key:30 aebdc171609438c61fa93a40b614f2f30cab9d82fc272e02a64b675f0b9d3376
+# Reviewed 2026-12-11 (oncall-f27kz.22.13): both are the fake sequence 0123456789abcdef, test fixtures.
+internal/e2bgateway/harness_test.go:generic-api-key:31 4e9c0c2b80c6f520a61df4b7de8815e68c5c7025ebac2fde60aef658e38bb6ac
+kit/tunnel/cfsetup/cfsetup_test.go:generic-api-key:645 3eb1bd439947eb762998e566ccc2e099c791118b2f40579cc4f7da2b5061b7f9

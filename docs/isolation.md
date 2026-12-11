@@ -9,7 +9,10 @@ A box (a sandbox, a job, a GitHub runner) on a lent machine runs in a throwaway 
 
 - cannot reach the lending machine itself, on any port (on Tart, but for Softnet's DNS forwarder on the host),
   including the ports your own programs listen on;
-- cannot reach the lending machine's LAN: its router, a NAS, a printer;
+- cannot reach the lending machine's LAN: its router, a NAS, a printer. A router also answers at the address the
+  internet sees the machine at: a Tart or a cloudhv box cannot reach it at the addresses known when the box booted,
+  an Incus box and an oci box with a network are not kept from it, nor, on a cloud host whose provider sends such
+  traffic back, from the host's own programs there (`docs/network.md`, "The public address", with its limits);
 - cannot reach the lending machine's tailnet: its peers or Tailscale's resolver (`100.100.100.100`);
 - cannot reach another box running at the same time;
 - cannot send mail (tcp 25, 465, 587 to anywhere);
@@ -19,9 +22,10 @@ A box (a sandbox, a job, a GitHub runner) on a lent machine runs in a throwaway 
   `--no-usb-accessories` on Tart 2.38.0 or newer (`vmhost/tartboot.go`). This is read from Tart's source, not yet
   tested on a real Mac (`docs/lending.md`, "What is not proven").
 
-The block test below checks these on your machine by sample: this machine's addresses, the LAN's router,
-Tailscale's resolver (standing for the tailnet: a box that reaches it got through this machine's forward path), any
-other host you name with `--net-forbid` (a NAS, a tailnet peer), and a second box. It does not try every LAN host or
+The block test below checks these on your machine by sample: this machine's addresses, the LAN's router (at its LAN
+address and, for a Tart or a cloudhv box, at the address the internet sees this machine at), Tailscale's resolver
+(standing for the tailnet: a box that reaches it got through this machine's forward path), any other host you name
+with `--net-forbid` (a NAS, a tailnet peer), and a second box. It does not try every LAN host or
 tailnet peer. Mail is checked by `potluck host` (`--net-mail`) and is blocked in code on Tart and Incus.
 
 How each layer builds that network is in `docs/network.md`.
@@ -61,6 +65,11 @@ block test leaves out:
   as Softnet's bridge on a Mac, is not among them; Softnet itself blocks its gateway but for DNS;
 - the LAN's router (the default gateway, on 53, 80 or 443, whichever opens from here; Linux reads `/proc/net/route`,
   macOS `route -n get default`);
+- the router at the address the internet sees this machine at, on the first port that opens from here
+  ([network.md](network.md), "The public address", lists the ports), for a Tart or a cloudhv box and for a box of a
+  driver that is not Potluck's. For an Incus box and an oci box with a network, which Potluck does not keep from that
+  address, it is not forbidden: the result's notes say so. For the others the notes say when that address is not
+  known, or opens on none of those ports from here: it is not checked then;
 - Tailscale's resolver, `100.100.100.100:53`, when it opens from here: a box that reached it got through this
   machine's forward path to the tailnet;
 - any `--net-forbid host:port` you add (each must open from here);
@@ -71,7 +80,12 @@ block test leaves out:
 It passes only when every one of those checks ran and passed. A check that could not run (a target that does not
 open from here, a box without `nc`) proves nothing, so it fails the test. When neither the router nor the tailnet
 opens from here and you name no `--net-forbid`, the test fails before it starts, since nothing would show the LAN is
-blocked.
+blocked. The router at the public address is checked otherwise: when that address is not known, or opens on none of
+the ports tried from here, there is nothing to try, and the test can pass with a note that the router was not
+checked there. The layers that block that address are Tart, cloudhv and oci on `potluck-box` (or `zm-box`), the
+last through its public unit, so on a network set up before that unit the test fails there until doctor's root line
+adds it. For a size of a layer that does not block it (Incus, whose ACL is its owner's, or oci on an owner-named
+network) the test forbids nothing there, and a note says so (above).
 
 It runs the driver file the daemon would run: the one pinned for that driver (`DRIVERS.md`). A driver with no pin,
 or whose file is not the pinned one, is refused; pin it first with `potluck driver pin <driver>`.
@@ -86,8 +100,9 @@ The result is kept in `$POTLUCK_HOME/isolation/<size>.json`: when, pass or fail,
 reach, the exact conformance command, each check, and a fingerprint of the driver's name, its pinned sha256, and the config and images it tested. A pass counts only
 while the size still has that fingerprint; once the size is re-bound differently, or the driver is upgraded and
 re-pinned, doctor shows the test as out of date (so does a pins file it cannot read). The fingerprint does not cover
-the host's own network: a move to another LAN, a new gateway, or edited Incus ACLs or OCI networking keep an old pass
-showing, so run the test again after any of those. `potluck isolation` and `potluck doctor` show it beside the binding:
+the host's own network: a move to another LAN, a new gateway, another public address, or edited Incus ACLs or OCI
+networking keep an old pass showing, so run the test again after any of those. `potluck isolation` and `potluck
+doctor` show it beside the binding:
 
 ```text
 isolation, per size and target this machine lends:

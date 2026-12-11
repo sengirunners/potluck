@@ -23,8 +23,10 @@ type fakeHQ struct {
 	checks  []api.PreflightCheck
 	public  *api.PublicAddress
 	// served is ServedBy.State (default standby); lossS is Silent.LossS.
-	served string
-	lossS  *int64
+	served      string
+	lossS       *int64
+	status      *api.AuthorityStatus
+	releaseCode int
 }
 
 func (f *fakeHQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -34,6 +36,9 @@ func (f *fakeHQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet && r.URL.Path == api.AuthorityPath {
 		st := api.AuthorityStatus{ServedBy: api.ServedBy{Machine: "laptop", State: cmp.Or(f.served, api.HQStandby)}, Machine: "mini", State: api.HQServing, Epoch: 4,
 			CanManage: true, Standby: api.StandbyStatus{Machine: "laptop", State: api.StandbyReady}}
+		if f.status != nil {
+			st = *f.status
+		}
 		if f.lossS != nil {
 			st.Silent = &api.HQSilence{StandbyProbe: api.ProbeSilent, LossS: f.lossS}
 		}
@@ -48,6 +53,10 @@ func (f *fakeHQ) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	f.presses = append(f.presses, r.URL.Path+" "+strings.TrimSpace(string(body)))
 	f.mu.Unlock()
+	if r.URL.Path == api.StandbyReleasePath && f.releaseCode != 0 {
+		http.Error(w, "release refused", f.releaseCode)
+		return
+	}
 	switch r.URL.Path {
 	case api.MovePath:
 		var q api.MoveRequest
@@ -142,7 +151,7 @@ func TestAuthorityCommandsAskFirst(t *testing.T) {
 		t.Fatalf("standby of a machine that is no candidate: %v", err)
 	}
 	out, err = runAuthority(t, f, "no\n", "release-standby")
-	if err == nil || !strings.Contains(out, "laptop stops being the standby: its copy of 3 team project(s) and 2 secret(s) is deleted") {
+	if err == nil || !strings.Contains(out, "Release laptop as standby. Its standby copy of up to 3 team project(s) and 2 secret(s) may be deleted") {
 		t.Fatalf("release answered no: %v\n%s", err, out)
 	}
 	if got := f.Presses(); len(got) != 0 {
@@ -185,5 +194,30 @@ func TestAuthorityCommandsAskFirst(t *testing.T) {
 	out, _ = runAuthority(t, f, "no\n", "move", "laptop")
 	if !strings.Contains(out, "2 member(s) connect through the public address hq.example.com:443: they are cut off after the move until it points at laptop") {
 		t.Fatalf("a move's plan with a public address:\n%s", out)
+	}
+}
+
+func TestReleaseStandbySetupAndRetry(t *testing.T) {
+	status := &api.AuthorityStatus{Machine: "mini", Epoch: 4, Setup: &api.StandbySetup{Machine: "laptop"}}
+	f := &fakeHQ{status: status, releaseCode: http.StatusServiceUnavailable}
+	out, err := runAuthority(t, f, "yes\n", "release-standby")
+	if err == nil || !strings.Contains(out, "Release waits for the backup") {
+		t.Fatalf("setup release: %v\n%s", err, out)
+	}
+	status.Setup = nil // the server no longer exposes setup after undesignating
+	f.releaseCode = 0
+	if _, err := runAuthority(t, f, "", "release-standby", "laptop", "--yes"); err != nil {
+		t.Fatal(err)
+	}
+	want := api.StandbyReleasePath + ` {"machine":"laptop","from":"mini","epoch":4}`
+	if got := f.Presses(); len(got) != 2 || got[0] != want || got[1] != want {
+		t.Fatalf("presses: %q", got)
+	}
+	if _, err := runAuthority(t, f, "", "release-standby", "--yes"); err == nil {
+		t.Fatal("missing machine accepted")
+	}
+	f.releaseCode = http.StatusForbidden
+	if _, err := runAuthority(t, f, "", "release-standby", "laptop", "--yes"); err == nil {
+		t.Fatal("authorization refusal ignored")
 	}
 }

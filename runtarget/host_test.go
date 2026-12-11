@@ -262,6 +262,7 @@ func TestHostBindingShare(t *testing.T) {
 // answer, when set, stands in for what the host's side of the relay
 // answers a status, progress or cancel (nil, nil: as the host really does).
 type relayPair struct {
+	dm      *server.Daemon
 	svc     *runtarget.Service
 	owner   *client.Client
 	state   string // the host driver's records
@@ -298,7 +299,7 @@ func newRelayPairConfigured(t *testing.T, wrap func(drv string) string, extra ma
 	}
 	t.Cleanup(func() { dm.Close() })
 	fix, _ := filepath.EvalSymlinks(t.TempDir())
-	rp := &relayPair{state: filepath.Join(fix, "state")}
+	rp := &relayPair{dm: dm, state: filepath.Join(fix, "state")}
 	drv, err := refdriver.Install(fix, rp.state, "")
 	if err != nil {
 		t.Fatal(err)

@@ -126,6 +126,12 @@ type Service interface {
 	// never hand its rows to a caller without the caller's own check (area
 	// included).
 	EndedSince(ctx context.Context, project string, only EndedOnly, since time.Time, limit int) ([]computeapi.RunTargetHandle, error)
+	// HeldBox is the area of project's (a ULID) box handle when sub holds
+	// it, with the box routes' own checks: a handle that is not a box, a
+	// box that has ended, or one in an area sub may not operate in,
+	// answers not found; another holder's, forbidden. The secrets door asks it before it issues a
+	// credential into a box for an identity.
+	HeldBox(ctx context.Context, sub *authz.Subject, project, handle string) (string, error)
 }
 
 // EndedOnly narrows EndedSince; an empty field matches every value.

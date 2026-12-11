@@ -194,3 +194,26 @@ type SecretEvent struct {
 	// or may not have reached the box).
 	Failed bool `json:"failed,omitempty"`
 }
+
+// IssueSecretRequest is POST /v0/secret_issues: the holder of a box asks the
+// pool's issuer for a credential it mints into that box (docs/daemon.md
+// "Secrets issuers", "Asking as a box's holder"). Kind is github-token. The
+// box's project is the request's resolved project; its area and machine are
+// the run targets' record, never the caller's word.
+type IssueSecretRequest struct {
+	Box         string            `json:"box"`  // the box's handle
+	Kind        string            `json:"kind"` // SecretKindGitHubToken
+	Name        string            `json:"name"` // the file name in the box, [A-Z][A-Z0-9_]{0,63}
+	Repo        string            `json:"repo"` // owner/name
+	Permissions map[string]string `json:"permissions"`
+	Reason      string            `json:"reason,omitempty"` // needed for an elevated permission at write
+}
+
+// IssuedSecret answers IssueSecretRequest: what was issued, never the value.
+type IssuedSecret struct {
+	Name        string            `json:"name"`
+	Repo        string            `json:"repo,omitempty"`
+	Permissions map[string]string `json:"permissions,omitempty"`
+	ExpiresAt   string            `json:"expires_at"`
+	HashedToken string            `json:"hashed_token,omitempty"` // as GitHub's audit log names it
+}

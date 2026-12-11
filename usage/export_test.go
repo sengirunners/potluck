@@ -18,6 +18,17 @@ func (s *Service) ForgetForTest(ctx context.Context, project, handle string) err
 	return err
 }
 
+// UnnameForTest blanks one row's request id, as a build that did not record
+// it wrote the row.
+func (s *Service) UnnameForTest(ctx context.Context, project, handle string) error {
+	db, err := s.d.Store.Project(s.d.System().Scope, authz.Write, project)
+	if err != nil {
+		return err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE box_usage SET request_id='' WHERE handle = ?`, handle)
+	return err
+}
+
 // BreakLedgerForTest renames the ledger's table, so every read of it fails.
 func (s *Service) BreakLedgerForTest(ctx context.Context, project string) error {
 	db, err := s.d.Store.Project(s.d.System().Scope, authz.Write, project)

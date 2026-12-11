@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -36,6 +37,12 @@ func TestMain(m *testing.M) {
 		os.Exit(fakeCloudHV(os.Args[1:])) // cloudhv_test.go: the tests' hypervisor
 	}
 	cloudhvTestStubs() // no test, and no monitor a test starts, runs the root helper
+	// Nor asks the internet where this machine is seen: it is seen at a
+	// documentation address (fakePublicAddrs gives a test others).
+	PublicAddresses = func(context.Context) (PublicAddrs, error) {
+		at := []netip.Addr{netip.MustParseAddr("203.0.113.7")}
+		return PublicAddrs{Block: at, Current: at}, nil
+	}
 	if len(os.Args) >= 4 && (os.Args[1] == flagCloudHVVM || os.Args[1] == flagCloudHVExec || os.Args[1] == flagCloudHVTTY) {
 		os.Exit(Main(os.Args[1:]))
 	}
@@ -329,6 +336,8 @@ func (l dirLayer) PowerOff(vm string, runPID int) {
 }
 
 func (dirLayer) KeepsRoot() bool { return true }
+
+func (dirLayer) ExecCarriesStreams() {}
 
 func (l dirLayer) DiskDir() string { return filepath.Dir(l.root) }
 

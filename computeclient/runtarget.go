@@ -76,9 +76,11 @@ func AcquireRunTarget(ctx context.Context, c *client.Client, target string, req 
 }
 
 // HandleFilter narrows a list of handles: Live keeps those not yet ended,
-// Mine those the caller made.
+// Mine those the caller made, Request those the caller's own address
+// acquired with a request id that starts with it.
 type HandleFilter struct {
 	Live, Mine bool
+	Request    string
 }
 
 // RunTargetHandles is GET /v0/run_targets/{target}/handles.
@@ -88,6 +90,14 @@ func RunTargetHandles(ctx context.Context, c *client.Client, target string, live
 
 // ListHandles is GET /v0/run_targets/{target}/handles with filter f.
 func ListHandles(ctx context.Context, c *client.Client, target string, f HandleFilter) ([]computeapi.RunTargetHandle, error) {
+	l, err := HandlesPage(ctx, c, target, f)
+	return l.Handles, err
+}
+
+// HandlesPage is ListHandles with the list's word on whether it read every
+// handle that matched, and for a list asked by Request on whose handles it
+// is (computeapi.RunTargetHandles: Truncated and Actor).
+func HandlesPage(ctx context.Context, c *client.Client, target string, f HandleFilter) (computeapi.RunTargetHandles, error) {
 	var l computeapi.RunTargetHandles
 	q := url.Values{}
 	if f.Live {
@@ -96,11 +106,14 @@ func ListHandles(ctx context.Context, c *client.Client, target string, f HandleF
 	if f.Mine {
 		q.Set("mine", "1")
 	}
+	if f.Request != "" {
+		q.Set("request", f.Request)
+	}
 	p := runTargetPath(target) + "/handles"
 	if len(q) > 0 {
 		p += "?" + q.Encode()
 	}
-	return l.Handles, c.Do(ctx, http.MethodGet, p, nil, &l)
+	return l, c.Do(ctx, http.MethodGet, p, nil, &l)
 }
 
 // RunTargetStatus is GET /v0/run_targets/{target}/handles/{id} (id: the

@@ -48,7 +48,9 @@ func TestDetectBoxNetKeepsZmNames(t *testing.T) {
 	if l.Network != "" || !l.NetworkLegacy || !slices.Equal(l.NetworkSteps, legacyBoxNet.capSteps(60)[:4]) {
 		t.Errorf("old unit inactive: network %q legacy %v steps\n%s", l.Network, l.NetworkLegacy, strings.Join(l.NetworkSteps, "\n"))
 	}
-	if cmd := RootCommand(r.RootSteps("oci")); !strings.Contains(cmd, "systemctl restart zm-box-net.service") || strings.Contains(cmd, "potluck-box") {
+	// The public unit's script and stamp directory are one for both names.
+	if cmd := RootCommand(r.RootSteps("oci")); !strings.Contains(cmd, "systemctl restart zm-box-net.service") || !strings.Contains(cmd, "systemctl restart zm-box-public.service") ||
+		strings.Contains(strings.NewReplacer("/usr/local/libexec/potluck-box-public", "", "/run/potluck-box-public/", "").Replace(cmd), "potluck-box") {
 		t.Errorf("doctor's root line for the old names: %s", cmd)
 	}
 
@@ -93,11 +95,13 @@ func TestShareNetMbitOnZmNames(t *testing.T) {
 	f, run := legacyHost(legacyInspect(), "active", strings.Join(legacyBoxNet.unit(0), "\n")+"\n")
 	r := Detect(context.Background(), run, f, "")
 	got := (ShareOptions{Report: r, Layer: "oci", NetMbit: 40, NetMbitSet: true}).RootSteps()
-	if !slices.Equal(got, legacyBoxNet.capSteps(40)) || !strings.Contains(strings.Join(got, " "), "br-zmbox") {
+	// With the old names' public unit, which this machine has not either.
+	want := dedupe(append(legacyBoxNet.publicSteps(testPublicKept), legacyBoxNet.capSteps(40)...))
+	if !slices.Equal(got, want) || !strings.Contains(strings.Join(got, " "), "br-zmbox") {
 		t.Errorf("a new cap on the old network runs\n%s", strings.Join(got, "\n"))
 	}
 	ol, _ := r.Layer("oci")
-	if !slices.Equal(BoxNetCapStepsFor(ol, 40), got) || slices.Equal(BoxNetCapStepsFor(Layer{}, 40), got) {
+	if !slices.Equal(BoxNetCapStepsFor(ol, 40), legacyBoxNet.capSteps(40)) || slices.Equal(BoxNetCapStepsFor(Layer{}, 40), legacyBoxNet.capSteps(40)) {
 		t.Error("BoxNetCapStepsFor follows the layer's names")
 	}
 	if !IsBoxNet("zm-box") || !IsBoxNet("potluck-box") || IsBoxNet("mine") {

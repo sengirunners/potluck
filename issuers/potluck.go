@@ -50,6 +50,11 @@ type Home func() (url, fingerprint string, err error)
 // thirds of it while its box lives, and never outlives the box's lease.
 const potluckLife = time.Hour
 
+// mintMargin is how much sooner than its cap a potluck-token is asked to
+// expire, so a mint that runs slow on a busy host still lands inside the
+// cap instead of being revoked and refused.
+const mintMargin = 30 * time.Second
+
 // minLease is the least lease a box must have left to be issued a token.
 const minLease = time.Minute
 
@@ -359,8 +364,8 @@ func (b *potluckBackend) mint(ctx context.Context, req *Request, p plan) (Creden
 	if exp.Sub(now) < minLease {
 		return nil, errors.New("the box's lease (or the caller's token) ends within a minute")
 	}
-	// Whole seconds, less one: the registry stamps the expiry from its own
-	// clock a moment later.
+	// Whole seconds, less mintMargin: the registry stamps the expiry from
+	// its own clock, after the reads and the key below and the mint itself.
 	url, fp, err := b.home()
 	if err != nil {
 		return nil, err
@@ -370,7 +375,7 @@ func (b *potluckBackend) mint(ctx context.Context, req *Request, p plan) (Creden
 		return nil, err
 	}
 	limit := exp
-	ttl := int64(exp.Sub(now)/time.Second) - 1
+	ttl := int64((exp.Sub(now) - mintMargin) / time.Second)
 	exp = now.Add(time.Duration(ttl) * time.Second)
 	out, err := b.tokens.Mint(ctx, b.tokens.Local(""), api.MintTokenRequest{As: p.as, Project: p.project, Area: p.area,
 		Role: p.perms["role"], TTLSeconds: ttl, NoGrant: true, Note: "potluck-token " + req.Name + " for box " + req.Box.ID,

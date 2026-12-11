@@ -8,10 +8,15 @@ import (
 )
 
 func dispatch(verb, id string, args json.RawMessage, m map[string]string) (any, error) {
-	known := []string{"describe", "acquire", "status", "release", "list", "renew", protocol.VerbProgress, protocol.VerbCancel, "exec", "spawn", "output", "signal", "input", "stop", "start", "secrets", "port"}
+	known := []string{"describe", "acquire", "status", "release", "list", "renew", protocol.VerbProgress, protocol.VerbCancel, "exec", "spawn", "output", "signal", "input", "stop", "start", "secrets", "port", protocol.VerbStream}
 	boxVerb := slices.Contains(known[8:], verb)
 	if !slices.Contains(known, verb) {
 		return nil, refuse("not_implemented", "verb %q not supported", verb)
+	}
+	var sock streamSock
+	if verb == protocol.VerbStream { // stream.go: before this call starts any program
+		sock = takeStreamSock()
+		defer sock.Close()
 	}
 	cfg, err := parseConfig(m)
 	if err != nil {
@@ -56,6 +61,8 @@ func dispatch(verb, id string, args json.RawMessage, m map[string]string) (any, 
 		return d.list(), nil
 	case "port":
 		return d.port(id, args)
+	case protocol.VerbStream:
+		return d.stream(id, args, sock)
 	case "exec":
 		return d.exec(id, args)
 	case "spawn":
@@ -90,8 +97,8 @@ func (d *drv) prepare(verb string) error {
 	return d.st.locked(d.sweep)
 }
 
-// skipsSweep says whether verb needs no sweep first: exec and output on a
-// ready box whose supervisor runs. The sweep takes the state lock and asks
+// skipsSweep says whether verb needs no sweep first: exec, output and stream
+// on a ready box whose supervisor runs. The sweep takes the state lock and asks
 // the VM layer what it holds (an engine check and a list, some 0.5 s a call
 // on a Docker host), which would make every exec of a file copy wait in line
 // behind the others; it changes nothing about a box whose supervisor is
@@ -99,7 +106,7 @@ func (d *drv) prepare(verb string) error {
 // A box whose record names no engine (made before records did) sweeps too:
 // the sweep is what picks the engine for it.
 func (d *drv) skipsSweep(verb string, r record) bool {
-	if verb != "exec" && verb != "output" {
+	if verb != "exec" && verb != "output" && verb != protocol.VerbStream {
 		return false
 	}
 	if r.State != stReady || !alive(r.Supervisor) {

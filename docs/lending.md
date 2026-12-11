@@ -33,6 +33,7 @@ This is the whole list, in the order things appear.
 | `potluck create`, `join` or `host` | A Tailscale node in your Tailscale account, named `potluck-` followed by your Mac's host name and `-potluck` | Tailscale's admin console | How the pool's machines reach each other. It is Potluck's own node inside the daemon, separate from the Tailscale app, and the first command prints a login link: you need a Tailscale account to sign in. With `--via tunnel` there is none. |
 | `potluck host` | A macOS image, about 27 GB (60 GB free are needed) | Tart's folder, `~/.tart` (or `$TART_HOME`) | Every sandbox starts as a copy of it. A file there, `potluck-pulls.json`, records which images Potluck pulled, so that `potluck host images --remove` deletes only those. |
 | `potluck host` | A record of the sandboxes the driver made, and a report for each one that failed to start | `~/.potluck-driver-tart` | The driver's own state: it ends a sandbox at its deadline even when the daemon is down. |
+| A sandbox starts, or `potluck host` or `potluck isolation test` runs its checks | The file `public-addresses.json`, with its lock file `public-addresses.json.lock`: the addresses the internet has seen your Mac at, the last 8 | `~/Library/Caches/potluck` | A sandbox is kept from your router at those addresses ([network.md](network.md), "The public address"). |
 | `potluck host pause` or `potluck host set` | The file `/Users/Shared/Potluck/host-override.json` | outside your home folder | The one switch every part of Potluck reads: open, wind down, closed. The menu bar app writes it too. |
 | `potluck tart install` (only if you run it) | `tart.app`, the Tart release Potluck pins, downloaded from [Tart's releases](https://github.com/openai/tart/releases) | `~/Applications/tart.app` | Tart runs the sandboxes' virtual machines. The download is checked for its exact size and SHA-256 before it is unpacked; on any mismatch nothing is installed. No password is needed. A record that Potluck put it there is kept in `~/Library/Application Support/potluck/tart-install.json`, so a later `potluck tart install` replaces only that copy. Tart is OpenAI's, under its own licence (FSL-1.1-ALv2), not Potluck's Apache-2.0. |
 
@@ -99,6 +100,12 @@ They cannot, by the design and the checks below:
 
 - reach your Mac itself on any port but DNS (the one door Softnet leaves open), your home network (router, NAS, printers), your Tailscale network, or another
   sandbox running at the same time;
+- reach your router by the address the internet sees your home at, where many routers show their admin page. To block
+  that address your Mac asks two public services what it is when a sandbox starts, and uses an answer for 5 minutes. A
+  sandbox is blocked from the address your Mac last learned before it started: when your provider gives your home
+  another while a sandbox runs, that sandbox can reach the router at it ([network.md](network.md), "The public address",
+  lists this and the other limits). Where neither service answers from your network (a firewall that blocks both) and
+  none has answered there before, no sandbox starts on your Mac;
 - send mail (ports 25, 465 and 587 are blocked);
 - read your files: a sandbox is started with no shared folder, window, audio or clipboard
   (`vmhost/tartboot.go`: `--no-graphics --no-audio --no-clipboard`, no `--dir`), and holds none of your credentials;
@@ -147,8 +154,13 @@ Potluck's claim is that a sandbox cannot reach your Mac, your home network, your
   size, and `potluck isolation test <size>` runs them again and keeps the result. The results table in
   [isolation.md](isolation.md) lists the first recorded run on a lent Mac as "owed". Run `potluck isolation test <size>`
   yourself after you start lending, and again when your network changes.
-- **The check is by sample.** It tries your Mac's addresses, the router, Tailscale's resolver, any host you name
-  with `--net-forbid`, and a second sandbox. It does not try every device on your network.
+- **The check is by sample.** It tries your Mac's addresses, the router (at its home address and at the address the
+  internet sees), Tailscale's resolver, any host you name with `--net-forbid`, and a second sandbox. It does not try
+  every device on your network.
+- **The block of the router at the address the internet sees has not been run on a real Mac.** It is a rule of the
+  kind that blocks your Mac's own addresses, and the check before lending asks Softnet whether it takes one, but no
+  sandbox on a Mac has been seen to fail to reach a router there. On a Linux cloudhv host one has
+  ([cloudhv.md](cloudhv.md)). `potluck isolation test <size>` tries it on your Mac and says whether it did.
 - **On macOS 15, Softnet is a candidate.** Potluck's own build has not passed the isolation checks on a real
   macOS 15 Mac ([softnet.md](softnet.md)). A Mac that installs it still runs every check before it lends.
 - **Tests do not start real VMs.** CI covers the Tart driver through a stand-in VM layer, so the checks that need a
@@ -306,6 +318,9 @@ leads (it takes the programs from the folder of the `potluck` on your PATH when 
   that folder. An empty `~/Applications`, `~/.local/bin` or `~/Library/LaunchAgents` stays too: other programs use them.
 - **The Tart driver's records**, `~/.potluck-driver-tart`, and a `--state-dir` you chose. They say which Tart VMs are
   Potluck's sandboxes, so uninstall never removes them: when no sandbox runs, `rm -r ~/.potluck-driver-tart`.
+
+Two files it leaves without naming them: `~/Library/Caches/potluck/public-addresses.json`, the addresses the internet
+has seen your Mac at, and its lock file beside it. `rm ~/Library/Caches/potluck/public-addresses.json*` removes both.
 
 ### Tart and its images: `uninstall --with-tart`
 

@@ -28,13 +28,13 @@ func TestIsolationLines(t *testing.T) {
 	sum := strings.Repeat("a", 64)
 	writePins(t, home, map[string]string{"tart": sum})
 	fp := hostprobe.BindingFingerprint("tart", sum, cfg, nil)
-	if err := hostprobe.RecordBlockTest(home, hostprobe.BlockTestResult{Binding: "mac-c2m4", At: at, Passed: true, Fingerprint: fp, Forbid: []string{"192.168.1.1:53"}}); err != nil {
+	if err := hostprobe.RecordBlockTest(home, hostprobe.BlockTestResult{Binding: "mac-c2m4", At: at, Passed: true, Fingerprint: fp, Forbid: []string{"192.168.1.1:53"}, Notes: []string{"a note of a pass"}}); err != nil {
 		t.Fatal(err)
 	}
 	if err := hostprobe.RecordBlockTest(home, hostprobe.BlockTestResult{Binding: "mac-moved", At: at, Passed: true, Fingerprint: fp, Forbid: []string{"192.168.1.1:53"}}); err != nil {
 		t.Fatal(err)
 	}
-	if err := hostprobe.RecordBlockTest(home, hostprobe.BlockTestResult{Binding: "mac-c4m8", At: at, Error: "failed: a box cannot reach 192.168.1.1:53: it opened"}); err != nil {
+	if err := hostprobe.RecordBlockTest(home, hostprobe.BlockTestResult{Binding: "mac-c4m8", At: at, Error: "failed: a box cannot reach 192.168.1.1:53: it opened", Notes: []string{"a note of a failure"}}); err != nil {
 		t.Fatal(err)
 	}
 	eph := computeapi.RunTargetClass{Isolation: computeapi.RunTargetIsolationEphemeral}
@@ -65,8 +65,8 @@ func TestIsolationLines(t *testing.T) {
 	got := out.String()
 	for _, w := range []string{
 		"mac-c2m4 (sandbox size): isolated: each piece of work runs in a throwaway machine walled off from this machine, its LAN and its tailnet",
-		"block test passed 2026-11-12 10:00 UTC: a sandbox reached none of this machine, 192.168.1.1:53, or another sandbox",
-		"block test FAILED 2026-11-12 10:00 UTC: failed: a box cannot reach 192.168.1.1:53: it opened",
+		"block test passed 2026-11-12 10:00 UTC: a sandbox reached none of this machine, 192.168.1.1:53, or another sandbox; a note of a pass\n",
+		"block test FAILED 2026-11-12 10:00 UTC: failed: a box cannot reach 192.168.1.1:53: it opened; a note of a failure; fix it, then run potluck isolation test mac-c4m8\n",
 		"mac-new (sandbox size): isolated",
 		"block test: never run on this machine; run potluck isolation test pool-c2m4",
 		"block test out of date: the size or its driver changed since the test of 2026-11-12 10:00 UTC, so it proves nothing now; run potluck isolation test mac-moved",

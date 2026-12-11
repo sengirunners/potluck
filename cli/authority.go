@@ -110,32 +110,38 @@ secrets, and can take over. It asks first; --yes does not ask.`,
 func (a *app) authorityReleaseCmd() *cobra.Command {
 	var yes bool
 	cmd := &cobra.Command{
-		Use:   "release-standby [--yes]",
-		Short: "Stop using the standby: no machine can take over until another is set",
-		Long: `Stops using HQ's standby: it deletes its copy of the home and of its
-secrets, and no machine can take over until another is set. It asks first;
---yes does not ask.`,
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+		Use:   "release-standby [machine] [--yes]",
+		Short: "Request release of the standby and wait for confirmation",
+		Long: `Request release of HQ's standby. The machine may still take over until
+HQ confirms the release is complete. Name the machine to retry a release
+whose setup is no longer shown. It asks first; --yes does not ask.`,
+		Args: cobra.MaximumNArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			return call(a, cmd, func(ctx context.Context, c *client.Client) (api.AuthorityStatus, error) {
 				st, err := c.Authority(ctx)
 				if err != nil {
 					return st, err
 				}
-				if st.Standby.Machine == "" {
-					return st, api.Errorf(api.CodeBadRequest, "HQ %s has no standby", st.Machine)
+				machine := st.Standby.Machine
+				if len(args) > 0 {
+					machine = args[0]
+				} else if machine == "" && st.Setup != nil {
+					machine = st.Setup.Machine
+				}
+				if machine == "" {
+					return st, api.Errorf(api.CodeBadRequest, "HQ %s has no standby or setup; specify a machine to retry a release", st.Machine)
 				}
 				if !yes {
 					l, err := c.AuthorityCandidates(ctx)
 					if err != nil {
 						return st, err
 					}
-					if err := a.confirmYes(fmt.Sprintf("%s stops being the standby: its copy of %d team project(s) and %d secret(s) is deleted, and no machine can take over until another is set.\nType yes to release it: ",
-						st.Standby.Machine, l.Preview.Projects, len(l.Preview.Secrets)), "changed"); err != nil {
+					if err := a.confirmYes(fmt.Sprintf("Release %s as standby. Its standby copy of up to %d team project(s) and %d secret(s) may be deleted. Release waits for the backup to complete; the machine may still take over until HQ confirms release is complete.\nType yes to release it: ",
+						machine, l.Preview.Projects, len(l.Preview.Secrets)), "changed"); err != nil {
 						return st, err
 					}
 				}
-				return c.ReleaseStandby(ctx, api.StandbyRequest{Machine: st.Standby.Machine, Shown: api.NewShown(st.Machine, st.Epoch)})
+				return c.ReleaseStandby(ctx, api.StandbyRequest{Machine: machine, Shown: api.NewShown(st.Machine, st.Epoch)})
 			}, authorityText)
 		},
 	}

@@ -1,13 +1,15 @@
 package e2bgateway
 
 // The envd routes the SDKs call for commands.run, files.read and
-// files.write, answered by the gateway with box exec (no envd in the box).
+// files.write, answered by the gateway with box exec (no envd in the box),
+// or with --envd passed to the envd in the box (passthrough.go).
 // Requests are routed by the E2b-Sandbox-Id header and authenticated by
 // X-Access-Token, so one listener serves every sandbox.
 
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/base64"
 	"encoding/binary"
 	"encoding/json"
@@ -96,6 +98,24 @@ func (g *gateway) serveEnvd(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		g.envdErr(w, r, http.StatusServiceUnavailable, "unavailable", "potluck: "+err.Error())
+		return
+	}
+	// A paused sandbox takes no request, and a pause ends the ones in flight.
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	leave, why := g.life.enter(id, g.now(), cancel)
+	switch why {
+	case gatePaused:
+		writeErr(w, http.StatusBadGateway, "The sandbox %s is paused", id)
+		return
+	case gateEnded:
+		writeErr(w, http.StatusBadGateway, "The sandbox %s was not found", id)
+		return
+	}
+	defer leave()
+	r = r.WithContext(ctx)
+	if g.cfg.Envd {
+		g.passEnvd(w, r, s)
 		return
 	}
 	switch {

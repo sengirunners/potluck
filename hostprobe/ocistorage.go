@@ -1,7 +1,9 @@
 package hostprobe
 
 // The oci storage keys potluck host sets: --shelf-gb (shelf_max_gb),
-// --shelf-fill (shelf_fill) and --volume-max-gb (volume_max_gb). All the sizes
+// --shelf-fill (shelf_fill), --volume-max-gb (volume_max_gb) and
+// --followed-gb (followed_max_gb: the machine's cap on followed database
+// images, runtarget/hostfetch.go; the smallest wins). All the sizes
 // of one engine share one potluck-cache volume and each applies its own limits
 // to all of it (the smallest wins), so host gives every size it binds the same
 // values and refuses a run that would leave another size of the engine, in the
@@ -33,6 +35,7 @@ var ociStorageKeys = []struct {
 	engine    bool
 }{
 	{"shelf_max_gb", "--shelf-gb", true}, {"shelf_fill", "--shelf-fill", true}, {"volume_max_gb", "--volume-max-gb", false},
+	{"followed_max_gb", "--followed-gb", true},
 }
 
 // shelfLimitKeys are the other shelf limits that, set on one size, apply to the
@@ -76,14 +79,20 @@ func ociStorage(o ShareOptions, layer, cli string, sizes []Size) (*OCIStorage, e
 	if o.VolumeMaxGB != nil {
 		given["volume_max_gb"] = strconv.Itoa(*o.VolumeMaxGB)
 	}
+	if o.FollowedGB != nil {
+		given["followed_max_gb"] = strconv.Itoa(*o.FollowedGB)
+	}
 	if layer != "oci" {
 		if len(given) > 0 {
-			return nil, fmt.Errorf("--shelf-gb, --shelf-fill and --volume-max-gb are for the oci layer (the shelf is a container volume): %s boxes have none", layer)
+			return nil, fmt.Errorf("--shelf-gb, --shelf-fill, --volume-max-gb and --followed-gb are for the oci layer (the shelf is a container volume): %s boxes have none", layer)
 		}
 		return nil, nil
 	}
 	if o.ShelfGB != nil && (*o.ShelfGB < 0 || *o.ShelfGB > storageGBMax) {
 		return nil, errors.New("--shelf-gb: want GiB, 1..100000, or 0 to fill nothing")
+	}
+	if o.FollowedGB != nil && (*o.FollowedGB < 0 || *o.FollowedGB > storageGBMax) {
+		return nil, errors.New("--followed-gb: want GiB, 0..100000 (0 follows no database image)")
 	}
 	if o.VolumeMaxGB != nil && (*o.VolumeMaxGB < 0 || *o.VolumeMaxGB > storageGBMax) {
 		return nil, errors.New("--volume-max-gb: want GiB, 1..100000, or 0 for no volumes")
@@ -93,7 +102,7 @@ func ociStorage(o ShareOptions, layer, cli string, sizes []Size) (*OCIStorage, e
 	default:
 		return nil, errors.New("--shelf-fill: want off, seed or boxes")
 	}
-	if o.EarlierUnread != "" && !o.DryRun && len(given) < len(ociStorageKeys) { // a dry run binds nothing
+	if o.EarlierUnread != "" && !o.DryRun && len(given)-btoi(o.FollowedGB != nil) < len(ociStorageKeys)-1 { // a dry run binds nothing
 		return nil, fmt.Errorf("could not read this machine's bindings (%s): pass --shelf-gb, --shelf-fill and --volume-max-gb, so a re-run never drops the shelf or volume limits an earlier share bound, or try again", o.EarlierUnread)
 	}
 	bound := map[string]bool{}
@@ -170,6 +179,15 @@ func ociStorage(o ShareOptions, layer, cli string, sizes []Size) (*OCIStorage, e
 		st.Volume = []string{cli, "volume", "create", vmhost.ShelfVolume}
 	}
 	return st, nil
+}
+
+// btoi is 1 for true. followed_max_gb is not among the keys an unread
+// machine must be given: dropped, it falls back to its default.
+func btoi(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
 }
 
 // storageValue is a binding's value of one of the storage keys, the default

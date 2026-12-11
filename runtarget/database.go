@@ -37,7 +37,9 @@ func checkDatabaseRequest(b computeapi.RunTarget, req computeapi.AcquireRunTarge
 
 // databaseFor freezes the first resolved recipe in the acquire's durable
 // fingerprint. A retry never resolves a changed project file into a new image.
-func (s *Service) databaseFor(ctx context.Context, projectID string, req computeapi.AcquireRunTargetRequest, previous string, seen bool) (*protocol.Database, error) {
+// A new acquire resolves the project's recipe and chooses, for binding b,
+// it or its previous (chooseDatabase, database_history.go).
+func (s *Service) databaseFor(ctx context.Context, projectID string, b computeapi.RunTarget, req computeapi.AcquireRunTargetRequest, previous string, seen bool) (*protocol.Database, error) {
 	if req.Database == "" {
 		return nil, nil
 	}
@@ -55,13 +57,13 @@ func (s *Service) databaseFor(ctx context.Context, projectID string, req compute
 		return p.DatabaseRecipe, nil
 	}
 	if d, ok := ctx.Value(databaseContextKey{}).(*protocol.Database); ok && d.Project == projectID && d.Name == req.Database {
-		return d, nil
+		return d, nil // chosen for this binding by prepareDatabaseLayers
 	}
 	d, err := database.Resolve(s.d.Projects, projectID, req.Database)
 	if err != nil {
 		return nil, api.Errorf(api.CodeBadRequest, "%v", err)
 	}
-	return d, nil
+	return s.chooseDatabase(ctx, b, d), nil
 }
 
 // lendsDatabaseImage says whether binding b lends a recipe's exact pinned
@@ -70,15 +72,24 @@ func (s *Service) databaseFor(ctx context.Context, projectID string, req compute
 // advert, one naming no pins, or one at advertImagesMax, the host answers
 // for itself.
 func (s *Service) lendsDatabaseImage(ctx context.Context, b computeapi.RunTarget, image string) bool {
+	lends, known := s.lendsPin(ctx, b, image)
+	return lends || !known
+}
+
+// lendsPin says whether binding b lends the exact pin image, and whether
+// that is known: of a binding another machine serves, not with no advert,
+// one naming no pins, or one at advertImagesMax (the cap may have cut the
+// pin off).
+func (s *Service) lendsPin(ctx context.Context, b computeapi.RunTarget, image string) (lends, known bool) {
 	pins := b.Images
 	if b.Host != "" {
 		ra, ok := s.advertOf(ctx, b)
 		if !ok || len(ra.Describe.Images) == 0 || len(ra.Describe.Images) >= advertImagesMax {
-			return true // an advert at its cap may have cut the pin off
+			return false, false
 		}
 		pins = ra.Describe.Images
 	}
-	return slices.Contains(pins, image)
+	return slices.Contains(pins, image), true
 }
 
 func checkDatabaseDriver(d *protocol.Database, caps []string) error {

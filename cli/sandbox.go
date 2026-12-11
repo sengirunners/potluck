@@ -276,15 +276,15 @@ func (a *app) printHandle(h computeapi.RunTargetHandle, who bool) error {
 }
 
 func (a *app) usageCmd() *cobra.Command {
-	var since string
-	cmd := &cobra.Command{Use: "usage [--since 2026-11-01T00:00:00Z]", Short: "Ended sandboxes' minutes in the pool, newest first",
+	var since, until string
+	cmd := &cobra.Command{Use: "usage [--since 2026-11-01T00:00:00Z] [--until 2026-12-01T00:00:00Z]", Short: "Ended sandboxes' minutes in the pool, newest first",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, err := a.inPool(cmd.Context())
 			if err != nil {
 				return err
 			}
-			l, err := computeclient.Usage(cmd.Context(), c, since)
+			l, err := computeclient.Usage(cmd.Context(), c, since, until)
 			if err != nil {
 				return err
 			}
@@ -306,6 +306,7 @@ func (a *app) usageCmd() *cobra.Command {
 			return nil
 		}}
 	cmd.Flags().StringVar(&since, "since", "", "only sandboxes that ended at or after this RFC 3339 time")
+	cmd.Flags().StringVar(&until, "until", "", "only sandboxes that ended before this RFC 3339 time")
 	cmd.AddCommand(a.usageLimitCmd())
 	return cmd
 }

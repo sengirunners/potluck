@@ -67,6 +67,7 @@ behind, no url or secret leaked, verb timing, spend) always run. Groups run in t
 | `procs` | box | background processes: spawn, output paging and retention, signal, base64 | driver lists `spawn`, `base64`, `secrets` capabilities for the optional parts |
 | `agent-runner` | box | the agent runner job kind (`docs/agent-runners.md`): a job's files arrive, its entry point gets the key's file and its arguments, its exit passes through, the key is still there seconds in, TERM lets it drain | verb `spawn`, capability `secrets` |
 | `pty` | box | terminals: size, input, resize, Ctrl-C | capability `pty` and verb `input` |
+| `ports` | box | port channels (`port`): refused arguments, binary data both ways at once, uploads after read EOF, a stream id is its box's, close, an ended lease; port streams (`stream`): refused arguments and a call with no socket, binary data both ways at once, the port sees the caller's end, no ready byte from a port nothing listens on, the stream ends after its caller's end though the port stays open, the stream ends with its box, an ended lease | verb `port` or `stream`, each part skips without its verb; verbs `spawn` and `output` for the probes; perl in the box |
 | `box-secrets` | box | the `secrets` verb's isolation: modes, a memory filesystem, no swap, the owner, a planted path, no value in env, argv or the driver's state, gone with the box; without the capability, refused | capability `box-secrets`; `--state-dir` (or config `state_dir`) for the state check |
 | `box-secrets-ops` | box | what the verb does: unset, an exec's own secrets beside the box's, atomic replace, refusals, conflict after release | capability `box-secrets` |
 | `box-authority` | box | from inside a box, a command reaches the pool's machine with only the credential a `potluck-token` grant delivers, and reaches nothing once it is unset | capability `box-secrets`; `--box-credential`, `--box-client`, `--box-want` |
@@ -258,7 +259,7 @@ Skips that happen without being asked for:
 - No `--reclaim-config`: reclaim skips. No `--worktree`: the dirty-tree check skips. No `--outside-config` (or no
   `{port}` in it): the db `create_in` check skips or is "before connecting not proven". No db probe: db existence
   checks skip.
-- Checks that depend on what the driver lists in `describe`: no `renew`, `spawn`, `pty`, `persist`,
+- Checks that depend on what the driver lists in `describe`: no `renew`, `spawn`, `pty`, `persist`, `stream`,
   `root`/`docker`, `secrets`, `box-secrets`, `base64`, or `reports_spend` each skip their part. That is legitimate for a driver
   without them, but it is still unproven.
 - Network sub-checks skip when the guest lacks `nc` (or `bash` and `timeout`), `ip` or `ping`; a `--net-forbid`

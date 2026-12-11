@@ -12,7 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"strconv"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -58,15 +57,17 @@ func holdPTY(d *drv, r record, pd boxproc.Dir, spec boxproc.Spec) int {
 		cmd.Dir = boxDir(r, spec.Cwd)
 		tmp := d.boxTmp(r) // volumes.go
 		cmd.Env = append([]string{"PATH=" + os.Getenv("PATH"), "HOME=" + r.Dir, "TMPDIR=" + tmp, "LANG=C", "TERM=" + spec.PTY.Term}, d.boxSecretsEnv(r)...)
-		wait, err := boxproc.StartPTY(pd, cmd, *spec.PTY, false, spec.Stdin, stdout, nil)
+		var wait func() error
+		mark, err := d.startHeld(r, pd, func() (int, error) { // procs.go
+			var err error
+			if wait, err = boxproc.StartPTY(pd, cmd, *spec.PTY, false, spec.Stdin, stdout, nil); err != nil {
+				return 0, err
+			}
+			return cmd.Process.Pid, nil // a new session: its group is its pid
+		})
 		if err != nil {
 			return nil, err
 		}
-		mark := filepath.Join(r.Dir, ".execs", strconv.Itoa(cmd.Process.Pid)) // the box's end kills the group
-		if os.MkdirAll(filepath.Dir(mark), 0o700) == nil {
-			_ = os.WriteFile(mark, nil, 0o600)
-		}
-		d.publishGroup(pd, cmd.Process.Pid) // a new session: its group is its pid
 		return func() int {
 			var late atomic.Bool
 			if spec.TimeoutS > 0 {

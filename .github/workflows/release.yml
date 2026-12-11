@@ -36,7 +36,7 @@ concurrency:
 jobs:
   pick:
     name: pick the last green main
-    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RELEASE_RUNNER || 'sengi-standard-2-ubuntu-2404' }}
     if: github.ref == 'refs/heads/main' && github.repository == 'sengirunners/potluck'
     permissions:
       contents: read
@@ -124,7 +124,7 @@ jobs:
     name: report a failed ci on main
     needs: pick
     if: needs.pick.outputs.ci == 'failure' || needs.pick.outputs.ci == 'success'
-    runs-on: ubuntu-slim
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       contents: read
       issues: write
@@ -185,7 +185,7 @@ jobs:
     name: build the Mac programs
     needs: pick
     if: needs.pick.outputs.apple == 'on'
-    runs-on: ubuntu-latest
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       contents: read
     timeout-minutes: 15
@@ -348,7 +348,7 @@ jobs:
     name: build, sign, publish
     needs: [pick, menubar, sign, try]
     if: ${{ !cancelled() && needs.pick.outputs.go == 'true' }}
-    runs-on: ${{ vars.RELEASE_RUNNER || 'ubuntu-latest' }}
+    runs-on: ${{ vars.RELEASE_RUNNER || 'sengi-standard-2-ubuntu-2404' }}
     environment: potluck-release
     permissions:
       contents: write
@@ -476,7 +476,7 @@ jobs:
     name: start the app's zip
     needs: [pick, release]
     if: ${{ !cancelled() && needs.release.result == 'success' }}
-    runs-on: ubuntu-slim
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       actions: write
     timeout-minutes: 5
@@ -495,7 +495,7 @@ jobs:
     name: report a failed signing
     needs: [pick, sign, release, startapp]
     if: ${{ !cancelled() && needs.pick.outputs.apple == 'on' && (needs.sign.result != 'success' || needs.release.result == 'success') }}
-    runs-on: ubuntu-slim
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       contents: read
       issues: write

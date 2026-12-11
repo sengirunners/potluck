@@ -13,7 +13,7 @@ permissions:
 jobs:
   check:
     if: github.repository == 'sengirunners/potluck'
-    runs-on: ubuntu-slim
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       contents: read
       actions: write

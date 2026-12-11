@@ -1,15 +1,19 @@
 package hostprobe
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"os"
 	"os/exec"
 	"runtime"
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sengirunners/potluck/vmhost"
@@ -49,15 +53,52 @@ const tailnetDNS = "100.100.100.100:53"
 // tailnetDNS. A host-address check covers only the INPUT path; these cover
 // FORWARD. Tests swap it.
 var forwardTargets = func() []string {
-	opens := func(a string) bool {
-		c, err := net.DialTimeout("tcp", a, time.Second)
-		if err == nil {
-			c.Close()
-		}
-		return err == nil
+	return forwardTargetsOf(defaultGateway(), opens)
+}
+
+// publicTargets are forwardTargets' kind for the router in front of this
+// machine, which answers at the address the internet sees this machine at:
+// each address the sources last said (vmhost.PublicAddresses' Current) that
+// is not this machine's own, on the first of publicPorts that opens from
+// here. The error says what leaves the router unchecked: the address is not
+// known, or one of them opens on no port from here (the targets found at the
+// others come with it). Tests swap it.
+var publicTargets = func() ([]string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	pub, err := vmhost.PublicAddresses(ctx)
+	if err != nil {
+		return nil, err
 	}
+	if len(pub.Current) == 0 {
+		return nil, errors.New("this machine's public address is not known")
+	}
+	targets, silent := publicTargetsOf(pub.Current, HostAddrs(), opens)
+	if len(silent) > 0 {
+		return targets, fmt.Errorf("nothing opens at %s from this machine", strings.Join(silent, ", "))
+	}
+	return targets, nil
+}
+
+// opens says whether a TCP address opens from this machine. Tests swap it.
+var opens = func(a string) bool {
+	c, err := net.DialTimeout("tcp", a, time.Second)
+	if err == nil {
+		c.Close()
+	}
+	return err == nil
+}
+
+// publicPorts are the ports a router is tried on at its public address: its
+// admin page (443, 80, 8443, 8080), its resolver (53) and the port-forwarding
+// service of common home routers (5000).
+var publicPorts = []string{"443", "80", "53", "8443", "8080", "5000"}
+
+// forwardTargetsOf is forwardTargets for a machine whose default gateway is
+// gw ("" for none), where opens says whether an address opens from here.
+func forwardTargetsOf(gw string, opens func(string) bool) []string {
 	var out []string
-	if gw := defaultGateway(); gw != "" {
+	if gw != "" {
 		for _, p := range []string{"53", "80", "443"} {
 			if a := net.JoinHostPort(gw, p); opens(a) {
 				out = append(out, a)
@@ -71,18 +112,128 @@ var forwardTargets = func() []string {
 	return out
 }
 
-// forbidForward is o's --net-forbid with forwardTargets added, and, when
-// none opens from here, a note on res that the forward path went unchecked.
-// A dry run probes nothing.
-func forbidForward(o ShareOptions, res *ShareResult) []string {
+// publicTargetsOf is publicTargets for a machine the internet sees at pub
+// and whose own addresses are own. An address that is this machine's own has
+// no router at it: the host-address checks cover it. The ports of an address
+// are tried together, and silent is each address where none opens.
+func publicTargetsOf(pub []netip.Addr, own []string, opens func(string) bool) (out, silent []string) {
+	for _, addr := range pub {
+		if slices.Contains(own, addr.String()) {
+			continue
+		}
+		open := make([]bool, len(publicPorts))
+		var wg sync.WaitGroup
+		for i, p := range publicPorts {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				open[i] = opens(net.JoinHostPort(addr.String(), p))
+			}()
+		}
+		wg.Wait()
+		if i := slices.Index(open, true); i >= 0 {
+			out = append(out, net.JoinHostPort(addr.String(), publicPorts[i]))
+		} else {
+			silent = append(silent, addr.String())
+		}
+	}
+	return out, silent
+}
+
+// layerPublic is what a box of the vm layer does at this machine's public
+// address: blocks it, or not, and then why (a note).
+type layerPublic struct {
+	vm     string
+	blocks bool
+	why    string
+}
+
+// publicOf is layerPublic for a box of the vm layer (Potluck's own name;
+// "" for a driver that names none) on the oci network network: the static
+// answer, vmhost.BlocksPublicAddress.
+func publicOf(vm, network string) layerPublic {
+	return layerPublic{vm: vm, blocks: vm == "" || vmhost.BlocksPublicAddress(vm, network)}
+}
+
+// ociPublic is publicOf for a box of oci layer l on network, as far as this
+// machine has it: Potluck's own network blocks the address only while its
+// public unit runs (boxpublic.go), and the note then says what is missing.
+func ociPublic(l Layer, network string) layerPublic {
+	p := publicOf("oci", network)
+	if p.blocks && !l.PublicBlock {
+		p.blocks, p.why = false, cmp.Or(l.PublicProblem, "its public unit is not running")+" (potluck host doctor gives the root line that adds it)"
+	}
+	return p
+}
+
+// forwardForbid is what a box of the layer must fail to reach past this
+// machine, and what of that could not be held to it (notes): forward is
+// forwardTargets, and public and the notes, for a box with a network, are
+// publicForbid's. The two are apart because public is no stand-in for
+// forward: a box kept from the router's public address alone may still reach
+// the LAN.
+func forwardForbid(p layerPublic, network bool) (forward, public, notes []string) {
+	forward = forwardTargets()
+	if !network {
+		return forward, nil, nil
+	}
+	public, notes = publicForbid(p)
+	return forward, public, notes
+}
+
+// publicForbid is what a box of the layer with a network must fail to reach
+// at this machine's public address, and what is said of that address
+// (notes). On a layer that blocks it (p.blocks), public is publicTargets,
+// and a note says when the address is not known or does not open from here:
+// no check is made of it then. On a layer that does not, nothing is
+// forbidden, since the check would only fail, and a note says the box is not
+// kept from the address, whether or not a router was found to answer there.
+// Nothing is said where the address is this machine's own: no router
+// answers at it.
+func publicForbid(p layerPublic) (public, notes []string) {
+	pub, err := publicTargets()
+	switch {
+	case p.blocks:
+		if err != nil {
+			notes = append(notes, fmt.Sprintf("whether a box reaches the router in front of this machine at this machine's public address is not checked: %v", err))
+		}
+		return pub, notes
+	case len(pub) > 0 || err != nil:
+		at := ""
+		if len(pub) > 0 {
+			at = fmt.Sprintf(" (it opens at %s)", strings.Join(pub, ", "))
+		}
+		why := cmp.Or(p.why, "it does on the Tart and cloudhv layers and on Potluck's own oci network (docs/network.md, \"The public address\")")
+		notes = append(notes, fmt.Sprintf("Potluck does not keep a box of the %s layer with a network from the router in front of this machine at this machine's public address%s: %s", p.vm, at, why))
+	}
+	return nil, notes
+}
+
+// forbidForward is o's --net-forbid with forwardForbid's targets for a box
+// of the layer with a network added, its notes on res, and, when no target
+// opens from here, a note that the forward path went unchecked. A dry run
+// probes nothing.
+func forbidForward(o ShareOptions, res *ShareResult, p layerPublic) []string {
 	if o.DryRun {
 		return o.NetForbid
 	}
-	fwd := forwardTargets()
+	fwd, pub, notes := forwardForbid(p, true)
+	res.Notes = append(res.Notes, notes...)
 	if len(fwd) == 0 {
 		res.Notes = append(res.Notes, forwardUnchecked)
 	}
-	return append(slices.Clone(o.NetForbid), fwd...)
+	return append(append(slices.Clone(o.NetForbid), fwd...), pub...)
+}
+
+// publicNotes puts on res what publicForbid notes of this machine's public
+// address for a box of the layer with a network, where the box's checks
+// forbid nothing past this machine. A dry run probes nothing.
+func publicNotes(o ShareOptions, res *ShareResult, p layerPublic) {
+	if o.DryRun {
+		return
+	}
+	_, notes := publicForbid(p)
+	res.Notes = append(res.Notes, notes...)
 }
 
 // forwardUnchecked says no forward-path target opened from this machine.

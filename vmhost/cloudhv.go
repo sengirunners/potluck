@@ -1,6 +1,7 @@
 package vmhost
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/json"
 	"errors"
@@ -463,6 +464,14 @@ func (l cloudhvCLI) BootKept(vm string, isolated bool, log io.Writer) (*exec.Cmd
 // boot starts the VM's monitor. The network is the same fenced link whether
 // or not the run asked for isolation: this layer has no unfenced one.
 func (l cloudhvCLI) boot(vm, mode string, log io.Writer) (*exec.Cmd, io.WriteCloser, error) {
+	// The fence names this machine's public addresses, so a VM is not
+	// started while none is known (publicaddr.go). They are asked for first:
+	// the answer can take seconds, and the VM's network lock is held no
+	// longer than the helper's own work (cloudhvNetWait).
+	public, err := publicBlock(context.Background())
+	if err != nil {
+		return nil, nil, fmt.Errorf("the VM's fenced network could not be set up, so it is not started: %v", err)
+	}
 	dir := l.dir(vm)
 	v, err := cloudhvLoad(dir)
 	if err != nil {
@@ -495,7 +504,7 @@ func (l cloudhvCLI) boot(vm, mode string, log io.Writer) (*exec.Cmd, io.WriteClo
 			return nil, nil, err
 		}
 	}
-	err = cloudhvNetUp(v, held)
+	err = cloudhvNetUp(v, held, public)
 	held.Close()
 	if err != nil {
 		return nil, nil, fmt.Errorf("the VM's fenced network could not be set up, so it is not started: %v", err)
@@ -519,6 +528,9 @@ func (l cloudhvCLI) Exec(vm string, stdin io.Reader, stdout, stderr io.Writer, a
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, stdout, stderr
 	return cmd
 }
+
+// ExecCarriesStreams: Exec is a streamLayer's (stream.go).
+func (cloudhvCLI) ExecCarriesStreams() {}
 
 // client is the driver re-executed as one guest command's client.
 func (l cloudhvCLI) client(flag, vm string, argv []string) *exec.Cmd {

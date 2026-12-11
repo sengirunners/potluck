@@ -16,6 +16,7 @@ import (
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/grants"
 	"github.com/sengirunners/potluck/kit/api"
+	"github.com/sengirunners/potluck/kit/authz"
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/core"
 	"github.com/sengirunners/potluck/kit/project"
@@ -35,6 +36,22 @@ type fakeRunTargets struct {
 	class  string            // every box's machine class (default trusted)
 	vals   map[string]string // handle name -> the last value written
 	lease  time.Time         // every box's lease end (zero: none)
+	held   map[string]string // handle -> its holder's address (HeldBox); every box is in area ""
+}
+
+// HeldBox answers as run targets do: an unknown handle not found, another
+// holder's forbidden.
+func (f *fakeRunTargets) HeldBox(_ context.Context, sub *authz.Subject, _, handle string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	h, ok := f.held[handle]
+	if !ok {
+		return "", api.NotFound("handle", handle)
+	}
+	if sub == nil || sub.Address != h {
+		return "", api.Errorf(api.CodeForbidden, "handle %s is held by another actor", handle)
+	}
+	return "", nil
 }
 
 func (f *fakeRunTargets) setClass(c string) { f.mu.Lock(); f.class = c; f.mu.Unlock() }

@@ -15,9 +15,11 @@ import (
 const tartHelp = `--no-graphics --no-audio --no-clipboard --no-usb-accessories --net-softnet --net-softnet-block --net-softnet-allow`
 
 // softnetProbeLine is the rule probe's command line on this machine, whose
-// own addresses are in the block rules.
+// own addresses are in the block rules. The probe asks the internet nothing:
+// in a test vmhost.PublicAddresses refuses, and the probe is made all the
+// same.
 func softnetProbeLine(path string) string {
-	block, err := vmhost.SoftnetBlockRules()
+	block, err := vmhost.SoftnetProbeRules()
 	if err != nil {
 		panic(err)
 	}

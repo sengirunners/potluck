@@ -27,10 +27,11 @@ import (
 	"github.com/sengirunners/potluck/vmhost"
 )
 
-// ruleSets are Potluck's rules as a box on this Mac boots with them now (its
-// aliases added), the control, and the broken sets.
+// ruleSets are Potluck's rules of the kind a box on this Mac boots with (its
+// aliases added, and a documentation address in place of its public ones, so
+// the simulator asks nobody for them), the control, and the broken sets.
 func ruleSets() ([]ruleSet, error) {
-	block, err := vmhost.SoftnetBlockRules()
+	block, err := vmhost.SoftnetProbeRules()
 	if err != nil {
 		return nil, err
 	}

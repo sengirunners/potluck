@@ -95,9 +95,11 @@ it is missing:
 | `keeper` | kept disks (`persist`, `stop` and `start`) | `vmhost/persist.go` |
 | `volumer` | named volumes | `vmhost/volume.go` |
 | `diskDir` | the directory the persist free-space floor measures | `vmhost/persist.go` |
+| `streamLayer` | port streams (`stream` verb): its `Exec` carries one socket, given as the guest command's stdin and stdout, both ways at once, passes the caller's end on, and ends the command with the VM. cloud-hypervisor is one; on the other layers a port is reached with port calls | `vmhost/stream.go` |
 
-Start without them. Each one adds capabilities to `describe`, and the conformance groups for them (`pty`,
-`persist`) only run when the driver lists the capability.
+Start without them. Each one adds capabilities or verbs to `describe`, and the conformance checks for them (`pty`,
+`persist`, the stream checks of `ports`) only run when the driver lists them. Say a layer is a `streamLayer` only
+once the `ports` group has passed on its real guests.
 
 ## Config keys of your own
 

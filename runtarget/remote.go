@@ -95,7 +95,7 @@ func (s *Service) remoteByName(ctx context.Context, projectID, name string, db *
 		return remoteFromAdvert(projectID, ra)
 	}
 	if db != nil {
-		if rows, err := listRows(ctx, db, name, false, "1=1", nil); err == nil && len(rows) > 0 {
+		if rows, _, err := listRows(ctx, db, name, false, "", "", "1=1", nil); err == nil && len(rows) > 0 {
 			return b, true
 		}
 	}

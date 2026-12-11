@@ -1,6 +1,9 @@
 package runtarget
 
-import "github.com/sengirunners/potluck/kit/core"
+import (
+	"github.com/sengirunners/potluck/computeapi"
+	"github.com/sengirunners/potluck/kit/core"
+)
 
 // Routes registers /v0/run_targets.
 func (s *Service) Routes(r *core.Router) {
@@ -10,6 +13,7 @@ func (s *Service) Routes(r *core.Router) {
 	r.HandleFunc("GET /v0/run_targets/{target}/handles/{id}/previews", core.Authed, "sandbox holder lists its published previews", s.handle(s.previews))
 	r.HandleFunc("POST /v0/run_targets/{target}/handles/{id}/previews", core.Authed, "sandbox holder explicitly publishes or revokes its HTTP port", s.handle(s.publishPreview))
 	r.HandleFunc("POST /v0/run_targets/{target}/handles/{id}/port", core.Authed, "operate on the resolved project; sandbox holder, guest loopback only", s.handle(s.port))
+	r.HandleFunc("GET /v0/run_targets/{target}/handles/{id}/port/{port}", core.Authed, "operate on the resolved project; sandbox holder, guest loopback only: with Upgrade: "+computeapi.PortStreamProtocol+" the connection becomes one to the port, checked again every few seconds", s.stream)
 	r.HandleFunc("GET /v0/run_targets", core.Authed, "read on the resolved project; ?describe=1 asks each driver", s.handle(s.list))
 	r.HandleFunc("POST /v0/run_targets", core.Local, "machine owner only: admin on the resolved project; describe must answer", s.handle(s.bind))
 	r.HandleFunc("DELETE /v0/run_targets/{target}", core.Local, "machine owner only: admin on the resolved project; refused while handles are live", s.handle(s.unbind))
@@ -17,7 +21,7 @@ func (s *Service) Routes(r *core.Router) {
 	r.HandleFunc("POST /v0/run_targets/{target}/acquire", core.Authed, "operate on the resolved project; a db, credentialed or unisolated target: machine owner only", s.handle(s.acquire))
 	r.HandleFunc("GET /v0/run_targets/{target}/acquires/{request_id}", core.Authed, "read on the resolved project; the caller's own request_id", s.handle(s.acquireProgress))
 	r.HandleFunc("POST /v0/run_targets/{target}/acquires/{request_id}/cancel", core.Authed, "operate on the resolved project; the caller's own request_id", s.handle(s.cancelAcquire))
-	r.HandleFunc("GET /v0/run_targets/{target}/handles", core.Authed, "read on the resolved project; all handles for the machine owner or a whole-project admin, else only the caller's own", s.handle(s.handles))
+	r.HandleFunc("GET /v0/run_targets/{target}/handles", core.Authed, "read on the resolved project; all handles for the machine owner or a whole-project admin, else only the caller's own; ?live=1 narrows it, ?request=<text> keeps only what the caller's own address acquired with a request id that starts with the text (actor says that address), and truncated says it read the newest 500 of more", s.handle(s.handles))
 	r.HandleFunc("GET /v0/run_targets/{target}/handles/{id}", core.Authed, "read on the resolved project; another member's handle answers not_found (as the list; its operate routes still answer held by another actor to a caller who has its random id)", s.handle(s.status))
 	r.HandleFunc("POST /v0/run_targets/{target}/handles/{id}/release", core.Authed, "operate on the resolved project; the holder, or the machine owner", s.handle(s.release))
 	r.HandleFunc("POST /v0/run_targets/{target}/handles/{id}/renew", core.Authed, "operate on the resolved project; the holder", s.handle(s.renew))

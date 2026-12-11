@@ -703,3 +703,16 @@ func boxAuth(reg *project.Registry, delivered string) (*authz.Subject, error) {
 	}
 	return reg.FromTokenAt(context.Background(), c.Token, true, tunnel.BoxKeyID(c.Key))
 }
+
+// A mint that runs slow on a busy host (here: 3 s between the issuer's clock
+// reading and the registry stamping the expiry) still lands inside the cap
+// and is issued, not revoked and refused.
+func TestPotluckTokenSlowMintStillIssues(t *testing.T) {
+	p := newPotluckEnv(t)
+	p.opt.Home = func() (string, string, error) {
+		time.Sleep(3 * time.Second)
+		return testTunnelURL, testHomeFP, nil
+	}
+	p.iss = p.load()
+	p.mustIssue(p.req(trustedBox))
+}

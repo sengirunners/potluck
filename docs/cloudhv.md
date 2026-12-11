@@ -39,12 +39,17 @@ The helper takes two forms and refuses everything else (`cloudhvNetArgs` in `vmh
 
 | arguments | what it does |
 | --- | --- |
-| `up <tap> <uid> <host address>` | loads the fence (below), makes the tap `<tap>` owned by `<uid>` and gives it its hardware address (Network, below), deletes the kernel's connection records for the link's guest address, gives the tap the host address, turns on IPv4 forwarding, and on a host with Docker adds two accepts for the layer's taps to Docker's `DOCKER-USER` chain |
+| `up <tap> <uid> <host address> <public address>...` | keeps the public addresses (below), loads the fence (below), makes the tap `<tap>` owned by `<uid>` and gives it its hardware address (Network, below), deletes the kernel's connection records for the link's guest address, gives the tap the host address, turns on IPv4 forwarding, and on a host with Docker adds two accepts for the layer's taps to Docker's `DOCKER-USER` chain |
 | `down <tap>` | deletes the tap |
 
-`<tap>` must be one of the layer's own names (`pch` and six hex digits), `<host address>` the first address of a
-/30 inside `10.0.0.0/8`, and the name the one that goes with the address. A VM whose `up` call fails is not
-started. The helper refuses:
+`<tap>` must be one of the layer's own names (`pch` and six hex digits), `<host address>` the first address of a /30
+inside `10.0.0.0/8`, and the name the one that goes with the address. Each `<public address>`, one at the least and 8 at
+the most, is an address the internet sees this host at ([network.md](network.md), "The public address"): an IPv4 address
+outside every range the fence drops already. The helper keeps the last 8 each calling user named, in
+`/run/potluck-cloudhv/public.<uid>` (the user `sudo` was called by; the directory is root's alone), and the fence drops
+every kept address of every user; the files end at a reboot, when no VM is left to need them. One helper loads the fence
+at a time: another waits up to 5 seconds for it, then fails. A VM whose `up` call fails is not started. The helper
+refuses:
 
 - a tap a running VM's hypervisor holds open, for `up` and for `down` (a `down` first waits 10 seconds for it
   to be let go of): a running VM's link is never taken over or removed;
@@ -53,9 +58,12 @@ started. The helper refuses:
   the guest's packets, so such a VM has no network and reaches nothing it should not;
 - a host with no `conntrack`.
 
-What the helper still lets its caller do: route any free /30 inside `10.0.0.0/8` to a tap of any user, delete any
-of the layer's taps that no process holds open (a napping VM's) or set such a tap's hardware address to its own,
-reload the fence, and delete connection records for those addresses. Allow it only for the user the driver runs as.
+What the helper still lets its caller do: route any free /30 inside `10.0.0.0/8` to a tap of any user, delete any of the
+layer's taps that no process holds open (a napping VM's) or set such a tap's hardware address to its own, reload the
+fence, delete connection records for those addresses, keep every VM of the host from 8 global IPv4 addresses of its
+choosing until the host restarts, take an address it named before back out of the fence by naming 8 others, and, by
+stopping its own helper while that holds the fence's lock, keep any other user's VM from starting until it lets the
+helper go on. Allow it only for the user the driver runs as.
 
 The helper runs as root, so the driver cannot end it. A start that is cancelled can leave a helper still making
 its tap. Each VM has a lock the helper holds until it ends, and whatever stops the VM waits up to 15 seconds for
@@ -103,6 +111,24 @@ and a little more, so a few of them are packages it has already. Node's packages
 all of it goes to the build boot on its seed disk. The image still never has a network card. The build boot
 installs the packages with apt, which removes nothing for them, and the build fails unless they fit the image,
 every tool is found in it, and the agent programs answer as `box`.
+
+With `CLOUDHV_ENVD` naming E2B's envd program (a static Linux binary: E2B's release, or `go build` of
+`packages/envd` in `e2b-dev/runtime`), either image also has envd, which runs as root on port 49983, for an E2B
+gateway started with `--envd` (`docs/daemon.md`, "E2B gateway"):
+
+```sh
+CLOUDHV_ENVD=./envd scripts/cloudhv-image.sh /var/lib/potluck/images/box.raw ./potluck-guest \
+  /usr/share/cloud-hypervisor/CLOUDHV.fd
+```
+
+The script takes the file as it is and checks nothing about it. envd listens on every address of the guest, and the
+host's fence lets nothing in to a VM, so only the box itself and the gateway (through the `stream` and `port`
+verbs) reach it.
+Until the gateway gives it a token it serves any caller in the box, and its file calls act as root whatever user
+they name. So envd starts only in a box whose user has root already: a systemd path unit (`envd.path`) starts it
+when the guest agent writes that user's sudo rule, which happens at the first command of a box whose binding has
+`root=on` (the gateway's first connection is one). In a box without `root=on` envd never runs, and the gateway
+refuses such a binding.
 
 Everything is installed for all users under `/usr` and `/usr/local`, owned by root. So a box without `root=on`
 runs the tools and installs into its own directories (a `venv`, a project's `node_modules`, Go's module cache),
@@ -316,7 +342,7 @@ A napping box has no hypervisor process and holds no memory. With `ch_nap_slots=
   for the next try.
 - A `spawn` answered with a refusal's exit is not started again by the same `request_id`: the caller asks with
   a new one. `port` for a napping box with no slot to wake in answers `unavailable` within 8 seconds, without
-  the words `no free linux slot`.
+  the words `no free linux slot`; a `stream` for one ends without its ready byte.
 - A command that gives up while its box's wake waits for a slot takes none: the box naps on when a slot comes
   free, until the next command.
 - No box is napped early to make room. A slot comes free when an awake box has been idle for `ch_nap_idle_s`
@@ -448,6 +474,9 @@ accept rule is consulted first. From any of the layer's taps it drops:
 - any address of the host itself, and broadcast;
 - the ranges in [network.md](network.md): private, shared (tailnets), loopback, link-local (cloud metadata),
   benchmark and multicast. That covers the LAN and every other VM's link;
+- the addresses the internet has seen this host at, as its drivers learned them (the set `public`), where the
+  router in front of the host answers ([network.md](network.md), "The public address"). A VM is not started when
+  none is known;
 - outbound mail: tcp 25, 465, 587 and 2525.
 
 Nothing is forwarded to a VM except replies to what it started.
@@ -562,6 +591,13 @@ On one host (2026-11-22 and 23; Ubuntu 24.04, kernel 6.8, cloud-hypervisor v53.0
   failed with `docker=on`, `ch_nap_slots=8`, `ch_console=on` and naps, as on the plain image built beside it; 126 and
   none with no root and naps off. A build with a setup command that fails, and one whose image lacks a tool, each
   failed, wrote no image and left the boot's console.
+
+On that host behind a home router (2026-12-10 and 2026-12-11), with the driver's own fence the only filter on the
+taps: root in a VM opened the router's admin page (tcp 443) and its port-forwarding service (tcp 5000) at the host's
+public address under a fence without the set `public`, and the suite's net group, given that address on 443 as a
+`--net-forbid`, failed with it. With the set, the same run passed, and root's connections to the address on those
+ports and on 53 and 80 did not open. Started from an empty set and no kept list, a boot put the address in both, and
+`potluck isolation test` on the size forbade the address on 443 by itself and passed.
 
 Skipped by the suite, and so not proven: volumes, the shelf, warm boxes, a checkout, reclaim, box
 authority, and mail over IPv6 (those addresses do not open from the host either, so nothing was shown).

@@ -2,6 +2,7 @@ package refdriver
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -59,17 +60,20 @@ func TestHolderMetadataPublicationWaitsForSpawnLock(t *testing.T) {
 				if err != nil {
 					return err
 				}
-				// The child's exec mark proves the holder reached the publication
-				// boundary. An already published Group/exit is also evidence it passed it.
+				// The holder's stdout log proves it reached start: Hold opens its logs
+				// just before. The child, its exec mark and its Group all wait for
+				// the lock (startHeld). A mark, Group or exit already there is also
+				// evidence the holder got past the lock, which fails below.
 				until := time.Now().Add(3 * time.Second)
 				for {
+					logs, _ := filepath.Glob(filepath.Join(string(pd), "stdout.*"))
 					marks, _ := filepath.Glob(filepath.Join(r.Dir, ".execs", "*"))
 					m, _ := pd.Meta()
-					if len(marks) > 0 || m.Group > 0 || pd.Exit() != nil {
+					if len(logs) > 0 || len(marks) > 0 || m.Group > 0 || pd.Exit() != nil {
 						break
 					}
 					if time.Now().After(until) {
-						return fmt.Errorf("holder never reached metadata publication")
+						return fmt.Errorf("holder never reached its start")
 					}
 					time.Sleep(5 * time.Millisecond)
 				}
@@ -78,8 +82,9 @@ func TestHolderMetadataPublicationWaitsForSpawnLock(t *testing.T) {
 					if err != nil {
 						return err
 					}
-					if m.Group != 0 || pd.Exit() != nil {
-						return fmt.Errorf("holder published Group=%d/exit=%v while spawning driver still owns state lock", m.Group, pd.Exit())
+					marks, _ := filepath.Glob(filepath.Join(r.Dir, ".execs", "*"))
+					if m.Group != 0 || len(marks) > 0 || pd.Exit() != nil {
+						return fmt.Errorf("holder started its process (Group=%d, %d marks, exit=%v) while spawning driver still owns state lock", m.Group, len(marks), pd.Exit())
 					}
 				}
 				m, err := pd.Meta()
@@ -116,6 +121,7 @@ func TestHolderMetadataPublicationWaitsForSpawnLock(t *testing.T) {
 func TestHolderAndSpawnerMetadataRaceKeepsBothFields(t *testing.T) {
 	state := t.TempDir()
 	d := drv{state: state}
+	box := record{Dir: t.TempDir()} // its .execs marks only
 	const rounds = 40
 	for i := 0; i < rounds; i++ {
 		// A box of its own per round. The fake Holder pid below may be a live
@@ -131,7 +137,7 @@ func TestHolderAndSpawnerMetadataRaceKeepsBothFields(t *testing.T) {
 		}
 		start := make(chan struct{})
 		var wg sync.WaitGroup
-		var spawnErr error
+		var spawnErr, holdErr error
 		wg.Add(2)
 		go func() { // the spawning driver, as in spawn
 			defer wg.Done()
@@ -145,12 +151,12 @@ func TestHolderAndSpawnerMetadataRaceKeepsBothFields(t *testing.T) {
 		go func() { // the holder, as in hold and holdPTY
 			defer wg.Done()
 			<-start
-			d.publishGroup(pd, 5678)
+			_, holdErr = d.startHeld(box, pd, func() (int, error) { return 5678, nil })
 		}()
 		close(start)
 		wg.Wait()
-		if spawnErr != nil {
-			t.Fatal(spawnErr)
+		if err := errors.Join(spawnErr, holdErr); err != nil {
+			t.Fatal(err)
 		}
 		m, err := pd.Meta()
 		if err != nil {
@@ -159,5 +165,56 @@ func TestHolderAndSpawnerMetadataRaceKeepsBothFields(t *testing.T) {
 		if m.Holder != 1234 || m.Group != 5678 {
 			t.Fatalf("round %d lost a field: Holder=%d Group=%d, want 1234 and 5678", i, m.Holder, m.Group)
 		}
+	}
+}
+
+// A box's end holds the state lock while it kills the groups it finds and
+// removes its processes' records. A holder that reaches its start during the
+// end starts nothing after it: the end never saw that process, so it would
+// outlive its box (zm-23dj: it kept writing a build volume after its seal).
+func TestHolderStartsNothingOnceItsBoxEnded(t *testing.T) {
+	state := t.TempDir()
+	d := drv{state: state}
+	r := record{Handle: "box:test/ended", Kind: "box", State: "ready", Dir: t.TempDir()}
+	ps := procsOf(state, r.Handle)
+	if err := os.MkdirAll(string(ps), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pd, err := ps.New("late")
+	if err != nil {
+		t.Fatal(err)
+	}
+	started := make(chan struct{}, 1)
+	done := make(chan error, 1)
+	err = locked(state, func() error { // the box's end, as in end and stopNow
+		go func() {
+			_, err := d.startHeld(r, pd, func() (int, error) { started <- struct{}{}; return 5678, nil })
+			done <- err
+		}()
+		time.Sleep(100 * time.Millisecond) // the holder reaches its start meanwhile
+		select {
+		case <-started:
+			return fmt.Errorf("the holder started its process while the box's end held the lock")
+		default:
+		}
+		endProcs(state, r.Handle)
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("startHeld answered ok for a box that ended")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("startHeld never answered once the lock was free")
+	}
+	if len(started) > 0 {
+		t.Fatal("the holder started its process after the box ended")
+	}
+	if marks, _ := filepath.Glob(filepath.Join(r.Dir, ".execs", "*")); len(marks) > 0 {
+		t.Fatalf("a process of an ended box was marked: %v", marks)
 	}
 }

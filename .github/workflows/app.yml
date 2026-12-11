@@ -33,7 +33,7 @@ jobs:
   check:
     name: the release
     if: github.ref == 'refs/heads/main' && github.repository == 'sengirunners/potluck' && github.actor == 'github-actions[bot]'
-    runs-on: ubuntu-slim
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       contents: read
     timeout-minutes: 5
@@ -254,7 +254,7 @@ jobs:
     if: >-
       ${{ !cancelled() && needs.check.result != 'skipped' &&
       (needs.publishapp.result != 'success' || needs.publishapp.outputs.published == 'true') }}
-    runs-on: ubuntu-slim
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       contents: read
       issues: write

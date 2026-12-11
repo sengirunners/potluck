@@ -111,7 +111,7 @@ func TestAreaMinuteLimit(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if u, err := computeclient.Usage(ctx, ana, ""); err == nil && len(u.Boxes) == 1 {
+		if u, err := computeclient.Usage(ctx, ana, "", ""); err == nil && len(u.Boxes) == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -230,7 +230,7 @@ func TestUnwrittenEndCounts(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if u, err := computeclient.Usage(ctx, ana, ""); err == nil && len(u.Boxes) == 1 {
+		if u, err := computeclient.Usage(ctx, ana, "", ""); err == nil && len(u.Boxes) == 1 {
 			break
 		}
 		if time.Now().After(deadline) {

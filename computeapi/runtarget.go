@@ -238,6 +238,40 @@ type RunTargetView struct {
 	// the daemon's build pins (the owner's list, with or without host=1),
 	// until the daemon rebinds it.
 	ImagesBehind *ImagesBehind `json:"images_behind,omitempty"`
+	// Followed is set on a machine-level box binding that follows its
+	// pools' database recipe images (runtarget/hostdatabases.go): the ones
+	// it lends beside the owner's images, and why any other is missing. The
+	// binding's own Images stay the owner's.
+	Followed *FollowedImages `json:"followed,omitempty"`
+}
+
+// FollowedImages are a lender's followed database images: the ones it lends
+// for database snapshots only, and each one its pool names that it does not
+// lend now, with why. It is also what a lender reports to its pool's
+// authority in the heartbeat's databases part.
+type FollowedImages struct {
+	Lends   []string          `json:"lends,omitempty"`
+	Missing []FollowedMissing `json:"missing,omitempty"`
+	// Wants, in a lender's report only, are the GitHub-artifact images it
+	// asks its authority a download link for, each from a byte (a resume).
+	// The authority never keeps them.
+	Wants []FollowedWant `json:"wants,omitempty"`
+}
+
+// FollowedWant is a lender asking for one download link of image's
+// artifact, to read it from FromByte on.
+type FollowedWant struct {
+	Image    string `json:"image"`
+	FromByte int64  `json:"from_byte"`
+}
+
+// FollowedMissing is one followed image not lent now: Why is one of the
+// fixed states (pulling, not in Docker, over the followed-image budget, ...),
+// Detail a line of what failed, when something did.
+type FollowedMissing struct {
+	Image  string `json:"image"`
+	Why    string `json:"why"`
+	Detail string `json:"detail,omitempty"`
 }
 
 // ImagesBehind is a binding that lends other pins than its daemon's build:
@@ -578,9 +612,21 @@ type RunTargetHandle struct {
 	Ended    string `json:"ended,omitempty"`
 }
 
-// RunTargetHandles is GET /v0/run_targets/{target}/handles.
+// HandleListMax is the most handles one GET /v0/run_targets/{target}/handles
+// reads: the newest that match live and request, before it leaves out those
+// of other actors that the caller does not see.
+const HandleListMax = 500
+
+// RunTargetHandles is GET /v0/run_targets/{target}/handles. Truncated says
+// more handles matched than the list read (HandleListMax), so handles the
+// caller sees may be missing from it, however short it is. Actor is in a
+// list asked by request: the caller's address as the daemon that keeps the
+// handles records it, whose handles the list is. A daemon that sends none
+// there does not read request, and does not say whether its list was cut.
 type RunTargetHandles struct {
-	Handles []RunTargetHandle `json:"handles"`
+	Handles   []RunTargetHandle `json:"handles"`
+	Truncated bool              `json:"truncated,omitempty"`
+	Actor     string            `json:"actor,omitempty"`
 }
 
 // RunTargetRelease is POST .../release's answer.

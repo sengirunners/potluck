@@ -573,6 +573,9 @@ func TestOCICloneOnANetwork(t *testing.T) {
 // Each own network is ready by its own unit: a machine with only the old unit
 // active starts boxes on zm-box and not on potluck-box.
 func TestOCINetReadyAsksTheNetworksUnit(t *testing.T) {
+	oldDir := ociPublicUnitDir
+	ociPublicUnitDir = t.TempDir() // no public unit: TestOCIPublicReady has those
+	t.Cleanup(func() { ociPublicUnitDir = oldDir })
 	bin := t.TempDir()
 	script := "#!/bin/sh\n[ \"$1 $2\" = \"is-active zm-box-net.service\" ] && { echo active; exit 0; }\necho inactive; exit 3\n"
 	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {

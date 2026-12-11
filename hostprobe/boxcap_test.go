@@ -115,7 +115,8 @@ func TestDetectBoxNetKeepsTheCapWhenRemaking(t *testing.T) {
 		if l.Network != "" || l.NetworkMbit != 60 || !slices.Equal(l.NetworkSteps, BoxNetCapSteps(60)) {
 			t.Errorf("%s: network %q, cap %d, steps\n%s\nwant the capped unit's", c.name, l.Network, l.NetworkMbit, strings.Join(l.NetworkSteps, "\n"))
 		}
-		if got := (ShareOptions{Report: r, Layer: "oci"}).RootSteps(); !slices.Equal(got, BoxNetCapSteps(60)) {
+		// The network is made again with its public unit.
+		if got := (ShareOptions{Report: r, Layer: "oci"}).RootSteps(); !slices.Equal(got, dedupe(append(BoxNetCapSteps(60), currentBoxNet.publicSteps(testPublicKept)...))) {
 			t.Errorf("%s: a share without --net-mbit would run\n%s", c.name, strings.Join(got, "\n"))
 		}
 	}

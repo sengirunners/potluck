@@ -7,8 +7,9 @@
 // the envd routes behind `commands.run` and `files.read`/`files.write` with
 // box exec: no envd runs in the box.
 //
-//	potluck-e2b [--addr localhost:49982] [--domain e2b.localhost] [--keys FILE] [--on|--size|--os ...]
+//	potluck-e2b [--addr localhost:49982] [--domain e2b.localhost] [--keys FILE] [--key-sandboxes N] [--on|--size|--os ...]
 //	potluck-e2b keygen [--keys FILE] [--token-file FILE]
+//	potluck-e2b usage [--keys FILE] [--since TIME] [--until TIME] [--json]
 //
 // A client changes only its environment:
 //
@@ -49,7 +50,31 @@ func Main(argv []string) int {
 	if len(argv) > 0 && argv[0] == "keygen" {
 		return keygen(argv[1:])
 	}
-	return serve(argv)
+	if len(argv) > 0 && argv[0] == "usage" {
+		return usage(argv[1:], os.Stdout, dial)
+	}
+	return serve(argv, dial)
+}
+
+// dialer gives a command its state directory (--state) and its client of
+// the daemon, in --project when one is named.
+type dialer func(state, project string) (dir string, base *client.Client, err error)
+
+// dial is the dialer of this machine: stateDir's directory and daemon. The
+// client is never a session address: a session-bound lease renews while its
+// session lives (SPEC 20 "Leases"), and an E2B sandbox must end at its
+// timeout.
+func dial(state, project string) (string, *client.Client, error) {
+	dir, cfg, err := stateDir(state)
+	if err != nil {
+		return "", nil, err
+	}
+	base := client.New(cfg)
+	base.As = ""
+	if project != "" {
+		base.Project, base.ProjectFrom = project, "flag"
+	}
+	return dir, base, nil
 }
 
 // stateDir is the gateway's state directory and the client config of the
@@ -81,17 +106,22 @@ func stateDir(flagged string) (string, *config.Config, error) {
 	return h.Cfg.Path("e2b"), h.Cfg, nil
 }
 
-func serve(args []string) int {
+func serve(args []string, dial dialer) int {
 	fs := flag.NewFlagSet("potluck-e2b", flag.ContinueOnError)
 	addr := fs.String("addr", "localhost:49982", "listen address (localhost listens on 127.0.0.1 and ::1)")
 	domain := fs.String("domain", "e2b.localhost", "the E2B domain's host part; clients use api.<domain> and <port>-<id>.<domain>")
 	advertise := fs.String("advertise", "", "E2B_DOMAIN as clients set it (default <domain>:<port of --addr>)")
-	state := fs.String("state", "", "state directory: CA, token secret, keys (default $"+config.HomeEnv()+"/e2b; with another program's daemon, required)")
+	state := fs.String("state", "", "state directory: CA, token secret, keys, pause records and journal (default $"+config.HomeEnv()+"/e2b; with another program's daemon, required)")
 	keys := fs.String("keys", "", "API keys file, mode 0600 (default <state>/keys; potluck-e2b keygen writes it)")
 	tlsCert := fs.String("tls-cert", "", "serve this certificate instead of the gateway's own CA (with --tls-key)")
 	tlsKey := fs.String("tls-key", "", "the key for --tls-cert")
 	tlsOnly := fs.Bool("tls-only", false, "refuse plain HTTP (required for a non-loopback --addr)")
 	project := fs.String("project", "", "project (default $ZM_PROJECT, then the repo you are in)")
+	envd := fs.Bool("envd", false, "the boxes' image runs E2B's envd on port "+envdPort+": pass the envd routes through to it instead of answering them with box exec")
+	envdUser := fs.String("envd-user", "box", "with --envd, the user a command or file call runs as when it names none")
+	keyMax := fs.Int("key-sandboxes", 0, "the most sandboxes one API key runs at once, 1 to 499; a create or a resume past it answers 429 (0: no limit of the gateway's own)")
+	pauseNap := fs.Int("pause-nap", 0, "serve E2B's pause (the pause and paused-retention routes, autoPause, pausedRetentionSeconds) over box bindings that nap a box left idle for this many seconds, 1 to 3600: cloudhv's ch_nap_idle_s and a few more. A paused sandbox keeps its box and counts as running for that long (0: no pauses)")
+	keyKept := fs.Int("key-kept", 0, "the most sandboxes, running and paused, one API key keeps, 1 to 499 and no less than --key-sandboxes; a create past it answers 429 (0: with --pause-nap as many as --key-sandboxes, else no limit of the gateway's own)")
 	var want computeclient.BoxWant
 	fs.StringVar(&want.On, "on", "", "this box run target (default: placement, as "+config.PotluckCommand("sandbox create")+")")
 	fs.StringVar(&want.Size, "size", "", "a size the box target states")
@@ -99,19 +129,12 @@ func serve(args []string) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	dir, cfg, err := stateDir(*state)
+	dir, base, err := dial(*state, *project)
 	if err != nil {
 		return fail(err)
 	}
 	if *keys == "" {
 		*keys = filepath.Join(dir, "keys")
-	}
-	base := client.New(cfg)
-	// Never a session address: a session-bound lease renews while its session
-	// lives (SPEC 20 "Leases"), and an E2B sandbox must end at its timeout.
-	base.As = ""
-	if *project != "" {
-		base.Project, base.ProjectFrom = *project, "flag"
 	}
 	host, port, err := net.SplitHostPort(*addr)
 	if err != nil {
@@ -123,7 +146,7 @@ func serve(args []string) int {
 	if *advertise == "" {
 		*advertise = net.JoinHostPort(*domain, port)
 	}
-	g, err := newGateway(gatewayConfig{Domain: *domain, Advertise: *advertise, StateDir: dir, KeysFile: *keys, Want: want}, base)
+	g, err := newGateway(gatewayConfig{Domain: *domain, Advertise: *advertise, StateDir: dir, KeysFile: *keys, Want: want, Envd: *envd, EnvdUser: *envdUser, KeyMax: *keyMax, Pause: *pauseNap > 0, NapS: *pauseNap, KeyKept: *keyKept}, base)
 	if err != nil {
 		return fail(err)
 	}
@@ -157,6 +180,11 @@ func serve(args []string) int {
 	if served == 0 {
 		return fail(errors.New("no listener"))
 	}
+	// Timeouts are swept only by a gateway that serves: one that could not
+	// listen leaves the records to the one that does.
+	sweeps, stop := context.WithCancel(context.Background())
+	defer stop()
+	go g.run(sweeps)
 	also := " (plain HTTP on the same port)"
 	if *tlsOnly {
 		also = ""
@@ -168,6 +196,7 @@ func serve(args []string) int {
 	}
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(sig)
 	select {
 	case <-sig:
 	case err := <-errc:
@@ -216,6 +245,7 @@ func keygen(args []string) int {
 		return fail(err)
 	}
 	fmt.Println(key)
+	fmt.Fprintf(os.Stderr, "potluck-e2b: its tag, which `potluck-e2b usage` names it by: %s\n", keyName(key))
 	return 0
 }
 

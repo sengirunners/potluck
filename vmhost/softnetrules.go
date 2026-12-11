@@ -1,6 +1,7 @@
 package vmhost
 
 import (
+	"context"
 	"encoding/binary"
 	"fmt"
 	"net"
@@ -24,7 +25,10 @@ import (
 //     address (a rented or hosted Mac, or one plugged straight into a modem)
 //     would otherwise be reached at it on every port, since a public address
 //     is global. Private and tailnet addresses are already dropped; they are
-//     blocked too, so the rule does not depend on Softnet's idea of global.
+//     blocked too, so the rule does not depend on Softnet's idea of global;
+//   - the address the internet sees this Mac at (PublicAddresses): behind a
+//     router that is the router's own address, global too, where the router
+//     answers a box as it answers the LAN.
 //
 // The addresses are read when a box boots. One this Mac gains while a box
 // runs is not blocked for that box until it boots again (docs/network.md).
@@ -37,18 +41,40 @@ func softnetArgs(block string) []string {
 	return []string{"--net-softnet", "--net-softnet-block=" + block, "--net-softnet-allow=" + SoftnetAllowRules()}
 }
 
-// SoftnetBlockRules is the block rules a box boots with on this Mac now,
-// used both at boot and by the host's capability preflight, so the probe and
-// the boot carry the same rules: the gateway, multicast, this Mac's own
-// addresses, then outbound mail (tcp 25, 465, 587, to anywhere;
-// zm-eakh.12.5.13), so a box cannot send spam from the lender's IP. It fails
-// when this Mac's addresses cannot be read: a box must not boot without them.
+// SoftnetBlockRules is the block rules a box that boots on this Mac gets: the
+// gateway, multicast, this Mac's own addresses and its public ones, then
+// outbound mail (tcp 25, 465, 587, to anywhere; zm-eakh.12.5.13), so a box
+// cannot send spam from the lender's IP. It fails when this Mac's addresses
+// cannot be read or its public address is not known: a box must not boot
+// without them.
 func SoftnetBlockRules() (string, error) {
 	as, err := HostAddresses()
 	if err != nil {
 		return "", err
 	}
-	return softnetBlockRulesFor(as), nil
+	pub, err := publicBlock(context.Background())
+	if err != nil {
+		return "", err
+	}
+	return softnetBlockRulesFor(as, pub), nil
+}
+
+// softnetProbePublic stands for this Mac's public address in
+// SoftnetProbeRules: a documentation address (RFC 5737).
+var softnetProbePublic = netip.MustParseAddr("203.0.113.1")
+
+// SoftnetProbeRules is block rules of the kind a box boots with, for the
+// host's capability preflight to ask a Softnet or a Tart whether it takes
+// them: SoftnetBlockRules with a documentation address in place of this
+// Mac's public ones, which a preflight does not ask the internet for. A
+// boot's public addresses are more /32s among this Mac's own, so a program
+// that takes these takes a boot's.
+func SoftnetProbeRules() (string, error) {
+	as, err := HostAddresses()
+	if err != nil {
+		return "", err
+	}
+	return softnetBlockRulesFor(as, []netip.Addr{softnetProbePublic}), nil
 }
 
 // SoftnetAllowRules lets a box ask the gateway for DNS, the one service of
@@ -59,10 +85,18 @@ func SoftnetAllowRules() string { return "out proto udp @host port 53,out proto 
 // scripts/softnet-sim drops it by prefix); softnetMailBlock ends them.
 const softnetGatewayBlock = "@host,224.0.0.0/4"
 
-// softnetBlockRulesFor is the block rules for a Mac holding as.
-func softnetBlockRulesFor(as []netip.Prefix) string {
+// softnetBlockRulesFor is the block rules for a Mac holding as that the
+// internet sees at pub.
+func softnetBlockRulesFor(as []netip.Prefix, pub []netip.Addr) string {
 	rs := []string{softnetGatewayBlock}
-	for _, a := range hostBlockAddrs(as) {
+	block := hostBlockAddrs(as)
+	for _, a := range pub {
+		if PublicAddressOK(a) {
+			block = append(block, a)
+		}
+	}
+	slices.SortFunc(block, func(x, y netip.Addr) int { return x.Compare(y) })
+	for _, a := range slices.Compact(block) {
 		rs = append(rs, a.String()+"/32")
 	}
 	return strings.Join(append(rs, softnetMailBlock), ",")

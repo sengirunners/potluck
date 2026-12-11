@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
@@ -27,6 +28,18 @@ var (
 	// MaxBody bounds a request body on the tunnel (the replica's proxy
 	// refuses over 1 MiB; an outbox batch is larger).
 	MaxBody int64 = 16 << 20
+	// MaxTokenlessBody bounds the body of a call with no token (redemption,
+	// the GitHub join, the term): none needs more.
+	MaxTokenlessBody int64 = 64 << 10
+	// ReadTimeout bounds reading one request's body (16 MiB at about
+	// 1 Mbit/s): a trickled body is cut, not waited on.
+	ReadTimeout = 2 * time.Minute
+	// WriteTimeout bounds writing each MiB of an answer: a caller that
+	// stops reading is cut.
+	WriteTimeout = 30 * time.Second
+	// IdleTimeout closes a kept-alive connection with no request; above
+	// cloudflared's own 90 s, so cloudflared closes first.
+	IdleTimeout = 2 * time.Minute
 	// MaxNoncesPerKey bounds one member key's share of the replay cache
 	// (about 200 requests a second over its 11 minutes); past it that key's
 	// requests are refused (503) until entries age out, never let through
@@ -55,8 +68,13 @@ type door struct {
 }
 
 func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	// The body gets ReadTimeout from here: a refusal that never reads it
+	// leaves net/http draining it under the same deadline.
+	rc := http.NewResponseController(w)
+	_ = rc.SetReadDeadline(time.Now().Add(ReadTimeout))
 	key, err := d.s.key()
 	if err != nil {
+		d.s.refused.add(refusedNoKey)
 		w.Header().Set("Cache-Control", "no-store")
 		api.WriteError(w, api.Errorf(api.CodeUnavailable, "tunnel key: %v", err))
 		return
@@ -83,36 +101,58 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		bw.finish(w, key, nonce, d.s.SealCert())
 	}()
-	body, err := io.ReadAll(io.LimitReader(r.Body, MaxBody+1))
-	if err != nil {
-		api.WriteError(bw, api.Errorf(api.CodeBadRequest, "reading the body: %v", err))
-		return
+	refuse := func(reason string, err error) {
+		d.s.refused.add(reason)
+		api.WriteError(bw, err)
 	}
-	if int64(len(body)) > MaxBody {
-		api.WriteError(bw, api.Errorf(api.CodeTooLarge, "body over %d bytes", MaxBody))
-		return
-	}
-	fp := Fingerprint(key.Public().(ed25519.PublicKey))
-	caller, ok := verifyRequest(r, fp, body)
+	// Everything up to the body read looks at headers only: a request that
+	// cannot pass is refused with its body unread (anyone can send one).
+	pub, sig, ok := signingHeaders(r)
 	if !ok {
-		api.WriteError(bw, api.Errorf(api.CodeUnauthenticated, "every request on this listener is signed by a %s daemon's key", config.Program).
-			WithHint("join with "+config.Command("join", "<https code>")+"; this is not a web page"))
+		refuse(refusedUnsigned, errUnsigned())
 		return
 	}
 	// Freshness is 400, not 401: three 401s purge a replica's token, and a
 	// skewed clock must not do that. Only the distance between the two
 	// clocks counts, never when this daemon started: a clock correction on
-	// either side does not lock members out beyond the skew allowed.
+	// either side does not lock members out beyond the skew allowed. A date
+	// that is not a number reads as 0, far outside.
 	sec, _ := strconv.ParseInt(get(r.Header, HeaderDate), 10, 64)
 	now := nowFunc()
 	if skew := now.Sub(time.Unix(sec, 0)); skew > MaxSkew || skew < -MaxSkew {
-		api.WriteError(bw, api.Errorf(api.CodeBadRequest, "this request's clock and the home's differ by %s (at most %s)", skew.Round(time.Second), MaxSkew).
+		refuse(refusedSkew, api.Errorf(api.CodeBadRequest, "this request's clock and the home's differ by %s (at most %s)", skew.Round(time.Second), MaxSkew).
 			WithHint("one of the two clocks is wrong: check this machine's (automatic time), then the home's"))
 		return
 	}
-	if r.Header.Get(api.HeaderAuthorization) == "" && !tokenless(r.Method, r.URL.Path) {
-		api.WriteError(bw, api.Errorf(api.CodeUnauthenticated, "authentication required").
+	hasToken := r.Header.Get(api.HeaderAuthorization) != ""
+	if !hasToken && !tokenless(r.Method, r.URL.Path) {
+		refuse(refusedNoToken, api.Errorf(api.CodeUnauthenticated, "authentication required").
 			WithHint("only a member's key-bound token works here ("+config.Command("join")+")"))
+		return
+	}
+	limit := MaxBody
+	if !hasToken {
+		limit = MaxTokenlessBody
+	}
+	if r.ContentLength > limit {
+		refuse(refusedTooLarge, api.Errorf(api.CodeTooLarge, "body over %d bytes", limit))
+		return
+	}
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		refuse(refusedBody, api.Errorf(api.CodeBadRequest, "reading the body: %v", err))
+		return
+	}
+	if int64(len(body)) > limit {
+		refuse(refusedTooLarge, api.Errorf(api.CodeTooLarge, "body over %d bytes", limit))
+		return
+	}
+	// Read whole: the route's own time is not the body's.
+	_ = rc.SetReadDeadline(time.Time{})
+	fp := Fingerprint(key.Public().(ed25519.PublicKey))
+	caller, ok := verifyRequest(r, fp, pub, sig, body)
+	if !ok {
+		refuse(refusedSignature, errUnsigned())
 		return
 	}
 	if r.Header.Get(api.HeaderAuthorization) == "" && r.Method == http.MethodPost && githubJoinCall(r.Method, r.URL.Path) {
@@ -122,10 +162,10 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// cap before the global one, so one address cannot fill it.
 		switch d.s.tokenless.add(core.AddrBucket(d.clientAddr(r)), caller, nonce, sec, now) {
 		case nonceSeen:
-			api.WriteError(bw, api.Errorf(api.CodeBadRequest, "this request was already received (a replay)"))
+			refuse(refusedReplay, api.Errorf(api.CodeBadRequest, "this request was already received (a replay)"))
 			return
 		case nonceFull:
-			api.WriteError(bw, api.Errorf(api.CodeUnavailable, "too many joins in progress; try again in a minute"))
+			refuse(refusedBusy, api.Errorf(api.CodeUnavailable, "too many joins in progress; try again in a minute"))
 			return
 		}
 	}
@@ -135,7 +175,6 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// The caller's seal key, only as its own identity certified it (in a
 		// header this request's signature covers): what the authority seals
 		// a host's op to (SPEC 17.11 "Sealed secrets").
-		pub, _ := base64.RawURLEncoding.DecodeString(get(r.Header, HeaderKey))
 		if rm.SealKey = sealbox.VerifyCert(pub, api.GetHeader(r.Header, api.HeaderSealKey)); rm.SealKey != nil {
 			rm.SealID = caller
 		}
@@ -147,7 +186,7 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// A token that is not this key's (a minted one, another key's, a
 		// revoked one) reaches nothing, not even the public routes. Other
 		// refusals (409 rescope) are the route's to answer.
-		api.WriteError(bw, api.Errorf(api.CodeUnauthenticated, "invalid or expired token"))
+		refuse(refusedToken, api.Errorf(api.CodeUnauthenticated, "invalid or expired token"))
 		return
 	}
 	// Replays are refused for token callers only, so only a member's key
@@ -160,14 +199,14 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Header.Get(api.HeaderAuthorization) != "" && !d.s.d.Parked {
 		switch d.nonces.add(caller, nonce, sec, now) {
 		case nonceNoJournal:
-			api.WriteError(bw, api.Errorf(api.CodeUnavailable, "the home cannot record this request against replays now").
+			refuse(refusedBusy, api.Errorf(api.CodeUnavailable, "the home cannot record this request against replays now").
 				WithHint("try again shortly; the home's owner should check its disk"))
 			return
 		case nonceSeen:
-			api.WriteError(bw, api.Errorf(api.CodeBadRequest, "this request was already received (a replay)"))
+			refuse(refusedReplay, api.Errorf(api.CodeBadRequest, "this request was already received (a replay)"))
 			return
 		case nonceFull:
-			api.WriteError(bw, api.Errorf(api.CodeUnavailable, "too many requests; try again in a minute"))
+			refuse(refusedBusy, api.Errorf(api.CodeUnavailable, "too many requests; try again in a minute"))
 			return
 		}
 	}
@@ -192,7 +231,7 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		if !allowed {
-			api.WriteError(bw, api.Errorf(api.CodeUnavailable, "the home is not taking writes over the tunnel for %s after its start without a fresh recovery challenge", time.Duration(keepFor())*time.Second).
+			refuse(refusedRecovery, api.Errorf(api.CodeUnavailable, "the home is not taking writes over the tunnel for %s after its start without a fresh recovery challenge", time.Duration(keepFor())*time.Second).
 				WithHint("reads work; a current "+config.Program+" retries safely, or try the write again later"))
 			return
 		}
@@ -204,7 +243,7 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// so the route sees the request as the tailnet would carry it. Only a
 		// member's (a token caller's, its nonce now recorded) is opened.
 		if r.Header.Get(api.HeaderAuthorization) == "" || d.s.sealOff.Load() {
-			api.WriteError(bw, sealbox.ErrOpen)
+			refuse(refusedSealed, sealbox.ErrOpen)
 			return
 		}
 		uri := r.RequestURI
@@ -214,7 +253,7 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		purpose := requestPurpose(r.Method, uri, get(r.Header, HeaderDate), nonce)
 		opened, err := sealbox.OpenWhole(body, func(sealed string) ([]byte, error) { return d.s.openFrom(caller, purpose, sealed) })
 		if err != nil {
-			api.WriteError(bw, sealbox.ErrOpen)
+			refuse(refusedSealed, sealbox.ErrOpen)
 			return
 		}
 		body = opened
@@ -222,13 +261,13 @@ func (d *door) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if api.GetHeader(r.Header, api.HeaderSealed) == "" && secretInClear(r.URL.Path, body) {
 		// Secrets in the clear have crossed already (a broken or foreign
 		// client); they are never used, so nothing comes to rely on it.
-		api.WriteError(bw, errClear(r.URL.Path, body, "the calling machine"))
+		refuse(refusedClear, errClear(r.URL.Path, body, "the calling machine"))
 		return
 	}
 	dropSealHeaders(r.Header)
 	switch p := r.URL.Path; {
 	case p == "/v0/events" && r.URL.Query().Get("live") != "0":
-		api.WriteError(bw, api.Errorf(api.CodeBadRequest, "live event streams are not served over the tunnel").WithHint("ask with live=0"))
+		refuse(refusedLive, api.Errorf(api.CodeBadRequest, "live event streams are not served over the tunnel").WithHint("ask with live=0"))
 		return
 	}
 	r.Body, r.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
@@ -262,19 +301,38 @@ func githubJoinCall(method, path string) bool {
 	return ok && method == http.MethodPost && ids.Valid(id)
 }
 
-// verifyRequest checks the caller's signature; it returns the caller's key id.
-func verifyRequest(r *http.Request, homeFP string, body []byte) (string, bool) {
-	pub, err := base64.RawURLEncoding.DecodeString(get(r.Header, HeaderKey))
-	if err != nil || len(pub) != ed25519.PublicKeySize {
-		return "", false
-	}
-	sig, err := base64.RawURLEncoding.DecodeString(get(r.Header, HeaderSig))
+func errUnsigned() error {
+	return api.Errorf(api.CodeUnauthenticated, "every request on this listener is signed by a %s daemon's key", config.Program).
+		WithHint("join with " + config.Command("join", "<https code>") + "; this is not a web page")
+}
+
+// signingHeaders checks the shape of the four signing headers, before
+// the body is read: the key and signature decode to their sizes, the
+// nonce and date are each sent once and the nonce is one base64url word.
+func signingHeaders(r *http.Request) (pub, sig []byte, ok bool) {
+	key, okK := one(r.Header, HeaderKey)
 	nonce, okN := one(r.Header, HeaderNonce)
 	date, okD := one(r.Header, HeaderDate)
-	_, okK := one(r.Header, HeaderKey)
-	if n := len(nonce); err != nil || n < 16 || n > MaxNonceLen || !b64url(nonce) || date == "" || !okN || !okD || !okK {
-		return "", false
+	if !okK || !okN || !okD || date == "" {
+		return nil, nil, false
 	}
+	if n := len(nonce); n < 16 || n > MaxNonceLen || !b64url(nonce) {
+		return nil, nil, false
+	}
+	pub, err := base64.RawURLEncoding.DecodeString(key)
+	if err != nil || len(pub) != ed25519.PublicKeySize {
+		return nil, nil, false
+	}
+	sig, err = base64.RawURLEncoding.DecodeString(get(r.Header, HeaderSig))
+	if err != nil || len(sig) != ed25519.SignatureSize {
+		return nil, nil, false
+	}
+	return pub, sig, true
+}
+
+// verifyRequest checks the caller's signature over the request and its
+// body (pub and sig from signingHeaders); it returns the caller's key id.
+func verifyRequest(r *http.Request, homeFP string, pub, sig, body []byte) (string, bool) {
 	uri := r.RequestURI
 	if uri == "" {
 		uri = r.URL.RequestURI()
@@ -283,6 +341,53 @@ func verifyRequest(r *http.Request, homeFP string, body []byte) (string, bool) {
 		return "", false
 	}
 	return KeyID(pub), true
+}
+
+// Reasons the door refused a request, counted in GET /v0/tunnel
+// ("refused"). The first four are decided before the body is read.
+const (
+	refusedUnsigned  = "unsigned"  // signing headers missing or misshapen
+	refusedSkew      = "skew"      // Zm-Date outside MaxSkew
+	refusedNoToken   = "no_token"  // no token on a route that needs one
+	refusedTooLarge  = "too_large" // over MaxBody, or MaxTokenlessBody with no token (by Content-Length when sent)
+	refusedBody      = "body"      // the body could not be read within ReadTimeout
+	refusedSignature = "signature" // the signature does not verify
+	refusedToken     = "token"     // a token that is not this key's
+	refusedReplay    = "replay"
+	refusedBusy      = "busy"     // a replay cache full, or its journal unwritable
+	refusedRecovery  = "recovery" // a write after a start, without the challenge
+	refusedSealed    = "sealed"   // a sealed body that does not open here
+	refusedClear     = "clear"    // a secret sent in the clear
+	refusedLive      = "live"     // a live event stream
+	refusedNoKey     = "no_key"   // this home has no key
+)
+
+// refusals counts the door's refusals by reason since the daemon started.
+type refusals struct {
+	mu sync.Mutex
+	n  map[string]int64
+}
+
+func (c *refusals) add(reason string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.n == nil {
+		c.n = map[string]int64{}
+	}
+	c.n[reason]++
+}
+
+func (c *refusals) snapshot() map[string]int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.n) == 0 {
+		return nil
+	}
+	out := make(map[string]int64, len(c.n))
+	for k, v := range c.n {
+		out[k] = v
+	}
+	return out
 }
 
 // clientAddr is the caller's address for redemption's rate limits:
@@ -396,8 +501,32 @@ func (b *bufWriter) finish(w http.ResponseWriter, key ed25519.PrivateKey, nonce,
 	for k, v := range b.h {
 		dst[k] = v
 	}
+	if bodyAllowed(b.status) {
+		// Named, so the flush below sends the answer as it is, not chunked.
+		dst.Set("Content-Length", strconv.Itoa(len(body)))
+	}
+	// Each MiB, and the last flush, within WriteTimeout: a caller that
+	// stops reading is cut. The deadline is cleared after, so it never
+	// outlives this answer on a kept-alive connection.
+	rc := http.NewResponseController(w)
+	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	_ = rc.SetWriteDeadline(time.Now().Add(WriteTimeout))
 	w.WriteHeader(b.status)
-	_, _ = w.Write(body)
+	for len(body) > 0 {
+		n := min(len(body), 1<<20)
+		_ = rc.SetWriteDeadline(time.Now().Add(WriteTimeout))
+		if _, err := w.Write(body[:n]); err != nil {
+			return
+		}
+		body = body[n:]
+	}
+	_ = rc.SetWriteDeadline(time.Now().Add(WriteTimeout))
+	_ = rc.Flush()
+}
+
+// bodyAllowed is net/http's rule: no body on 1xx, 204 or 304.
+func bodyAllowed(status int) bool {
+	return status >= 200 && status != http.StatusNoContent && status != http.StatusNotModified
 }
 
 // b64url reports whether s uses only base64url's alphabet (a nonce goes

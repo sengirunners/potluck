@@ -3,6 +3,7 @@ package usage_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -166,7 +167,7 @@ func TestLedger(t *testing.T) {
 	}
 	var got computeapi.UsageList
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if got, err = computeclient.Usage(ctx, ana, ""); err != nil {
+		if got, err = computeclient.Usage(ctx, ana, "", ""); err != nil {
 			t.Fatal(err)
 		}
 		if len(got.Boxes) > 0 || time.Now().After(deadline) {
@@ -177,7 +178,7 @@ func TestLedger(t *testing.T) {
 		t.Fatalf("ana's usage: %+v", got)
 	}
 	u := got.Boxes[0]
-	if u.Handle != h.Handle || u.Area != "team1" || u.Actor == "" || u.EndState != "released" || !u.Billed ||
+	if u.Handle != h.Handle || u.Area != "team1" || u.Actor == "" || u.RequestID == "" || u.RequestID != h.RequestID || u.EndState != "released" || !u.Billed ||
 		u.BillableMinutes != 1 || u.Size != "micro" || u.Acquired == "" || got.BilledMinutes != 1 {
 		t.Fatalf("row: %+v (list %+v)", u, got)
 	}
@@ -186,17 +187,30 @@ func TestLedger(t *testing.T) {
 	if err := led.ForgetForTest(ctx, pid, h.Handle); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := computeclient.Usage(ctx, ana, ""); err != nil || len(got.Boxes) != 0 {
+	if got, err := computeclient.Usage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 0 {
 		t.Fatalf("after forgetting: %+v %v", got, err)
 	}
 	if n, err := led.Reconcile(ctx); err != nil || n != 1 {
 		t.Fatalf("reconcile wrote %d, %v; want 1", n, err)
 	}
-	if got, err := computeclient.Usage(ctx, ana, ""); err != nil || len(got.Boxes) != 1 || got.Boxes[0].Handle != h.Handle || !got.Boxes[0].Billed {
+	if got, err := computeclient.Usage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 1 || got.Boxes[0].Handle != h.Handle || !got.Boxes[0].Billed || got.Boxes[0].RequestID != h.RequestID {
 		t.Fatalf("after reconcile: %+v %v", got, err)
 	}
 	if n, err := led.Reconcile(ctx); err != nil || n != 0 {
 		t.Fatalf("a second reconcile wrote %d, %v; want 0", n, err)
+	}
+	// A row a build wrote without its request id gets it from its handle; no row is written for that.
+	if err := led.UnnameForTest(ctx, pid, h.Handle); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := computeclient.Usage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 1 || got.Boxes[0].RequestID != "" {
+		t.Fatalf("after blanking the request id: %+v %v", got, err)
+	}
+	if n, err := led.Reconcile(ctx); err != nil || n != 0 {
+		t.Fatalf("the reconcile that fills a request id in wrote %d, %v; want 0", n, err)
+	}
+	if got, err := computeclient.Usage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 1 || got.Boxes[0].RequestID != h.RequestID || !got.Boxes[0].Billed {
+		t.Fatalf("after the reconcile that fills a request id in: %+v %v", got, err)
 	}
 	// Start's first pass reads the whole record; Close stops it and waits.
 	if err := led.ForgetForTest(ctx, pid, h.Handle); err != nil {
@@ -208,7 +222,7 @@ func TestLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(50 * time.Millisecond) {
-		if got, err := computeclient.Usage(ctx, ana, ""); err == nil && len(got.Boxes) == 1 {
+		if got, err := computeclient.Usage(ctx, ana, "", ""); err == nil && len(got.Boxes) == 1 {
 			break
 		}
 		if time.Now().After(deadline) {
@@ -231,19 +245,34 @@ func TestLedger(t *testing.T) {
 		t.Fatal(err)
 	}
 	led.Record(ctx, pid, final)
-	if got, err := computeclient.Usage(ctx, owner, ""); err != nil || len(got.Boxes) != 1 {
+	if got, err := computeclient.Usage(ctx, owner, "", ""); err != nil || len(got.Boxes) != 1 {
 		t.Fatalf("after a repeated report: %+v %v", got, err)
 	}
-	if got, err := computeclient.Usage(ctx, gus, ""); err != nil || len(got.Boxes) != 1 {
-		t.Errorf("a guest of the box's area: %+v %v", got, err)
+	// A row's request id is its actor's: whoever else reads the row reads none.
+	for name, c := range map[string]*client.Client{"a guest of the box's area": gus, "the owner": owner} {
+		if got, err := computeclient.Usage(ctx, c, "", ""); err != nil || len(got.Boxes) != 1 || got.Boxes[0].Actor != u.Actor || got.Boxes[0].RequestID != "" {
+			t.Errorf("%s reads ana's row: %+v %v", name, got, err)
+		}
 	}
-	if got, err := computeclient.Usage(ctx, bo, ""); err != nil || len(got.Boxes) != 0 || got.BilledMinutes != 0 {
+	if got, err := computeclient.Usage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 1 || got.Boxes[0].RequestID != h.RequestID || got.Actor != "" {
+		t.Errorf("ana reads her row: %+v %v", got, err)
+	}
+	// mine=1 lists the rows of the boxes the caller's own address acquired, sums those, and says the address.
+	if got, err := computeclient.OwnUsage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 1 || got.BilledMinutes != 1 || got.Actor != u.Actor {
+		t.Errorf("ana's own rows: %+v %v", got, err)
+	}
+	for name, c := range map[string]*client.Client{"a guest of the box's area": gus, "the owner": owner} {
+		if got, err := computeclient.OwnUsage(ctx, c, "", ""); err != nil || len(got.Boxes) != 0 || got.BilledMinutes != 0 || got.Actor == "" || got.Actor == u.Actor {
+			t.Errorf("%s's own rows: %+v %v", name, got, err)
+		}
+	}
+	if got, err := computeclient.Usage(ctx, bo, "", ""); err != nil || len(got.Boxes) != 0 || got.BilledMinutes != 0 {
 		t.Errorf("another team's area sees: %+v %v", got, err)
 	}
-	if got, err := computeclient.Usage(ctx, ana, time.Now().Add(time.Hour).UTC().Format(time.RFC3339)); err != nil || len(got.Boxes) != 0 {
+	if got, err := computeclient.Usage(ctx, ana, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), ""); err != nil || len(got.Boxes) != 0 {
 		t.Errorf("since the future: %+v %v", got, err)
 	}
-	if _, err := computeclient.Usage(ctx, ana, "yesterday"); !api.IsCode(err, api.CodeBadRequest) {
+	if _, err := computeclient.Usage(ctx, ana, "yesterday", ""); !api.IsCode(err, api.CodeBadRequest) {
 		t.Errorf("a bad since: %v", err)
 	}
 	// Project-level rows (area "") and sub-second order: the owner reads every
@@ -255,31 +284,70 @@ func TestLedger(t *testing.T) {
 	}
 	led.Record(ctx, pid, ended("p1", "", "2026-11-06T10:00:00.5Z"))
 	led.Record(ctx, pid, ended("p2", "", "2026-11-06T10:00:00Z"))
-	all, err := computeclient.Usage(ctx, owner, "2026-11-06T10:00:00Z") // b1 ended now, so it leads
+	all, err := computeclient.Usage(ctx, owner, "2026-11-06T10:00:00Z", "") // b1 ended now, so it leads
 	if err != nil || len(all.Boxes) != 3 || all.Boxes[1].Handle != "box:sandbox/p1" || all.Boxes[2].Handle != "box:sandbox/p2" {
 		t.Fatalf("owner since 10:00:00Z: %+v %v", all, err)
 	}
-	if got, err := computeclient.Usage(ctx, owner, "2026-11-06T10:00:00.4Z"); err != nil || len(got.Boxes) != 2 {
+	if got, err := computeclient.Usage(ctx, owner, "2026-11-06T10:00:00.4Z", ""); err != nil || len(got.Boxes) != 2 {
 		t.Errorf("since 10:00:00.4Z keeps p1, drops p2: %+v %v", got, err)
 	}
-	if got, err := computeclient.Usage(ctx, ana, ""); err != nil || len(got.Boxes) != 1 {
+	// until is exclusive, and the sum is of the rows between the two.
+	if got, err := computeclient.Usage(ctx, owner, "2026-11-06T10:00:00Z", "2026-11-06T10:00:00.5Z"); err != nil || len(got.Boxes) != 1 || got.Boxes[0].Handle != "box:sandbox/p2" || got.BilledMinutes != 60 {
+		t.Errorf("since 10:00:00Z until 10:00:00.5Z keeps p2 alone: %+v %v", got, err)
+	}
+	if got, err := computeclient.Usage(ctx, owner, "", "2026-11-06T10:00:00.6Z"); err != nil || len(got.Boxes) != 2 {
+		t.Errorf("until 10:00:00.6Z keeps p1 and p2: %+v %v", got, err)
+	}
+	if _, err := computeclient.Usage(ctx, ana, "", "tomorrow"); !api.IsCode(err, api.CodeBadRequest) {
+		t.Errorf("a bad until: %v", err)
+	}
+	if got, err := computeclient.Usage(ctx, ana, "", ""); err != nil || len(got.Boxes) != 1 {
 		t.Errorf("a team member sees project-level rows: %+v %v", got, err)
 	}
 	// A run handle is not a box: no row.
 	led.Record(ctx, pid, computeapi.RunTargetHandle{Handle: "run:x/r1", Kind: "run", State: "ended", Ended: u.Ended, Acquired: u.Acquired})
-	if got, err := computeclient.Usage(ctx, owner, ""); err != nil || len(got.Boxes) != 3 {
+	if got, err := computeclient.Usage(ctx, owner, "", ""); err != nil || len(got.Boxes) != 3 {
 		t.Fatalf("a run left a row: %+v %v", got, err)
 	}
 	// Past 1000 rows: the list stops, says so, and the total still counts all.
 	for i := range 1000 {
 		led.Record(ctx, pid, ended(fmt.Sprintf("m%04d", i), "team2", "2026-11-06T09:30:00Z"))
 	}
-	got, err = computeclient.Usage(ctx, bo, "")
+	got, err = computeclient.Usage(ctx, bo, "", "")
 	if err != nil || len(got.Boxes) != 1000 || got.Truncated || got.BilledMinutes != 1000*30 {
 		t.Fatalf("1000 rows: %d truncated=%v billed=%d %v", len(got.Boxes), got.Truncated, got.BilledMinutes, err)
 	}
-	got, err = computeclient.Usage(ctx, owner, "")
+	got, err = computeclient.Usage(ctx, owner, "", "")
 	if err != nil || len(got.Boxes) != 1000 || !got.Truncated || got.BilledMinutes != 1000*30+61+60+u.BillableMinutes {
 		t.Fatalf("1003 rows: %d truncated=%v billed=%d %v", len(got.Boxes), got.Truncated, got.BilledMinutes, err)
+	}
+}
+
+// TestUsageOlderDaemon: a daemon of a build that does not read until or
+// mine answers a read that asks for them with rows past the bound, or with
+// everyone's rows and no address. The client refuses both answers, and takes
+// the same daemon's answer to a read that asks for neither.
+func TestUsageOlderDaemon(t *testing.T) {
+	rows := computeapi.UsageList{BilledMinutes: 3, Boxes: []computeapi.BoxUsage{
+		{Handle: "box:sandbox/late", Actor: "ana", Ended: "2026-11-06T12:00:00.000000000Z", BillableMinutes: 2, Billed: true},
+		{Handle: "box:sandbox/early", Actor: "bo", Ended: "2026-11-06T10:00:00.000000000Z", BillableMinutes: 1, Billed: true}}}
+	old := client.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(api.HeaderProtocol, api.Protocol)
+		api.WriteJSON(w, http.StatusOK, rows)
+	}))
+	ctx := context.Background()
+	if got, err := computeclient.Usage(ctx, old, "2026-11-06T00:00:00Z", ""); err != nil || len(got.Boxes) != 2 {
+		t.Fatalf("a read with no until: %+v %v", got, err)
+	}
+	if got, err := computeclient.Usage(ctx, old, "", "2026-11-06T12:00:00.000000001Z"); err != nil || len(got.Boxes) != 2 {
+		t.Fatalf("a read until just after the newest row: %+v %v", got, err)
+	}
+	for _, until := range []string{"2026-11-06T12:00:00Z", "2026-11-06T11:00:00Z", "noon"} {
+		if got, err := computeclient.Usage(ctx, old, "", until); !api.IsCode(err, api.CodeUnavailable) || !strings.Contains(err.Error(), "older than this client") || len(got.Boxes) != 0 || got.BilledMinutes != 0 {
+			t.Fatalf("a read until %s, which the daemon did not hold to: %+v %v", until, got, err)
+		}
+	}
+	if got, err := computeclient.OwnUsage(ctx, old, "", ""); !api.IsCode(err, api.CodeUnavailable) || !strings.Contains(err.Error(), "whose boxes") || len(got.Boxes) != 0 {
+		t.Fatalf("a read of the caller's own boxes, answered with everyone's: %+v %v", got, err)
 	}
 }

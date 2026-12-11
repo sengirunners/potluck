@@ -389,6 +389,10 @@ type TunnelStatus struct {
 	// KeyEscrow is the secret reference holding this daemon's key outside
 	// the home (tunnel.key), "" when none: a restore then mints a new key.
 	KeyEscrow string `json:"key_escrow,omitempty"`
+	// Refused counts the tunnel door's refusals by reason since the daemon
+	// started (unsigned, skew, no_token, too_large, body, signature, token,
+	// replay, busy, recovery, sealed, clear, live, no_key).
+	Refused map[string]int64 `json:"refused,omitempty"`
 }
 
 // TunnelKeyRequest is POST /v0/tunnel/key (zm tunnel key): a secret

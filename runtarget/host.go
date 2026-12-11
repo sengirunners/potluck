@@ -59,6 +59,7 @@ type hostState struct {
 	swap      swapCache            // this machine's swap, last read (swap.go)
 	logMu     sync.Mutex           // hostLog
 	logged    map[string]time.Time // by message
+	follow    hostFollow           // followed database images (hostdatabases.go)
 }
 
 type hostDescribe struct {
@@ -216,6 +217,7 @@ func (s *Service) listHost(ctx context.Context, live bool) (any, error) {
 			s.addLive(ctx, &v, t.RunTarget)
 		}
 		v.ImagesBehind = s.imagesBehind("", t.RunTarget) // hostimages.go
+		v.Followed = s.follow().view(t.Name)             // hostdatabases.go
 		out.Targets = append(out.Targets, v)
 	}
 	return out, nil
@@ -267,21 +269,22 @@ func (s *Service) HostAdverts(ctx context.Context, project string) []computeapi.
 			continue
 		}
 		live[t.Name] = true
-		d := s.hostDescribed(t.RunTarget)
+		b, _ := s.effective(project, t.RunTarget) // the owner's images, then the followed ones (hostdatabases.go)
+		d := s.hostDescribed(b)
 		if d == nil {
 			continue
 		}
-		eff := stricter(t.RunTarget, d)
+		eff := stricter(b, d)
 		if !eff.UntrustedCapable() {
 			continue // a box needs the untrusted-capable class, here as at bind
 		}
 		ad := *d
 		// Describe may be cached across a rebind; advertise the current image name.
 		ad.ImageName = t.Config["image_name"]
-		ad.Images = slices.Clone(t.Images) // the binding's pins, never what a driver's describe says
+		ad.Images = slices.Clone(b.Images) // the binding's pins and followed images, never what a driver's describe says
 		ad.Swap = swap                     // this machine's own reading, never a driver's word (swap.go)
 		ad.Name, ad.Kind, ad.Isolation, ad.Credentials = t.Name, computeapi.RunTargetKindBox, eff.Isolation, eff.Credentials
-		if lc := lifetimeCap(t.RunTarget, d); lc > 0 {
+		if lc := lifetimeCap(b, d); lc > 0 {
 			ad.TTLMaxS = lc
 		}
 		out = append(out, computeapi.RunTargetAdvert{Binding: t.Name, Describe: ad})
@@ -351,9 +354,11 @@ func (s *Service) HostCall(ctx context.Context, project, binding, verb, id strin
 		// Not bound, or not shared with this project: the same answer.
 		return nil, api.NotFound("run target", binding)
 	}
+	b, added := s.effective(project, b)        // the driver is sent the followed images too (hostdatabases.go)
 	if err := protocolKeys(args); err != nil { // before anything else reads them
 		return nil, err
 	}
+	var followedImage string // a followed image this acquire boots
 	limit := verbLimit
 	var a any
 	if len(args) > 0 {
@@ -378,6 +383,9 @@ func (s *Service) HostCall(ctx context.Context, project, binding, verb, id strin
 			if json.Unmarshal(rawDB, &database) != nil || database.Project != project {
 				return nil, api.Errorf(api.CodeBadRequest, "database recipe belongs to another project")
 			}
+		}
+		if followedImage, err = s.followedAcquire(ctx, b, added, m, rid); err != nil {
+			return nil, err
 		}
 		m["request_id"], _ = json.Marshal(hostKey(key, rid))
 		// The authority's word for whose volumes they are holds only within
@@ -498,6 +506,9 @@ func (s *Service) HostCall(ctx context.Context, project, binding, verb, id strin
 					_ = s.callWithin(ctx, b, verbRelease, h.Handle, nil, nil, verbLimit)
 				}
 				return nil, api.Errorf(api.CodeInternal, "the host could not record the handle: %v", lerr)
+			}
+			if followedImage != "" {
+				s.followUsed(h.Handle, followedImage) // kept in Docker while the box lasts
 			}
 		}
 	} else if err == nil {

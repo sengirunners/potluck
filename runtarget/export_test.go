@@ -2,7 +2,12 @@ package runtarget
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
+	"github.com/sengirunners/potluck/ghapp"
+	"log/slog"
+	"net"
+	"net/http"
 	"time"
 
 	"github.com/sengirunners/potluck/computeapi"
@@ -11,6 +16,7 @@ import (
 	"github.com/sengirunners/potluck/kit/authz"
 	"github.com/sengirunners/potluck/kit/core"
 	"github.com/sengirunners/potluck/kit/teamlink"
+	"github.com/sengirunners/potluck/runtarget/rt"
 )
 
 // FakeHost makes machine a host of project (its id) that advertises ads, as
@@ -174,3 +180,104 @@ func (s *Service) SetImagePull(f func(ctx context.Context, cli, image string) er
 // AfterListed runs f in a refresh after it last listed a binding's live
 // handles, before it re-checks the gate.
 func (s *Service) AfterListed(f func()) { s.images.listed = f }
+
+// SetListMaxForTest sets the most handles a list reads, and answers how to
+// put it back.
+func SetListMaxForTest(n int) (restore func()) {
+	old := listMax
+	listMax = n
+	return func() { listMax = old }
+}
+
+// StreamsPerBox is the most port streams one sandbox may have open.
+const StreamsPerBox = streamsPerBox
+
+// SetStreamsPerDaemon makes n the most port streams s's daemon has.
+func (s *Service) SetStreamsPerDaemon(n int) {
+	s.streams.mu.Lock()
+	defer s.streams.mu.Unlock()
+	s.streams.most = n
+}
+
+// SetStreamCheck makes an open port stream's holder be checked again every d.
+func (s *Service) SetStreamCheck(d time.Duration) {
+	s.streams.mu.Lock()
+	defer s.streams.mu.Unlock()
+	s.streams.check = d
+}
+
+// AskDatabases is this machine's databases part of a beat to project's
+// authority (nil: none sent), and what it does with the answer.
+func (s *Service) AskDatabases(ctx context.Context, project string) (json.RawMessage, func(json.RawMessage)) {
+	v, apply, _ := s.databasesRequest(ctx, teamlink.Beat{Snap: api.Remote{Project: api.ProjectRef{ID: project}}})
+	return v, func(ans json.RawMessage) {
+		if apply != nil {
+			apply(ctx, ans)
+		}
+	}
+}
+
+// ServeDatabases is this authority serving machine's databases part v of a
+// beat for project.
+func (s *Service) ServeDatabases(ctx context.Context, project api.Project, machine string, v json.RawMessage) (json.RawMessage, error) {
+	return s.serveDatabases(core.WithSubject(ctx, &authz.Subject{Machine: machine}), project, v)
+}
+
+// SetRepoToken stands in for the runner broker's RepoToken (dbsource.go).
+func (s *Service) SetRepoToken(f rt.RepoToken) { s.repoToken = f }
+
+// SetFetchSeams sets the download path's client, backoff, how long a fetch
+// waits for a link, and free space (hostfetch.go); a zero leaves the default.
+func (s *Service) SetFetchSeams(client *http.Client, backoff []time.Duration, failNext, linkWait time.Duration, free func(string) (uint64, bool)) {
+	f := s.follow()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.seams = fetchSeams{client: client, backoff: backoff, failNext: failNext, linkWait: linkWait, free: free}
+}
+
+// SetLinkHostCheck stands in for the authority's check of a redirect's host.
+func (s *Service) SetLinkHostCheck(f func(ctx context.Context, host string) error) {
+	s.srcRes.checkHost = f
+}
+
+// GuardedClient is the download path's client, letting allow's addresses
+// through and trusting tlsc's roots.
+func GuardedClient(allow func(net.IP) bool, tlsc *tls.Config) *http.Client {
+	return guardedClient(allow, tlsc)
+}
+
+// BlockedAddr is the fetch guard's address test (without own addresses).
+func BlockedAddr(ip net.IP) bool { return blockedAddr(ip) }
+
+// CheckPublicHost is the authority's test of a redirect's host.
+func CheckPublicHost(ctx context.Context, host string) error { return checkPublicHost(ctx, host) }
+
+// FetchesRunning is how many artifact fetches run now.
+func (s *Service) FetchesRunning() int {
+	f := s.follow()
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return len(f.fetches)
+}
+
+// FetchDir is where downloads in progress go, under the zm home.
+const FetchDir = fetchDir
+
+// SetDatabaseSourceForTest reads src's artifact and keeps it as image's
+// source for recipe name of project, as a set with --artifact does.
+func (s *Service) SetDatabaseSourceForTest(ctx context.Context, project, name, image string, src computeapi.DatabaseSource) error {
+	d, err := s.readSource(ctx, project, name, &src)
+	if err != nil {
+		return err
+	}
+	return s.saveSource(ctx, project, name, image, &d)
+}
+
+// SetLog sends the daemon's log to l (tests read it).
+func (s *Service) SetLog(l *slog.Logger) { s.d.Log = l }
+
+// MintRepoTokenForTest mints (and revokes) a token for project's recipe's
+// repo as a set or a resolve does, doing nothing with it.
+func (s *Service) MintRepoTokenForTest(ctx context.Context, project, recipe, repo string) error {
+	return s.withRepoToken(ctx, project, recipe, repo, func(*ghapp.Client, ghapp.Token) error { return nil })
+}

@@ -135,6 +135,14 @@ type Layer struct {
 	// it (zm-box, br-zmbox, zm-box-net.service), and Network, NetworkMbit and
 	// NetworkSteps are about those (boxNetOf).
 	NetworkLegacy bool `json:"network_legacy,omitempty"`
+	// PublicBlock (oci) is whether the network's public unit runs as
+	// Potluck installs it for this user (boxpublic.go), keeping a box on it
+	// from the router at this machine's public address; else PublicProblem
+	// says why and PublicSteps install it. Neither makes the network
+	// unusable: a box there gets what the network's filter gives it.
+	PublicBlock   bool     `json:"public_block,omitempty"`
+	PublicProblem string   `json:"public_problem,omitempty"`
+	PublicSteps   []string `json:"public_root_steps,omitempty"`
 	// Sudo (oci) is the runtime a box with root and docker uses
 	// (sudo.go): runsc-root, or the Kata runtime; else SudoProblem says why
 	// and SudoSteps add it. Neither makes the layer unavailable, and doctor's
@@ -203,7 +211,9 @@ func (r Report) Best() (Layer, bool) {
 // RootSteps is every pending root step of the layers worth fixing: those of
 // the named layer, or, with none named, of each layer that is supported on
 // this OS and not yet available (deduplicated, in order), each layer's
-// network steps after its own.
+// network steps after its own, and with them, where the network is not made
+// yet, its public unit's (a network already made gets those from doctor's
+// warning, or from share).
 func (r Report) RootSteps(layer string) []string {
 	var steps []string
 	for _, l := range r.Layers {
@@ -214,15 +224,21 @@ func (r Report) RootSteps(layer string) []string {
 			continue
 		}
 		steps = append(append(steps, l.RootSteps...), l.NetworkSteps...)
+		if len(l.NetworkSteps) > 0 { // the network is made with its public unit
+			steps = append(steps, l.PublicSteps...)
+		}
 	}
 	return dedupe(steps)
 }
 
+// dedupe is in without empty steps and repeats, but for systemd's reload:
+// each unit's steps write its file and then reload, and a reload dropped as
+// a repeat would leave the later unit's restart on its old file.
 func dedupe(in []string) []string {
 	seen := map[string]bool{}
 	var out []string
 	for _, s := range in {
-		if s != "" && !seen[s] {
+		if s != "" && (!seen[s] || s == "systemctl daemon-reload") {
 			seen[s] = true
 			out = append(out, s)
 		}
@@ -446,6 +462,9 @@ func detectOCI(ctx context.Context, run Runner, f Facts, r Report, pm string) La
 	}
 	l.Available = len(l.Problems) == 0 && l.Runtime != ""
 	detectBoxNet(ctx, run, f, &l)
+	if _, ok := f.LookPath("systemctl"); ok && l.CLI == "docker" {
+		detectBoxPublic(ctx, run, &l)
+	}
 	if slices.ContainsFunc(l.Runtimes, func(r string) bool { return strings.Contains(r, "kata") }) { // Kata, the default or asked for (share_runtime.go)
 		detectBoxGuard(ctx, run, f, &l)
 	}

@@ -81,6 +81,32 @@ then revoke its URL and release that sandbox.
 answer an empty page; EOF can include a final page. Never retry a write or read
 automatically after an ambiguous network failure.
 
+`GET /v0/run_targets/{target}/handles/{id}/port/{port}` with `Connection:
+Upgrade` and `Upgrade: potluck-port-stream` answers `101 Switching Protocols`,
+and the connection is then one to that port of the sandbox: what its holder
+writes goes to the port and what the port writes comes back, with no page and no
+encoding (the driver's `stream` verb, `docs/protocol.md`). The answer comes once
+the port has taken the connection, which the box is given 30 seconds for after
+its driver has answered; a port nothing listens on is `unavailable`. The caller,
+holder, binding, lease and deadline are checked when the stream opens and every
+5 seconds after, the caller as a new request with the same credential would be:
+a token that ran out or was revoked and a grant that was taken away end the
+stream at the next check, as does any other check that fails. So a stream
+outlives the deadline its sandbox had when it opened if the sandbox was renewed.
+It ends when either side closes it, and has no half-close. A sandbox has at most
+32 streams and a daemon 1024; past either a stream is `unavailable`. A stream
+counts until the box's side of it is gone: at once when the port's program ends
+its side, 10 seconds after the box saw the caller's side end when the program
+keeps its own open, and, when the program has stopped reading what the caller
+sent it, once it reads again, ends its side or the sandbox ends. A stream whose
+caller left before the port took the connection counts by the same rule: until
+the box has given up on the port, 20 seconds after it began to connect, or has
+ended the connection the port took after all. There is no stream for a sandbox
+another machine serves, from a driver without `stream`, or on a connection that
+cannot be taken over (HTTP/2): each answers `not_implemented`.
+`computeclient.DialRunTargetPort` asks for a stream first and uses port calls
+after that answer, or after `not_found` from a daemon without the route.
+
 The driver connects only to `127.0.0.1` inside that sandbox through its guest
 execution channel. Callers cannot choose a hostname, host-network address,
 metadata endpoint, LAN target or another sandbox. A private guest Unix socket

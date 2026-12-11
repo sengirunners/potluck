@@ -30,12 +30,15 @@ var _ interface{ Start(context.Context) error } = (*Service)(nil)
 
 // Start runs the sweep in the background.
 func (s *Service) Start(ctx context.Context) error {
+	s.bg = ctx // dbsource.go: resolves a beat starts end with the daemon
 	s.warnUnpinned()
 	// Moved to project ids now, while the joins are those of the upgrade
 	// (teamlink started first), not at the first host call, which may come
 	// after a new join under an old slug (hostkeys.go).
 	_ = s.hostReady()
+	s.forgetStalePrevious(ctx)      // database_history.go: before any acquire chooses one
 	go s.refreshHostImagesLoop(ctx) // hostimages.go
+	go s.followLoop(ctx)            // hostdatabases.go
 	go func() {
 		s.Sweep(ctx)
 		t := time.NewTicker(sweepEvery)

@@ -258,8 +258,9 @@ func (h *harness) run(t *testing.T, id, token, cmd string, extra map[string]stri
 
 // TestAuthAndRefusals: no key, a wrong key, a wrong or another sandbox's
 // access token, and a host naming another sandbox are refused; what zm
-// cannot honour (network rules, pause, volumes, PTY, stdin streaming) is
-// refused, never quietly dropped; an unserved route says so.
+// cannot honour (network rules, a pause without --pause-nap, volumes, PTY,
+// stdin streaming) is refused, never quietly dropped; an unserved route says
+// so.
 func TestAuthAndRefusals(t *testing.T) {
 	h := newHarness(t)
 	for _, k := range []string{"", "e2b_wrong_wrong_wrong_wrong", testKey + "x"} {

@@ -91,6 +91,7 @@ status leaves them out.`,
 			}
 			lines = append(lines, sw)
 			lines = append(lines, st.ImagesBehind...)
+			lines = append(lines, st.Followed...)
 			a.say("%s", strings.Join(lines, "\n"))
 			a.printSetup(st.Setup)
 			return nil

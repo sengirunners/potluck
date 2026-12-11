@@ -68,6 +68,7 @@ type Service struct {
 
 	cfgMu    sync.Mutex   // save
 	edgeSeen atomic.Int64 // UnixNano of the last request that came through the edge (its secret)
+	refused  refusals     // the door's refusals by reason (GET /v0/tunnel)
 	tcfg     atomic.Pointer[config.Tunnel]
 
 	mu     sync.Mutex
@@ -407,6 +408,7 @@ func (s *Service) Status() api.TunnelStatus {
 		t := time.Unix(0, n).UTC()
 		st.EdgeSeen = &t
 	}
+	st.Refused = s.refused.snapshot()
 	return st
 }
 
@@ -455,7 +457,10 @@ func (s *Service) up(listen string) error {
 		}
 		s.d.Handler.ServeHTTP(w, r)
 	})
-	srv := &http.Server{Handler: core.PublicIngress(s.d).Wrap(s.door), ReadHeaderTimeout: 10 * time.Second}
+	// No ReadTimeout or WriteTimeout here: they would also bound a route's
+	// own time and a public host's stream. The door bounds its body read
+	// and its answer's write itself (ReadTimeout, WriteTimeout).
+	srv := &http.Server{Handler: core.PublicIngress(s.d).Wrap(s.door), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: IdleTimeout}
 	s.srv, s.listen, s.err = srv, ln.Addr().String(), ""
 	go func() {
 		if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {

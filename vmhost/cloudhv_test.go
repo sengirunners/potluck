@@ -8,6 +8,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -67,7 +68,7 @@ func cloudhvTestStubs() {
 	case "set":
 		cloudhvNoCore = func() error { return nil }
 	}
-	cloudhvNetUp = func(cloudhvVM, *os.File) error { return nil }
+	cloudhvNetUp = func(cloudhvVM, *os.File, []netip.Addr) error { return nil }
 	cloudhvTapAddr = fakeTapAddr
 	cloudhvMemRoot = func() (string, error) {
 		d := os.Getenv(envCloudHVMem)
@@ -721,7 +722,7 @@ func TestCloudHVBootNeedsTheFence(t *testing.T) {
 		t.Fatal(err)
 	}
 	up := cloudhvNetUp
-	cloudhvNetUp = func(cloudhvVM, *os.File) error { return fmt.Errorf("sudo refused") }
+	cloudhvNetUp = func(cloudhvVM, *os.File, []netip.Addr) error { return fmt.Errorf("sudo refused") }
 	defer func() { cloudhvNetUp = up }()
 	cmd, _, err := c.l.Boot("vm1", true, io.Discard)
 	if err == nil || cmd != nil || !strings.Contains(err.Error(), "not started") {
@@ -1323,27 +1324,36 @@ func TestCloudHVRootAndDocker(t *testing.T) {
 // hostprobe's box network), and the root helper takes
 // nothing but the layer's own taps and addresses.
 func TestCloudHVFenceAndHelperArguments(t *testing.T) {
-	fence := cloudhvFence()
+	fence := cloudhvFence(nil)
 	for _, want := range []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "168.63.129.16", "169.254.0.0/16", "172.16.0.0/12",
 		"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4",
 		"meta nfproto ipv6 drop", "fib saddr . iif oif missing drop", "ip saddr & 0.0.0.3 != 0.0.0.2 drop", "fib daddr type { local, broadcast } drop",
-		"tcp dport { 25, 465, 587, 2525 } drop", "hook prerouting priority raw", `oifname "pch*" drop`} {
+		"tcp dport { 25, 465, 587, 2525 } drop", "hook prerouting priority raw", `oifname "pch*" drop`, "ip daddr @public drop"} {
 		if !strings.Contains(fence, want) {
 			t.Errorf("the fence lacks %q", want)
 		}
 	}
-	for _, good := range [][]string{{"up", "pchd50002", "1000", "10.213.0.1"}, {"down", "pchfefe02"}} {
-		if _, _, _, _, err := cloudhvNetArgs(good); err != nil {
+	for _, good := range [][]string{{"down", "pchfefe02"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "203.0.113.7"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "203.0.113.5", "203.0.113.6", "203.0.113.7", "203.0.113.8"}} {
+		if _, _, _, _, _, err := cloudhvNetArgs(good); err != nil {
 			t.Errorf("%v: %v", good, err)
 		}
 	}
 	// Each bad case names the tap that goes with its address, so it is its
 	// own fault that is refused.
-	for _, bad := range [][]string{nil, {"up"}, {"down", "eth0"}, {"down", "pch0a0b02", "extra"}, {"up", "docker0", "1000", "10.213.0.1"},
-		{"up", "pchd50002", "root", "10.213.0.1"}, {"up", "pcha80102", "1000", "192.168.1.1"}, {"up", "pchd50003", "1000", "10.213.0.2"},
-		{"up", "pch0a0b0g", "1000", "10.213.0.1"}, {"flush", "pch0a0b02"},
-		{"up", "pchd50006", "1000", "10.213.0.1"}} { // the last: another link's tap with this link's address
-		if _, _, _, _, err := cloudhvNetArgs(bad); err == nil {
+	for _, bad := range [][]string{nil, {"up"}, {"down", "eth0"}, {"down", "pch0a0b02", "extra"}, {"up", "docker0", "1000", "10.213.0.1", "203.0.113.7"},
+		{"up", "pchd50002", "root", "10.213.0.1", "203.0.113.7"}, {"up", "pcha80102", "1000", "192.168.1.1", "203.0.113.7"},
+		{"up", "pchd50003", "1000", "10.213.0.2", "203.0.113.7"}, {"up", "pch0a0b0g", "1000", "10.213.0.1", "203.0.113.7"}, {"flush", "pch0a0b02"},
+		{"up", "pchd50006", "1000", "10.213.0.1", "203.0.113.7"}, // another link's tap with this link's address
+		// an up names a public address, one a machine can have, written one way, publicAddrKept at the most
+		{"up", "pchd50002", "1000", "10.213.0.1"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "192.168.1.1"}, {"up", "pchd50002", "1000", "10.213.0.1", "10.0.0.0/8"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "203.0.113.7, 0.0.0.0/0"}, {"up", "pchd50002", "1000", "10.213.0.1", "2001:db8::1"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "203.0.113.007"}, {"up", "pchd50002", "1000", "10.213.0.1", "::ffff:203.0.113.7"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "203.0.113.7 }\n}\nflush ruleset"}, {"down", "pchfefe02", "203.0.113.7"},
+		{"up", "pchd50002", "1000", "10.213.0.1", "203.0.113.1", "203.0.113.2", "203.0.113.3", "203.0.113.4", "203.0.113.5", "203.0.113.6", "203.0.113.7", "203.0.113.8", "203.0.113.9"}} {
+		if _, _, _, _, _, err := cloudhvNetArgs(bad); err == nil {
 			t.Errorf("the helper took %v", bad)
 		}
 	}

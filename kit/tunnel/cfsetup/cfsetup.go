@@ -53,6 +53,7 @@ const DefaultListen = "127.0.0.1:7435"
 // streaming its output to out and returning its stdout.
 type Runner interface {
 	Run(ctx context.Context, env []string, out io.Writer, args ...string) ([]byte, error)
+	Zone(ctx context.Context, certPath string) (string, error)
 }
 
 // Unit is cloudflared kept running by the service manager.
@@ -298,6 +299,16 @@ func (s *Setup) Run(ctx context.Context) (err error) {
 		}
 		_ = os.Chmod(s.cert(), 0o600)
 		s.printf(config.Program+": logged in (certificate %s, 0600)\n", s.cert())
+	}
+
+	zone, err := s.CF.Zone(ctx, s.cert())
+	if err != nil {
+		return fmt.Errorf("checking Cloudflare login zone: %w", err)
+	}
+	for _, name := range []string{host, st.PreviewDomain} {
+		if name != "" && name != zone && !strings.HasSuffix(name, "."+zone) {
+			return fmt.Errorf("hostname %s is outside the Cloudflare login zone %s; log in with the correct zone", name, zone)
+		}
 	}
 
 	// 2. The tunnel: the one with this name, or a new one.

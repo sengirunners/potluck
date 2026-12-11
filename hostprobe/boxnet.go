@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/sengirunners/potluck/vmhost"
 )
 
 // Potluck's filtered network for boxes that serve GitHub runners (zm-eakh.12.24.6).
@@ -112,9 +114,8 @@ func (n boxNetNames) drops() []string {
 		b + " -m addrtype --dst-type LOCAL -j DROP",
 		b + " -m addrtype --dst-type BROADCAST -j DROP",
 	}
-	for _, d := range []string{"0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "168.63.129.16/32", "169.254.0.0/16", "172.16.0.0/12",
-		"192.0.0.0/24", "192.168.0.0/16", "198.18.0.0/15", "224.0.0.0/4", "240.0.0.0/4"} {
-		rs = append(rs, b+" -d "+d+" -j DROP")
+	for _, d := range vmhost.BoxForbidden() {
+		rs = append(rs, b+" -d "+d.String()+" -j DROP")
 	}
 	return rs
 }

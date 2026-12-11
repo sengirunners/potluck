@@ -272,6 +272,7 @@ func New(d *core.Deps) *Service {
 	}
 	issuers.ProvideJobHolds(d, s.jobHolds) // job grants: a job's credential is renewed only while it holds its box
 	issuers.ProvideJobBox(d, s.jobBox)     // a potluck-token rule of another project serves a job only in its box here
+	rt.ProvideRepoToken(d, s.repoToken)    // a database recipe's GitHub-artifact source (runtarget/dbsource.go)
 	return s
 }
 

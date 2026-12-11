@@ -659,13 +659,15 @@ const (
 )
 
 // relayOn hooks the relay into link (New, before Start): the run_target op
-// kind, the heartbeat's run_targets part, the proxy's run-target rows and
+// kind, the heartbeat's run_targets and databases parts, the proxy's run-target rows and
 // the machine-class subscriber that drops a host no longer enrolled.
 func (s *Service) relayOn(link *teamlink.Service) {
 	s.link = link
 	link.RegisterOp(opRunTarget, teamlink.OpHandler{Run: s.runRunTargetOp, Apply: s.applyRunTargetReport, Args: s.opArgs, Refused: s.opRefused,
 		Expiry: opTake, ReportNow: true, BlankOnAck: true, Keep: opKeep})
 	link.RegisterBeatPart("run_targets", teamlink.BeatPart{Request: s.runTargetsRequest, Serve: s.serveRunTargets})
+	// After run_targets: its Serve reads the adverts this beat stored (hostdatabases.go).
+	link.RegisterBeatPart("databases", teamlink.BeatPart{Request: s.databasesRequest, Serve: s.serveDatabases, Gone: s.followGone})
 	link.RegisterRoutes("runtarget", RelayRoutes()...)
 	link.Hooks.ClassChanged = append(link.Hooks.ClassChanged, s.classChanged)
 	link.Hooks.DropForgotten = append(link.Hooks.DropForgotten, s.dropForgotten) // hostforget.go

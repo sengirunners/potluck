@@ -253,7 +253,7 @@ func TestComputeOnlyBoxesAcrossMachines(t *testing.T) {
 	carl.Project, carl.ProjectFrom = "orchid", "flag"
 	var u computeapi.UsageList
 	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
-		if u, err = computeclient.Usage(ctx, carl, ""); err != nil {
+		if u, err = computeclient.Usage(ctx, carl, "", ""); err != nil {
 			t.Fatalf("usage from the member machine: %v", err)
 		}
 		if len(u.Boxes) > 0 || time.Now().After(deadline) {
@@ -263,8 +263,52 @@ func TestComputeOnlyBoxesAcrossMachines(t *testing.T) {
 	if u.Project != "orchid" || len(u.Boxes) != 1 || u.Boxes[0].Handle != h.Handle || u.Boxes[0].EndState != "released" {
 		t.Fatalf("usage from the member machine: %+v", u)
 	}
-	if at, err := computeclient.Usage(ctx, ana, ""); err != nil || !reflect.DeepEqual(at.Boxes, u.Boxes) {
-		t.Fatalf("usage at the authority %+v %v differs from the member's %+v", at, err, u)
+	// The same row as A gives ana, but for its request id, which is ana's: carl's has none.
+	at, err := computeclient.Usage(ctx, ana, "", "")
+	if err != nil || len(at.Boxes) != 1 || at.Boxes[0].RequestID != h.RequestID || u.Boxes[0].RequestID != "" {
+		t.Fatalf("usage at the authority %+v %v, the member's %+v: want the request id %q in ana's only", at, err, u, h.RequestID)
+	}
+	at.Boxes[0].RequestID = ""
+	if !reflect.DeepEqual(at.Boxes, u.Boxes) {
+		t.Fatalf("usage at the authority %+v differs from the member's %+v", at, u)
+	}
+	// The bounds go with the call: until the row's own end leaves it out.
+	if cut, err := computeclient.Usage(ctx, carl, "", u.Boxes[0].Ended); err != nil || len(cut.Boxes) != 0 {
+		t.Fatalf("usage from the member machine until the box's end: %+v %v", cut, err)
+	}
+
+	// A member machine's client is told its own boxes by the authority, which keeps them: the address the
+	// authority recorded as the actor of carl's box is the one a list asked by request, and a usage read asked
+	// with mine, say it is of. B's own daemon knows carl by another address.
+	who, err := carl.Whoami(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc, err := computeclient.AcquireRunTarget(ctx, carl, "sandbox@box-host", computeapi.AcquireRunTargetRequest{RequestID: "mine-1", TTLS: 120})
+	if err != nil {
+		t.Fatalf("acquire from the member machine: %v", err)
+	}
+	if hc.Actor == "" || hc.Actor == who.As || hc.Actor == h.Actor {
+		t.Fatalf("carl's box has actor %q; B's daemon says carl is %q, and ana's box has %q", hc.Actor, who.As, h.Actor)
+	}
+	if p, err := computeclient.HandlesPage(ctx, carl, "sandbox@box-host", computeclient.HandleFilter{Live: true, Request: "mine-"}); err != nil ||
+		p.Actor != hc.Actor || len(p.Handles) != 1 || p.Handles[0].Handle != hc.Handle {
+		t.Fatalf("carl's live handles asked by request from the member machine: %+v %v; want his box, as %q", p, err, hc.Actor)
+	}
+	if rel, err := computeclient.ReleaseRunTarget(ctx, carl, "sandbox@box-host", hc.Handle[strings.LastIndex(hc.Handle, "/")+1:]); err != nil || !rel.Released {
+		t.Fatalf("release from the member machine: %+v %v", rel, err)
+	}
+	for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(100 * time.Millisecond) {
+		own, err := computeclient.OwnUsage(ctx, carl, "", "")
+		if err != nil || own.Actor != hc.Actor {
+			t.Fatalf("carl's own usage from the member machine: %+v %v; want it as %q", own, err, hc.Actor)
+		}
+		if len(own.Boxes) == 1 && own.Boxes[0].Handle == hc.Handle && own.Boxes[0].RequestID == hc.RequestID {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("carl's own usage from the member machine: %+v; want his box's row with its request id", own)
+		}
 	}
 
 	// zm-eakh.12.5.10.8: carl lowered to guest, with no rejoin: B is a

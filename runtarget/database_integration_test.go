@@ -48,7 +48,8 @@ func TestDatabaseProtocolDriver(t *testing.T) {
 		_ = json.Unmarshal(req.Args, &args)
 		var image string
 		_ = json.Unmarshal(args["image"], &image)
-		if image == "snapshot" {
+		if name, _, _ := strings.Cut(image, "@"); name == "snapshot" { // by name or by its full pin
+			image = "snapshot"
 			args["image"], _ = json.Marshal("ref-image")
 		}
 		db := args["database"]
@@ -136,6 +137,7 @@ type databaseDaemonFixture struct {
 	dm            *server.Daemon
 	owner, member *client.Client
 	project, log  string
+	home          string
 	recipe        database.Recipe
 	svc           *runtarget.Service
 }
@@ -154,7 +156,7 @@ func newDatabaseDaemonFixture(t *testing.T, mode string) *databaseDaemonFixture 
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { dm.Close() })
-	f := &databaseDaemonFixture{dm: dm, log: filepath.Join(home, "driver.log")}
+	f := &databaseDaemonFixture{dm: dm, log: filepath.Join(home, "driver.log"), home: home}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
@@ -237,7 +239,7 @@ func TestDatabaseDaemonRecipeIdentityAndReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := protocol.Database{Project: f.project, Name: f.recipe.Name, Image: f.recipe.Image, Manifest: f.recipe.Manifest}
-	if a.Database == nil || *a.Database != want || a.Image != "snapshot" {
+	if a.Database == nil || *a.Database != want || a.Image != f.recipe.Image { // the full pin, never the name
 		t.Fatalf("driver received %+v, want authority-resolved %+v", a, want)
 	}
 	edited := f.recipe
@@ -504,11 +506,11 @@ func TestDatabaseComposesWithBaseAndDependencies(t *testing.T) {
 		_ = json.Unmarshal(call.Args, &a)
 		if strings.Contains(a.RequestID, "deps-build-") {
 			builders++
-			if a.Image != "snapshot" || a.Database != nil {
+			if a.Image != f.recipe.Image || a.Database != nil {
 				t.Fatalf("dependency builder must use DB image without starting DB: %+v", a)
 			}
 		}
-		if a.Database != nil && a.Image != "snapshot" {
+		if a.Database != nil && a.Image != f.recipe.Image {
 			t.Fatalf("database task used wrong image: %+v", a)
 		}
 	}

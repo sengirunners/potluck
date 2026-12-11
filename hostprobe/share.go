@@ -149,7 +149,11 @@ type ShareOptions struct {
 	// volume_max_gb on every size bound (ocistorage.go). Unset (nil, ""), an
 	// earlier binding's value is kept.
 	ShelfGB, VolumeMaxGB *int
-	ShelfFill            string
+	// FollowedGB (--followed-gb) sets followed_max_gb on every size: the
+	// machine's cap on the database images it follows for its pools
+	// (default 20). Unset (nil), an earlier binding's is kept.
+	FollowedGB *int
+	ShelfFill  string
 	// LinuxSlots (--linux-slots) is how many Linux boxes the share runs at
 	// once, bound as linux_slots on every size (slots.go). Unset (nil), an
 	// earlier binding's is kept, else the driver's default, Slots.
@@ -284,8 +288,9 @@ type ShareResult struct {
 // RootSteps is the root steps a share needs first: doctor's
 // (Report.RootSteps) for the layer it uses (o.Layer, else the best
 // available, else each supported one), less a layer's network steps when
-// no box would use zm's network (runnerOn). zm host share runs them with
-// sudo, RootScript, at a terminal.
+// no box would use zm's network (runnerOn), and with the public unit's where
+// a box would use a network made before that unit (boxpublic.go). zm host
+// share runs them with sudo, RootScript, at a terminal.
 func (o ShareOptions) RootSteps() []string {
 	layer := o.Layer
 	if b, ok := o.Report.Best(); ok && layer == "" {
@@ -295,7 +300,10 @@ func (o ShareOptions) RootSteps() []string {
 	for _, l := range o.Report.Layers {
 		l = o.dockerRuntime(l)
 		if len(l.NetworkSteps) > 0 && !o.runnerOn(l.Name) {
-			steps = slices.DeleteFunc(steps, func(s string) bool { return slices.Contains(l.NetworkSteps, s) })
+			steps = slices.DeleteFunc(steps, func(s string) bool { return slices.Contains(l.NetworkSteps, s) || slices.Contains(l.PublicSteps, s) })
+		}
+		if l.Name == "oci" && (layer == "" || layer == "oci") && len(l.NetworkSteps) == 0 && o.runnerOn(l.Name) {
+			steps = append(steps, l.PublicSteps...) // a network made before its public unit: share adds it
 		}
 		if l.Name == "oci" && (layer == "" || layer == "oci") {
 			if capSteps := o.netCapSteps(l); len(capSteps) > 0 { // in place of the network's own: they make it capped
@@ -673,7 +681,9 @@ func Check(ctx context.Context, run Runner, o ShareOptions) (ShareResult, error)
 			if !slices.Contains(o.NetAllow, RunnerNetAllow) {
 				o.NetAllow = append(slices.Clone(o.NetAllow), RunnerNetAllow)
 			}
-			o.NetForbid = forbidForward(o, &res)
+			o.NetForbid = forbidForward(o, &res, ociPublic(layer, network))
+		} else if network != "" && network != "none" {
+			publicNotes(o, &res, ociPublic(layer, network)) // a sandbox on a network: nothing is forbidden past this machine
 		}
 		pull = func(im string) []string { return []string{cli, "pull", "--", im} }
 		held = func(im string) bool { return ociHolds(ctx, run, cli, im) }
@@ -698,8 +708,9 @@ func Check(ctx context.Context, run Runner, o ShareOptions) (ShareResult, error)
 				"as on GitHub's own macOS runners. Root reaches only that VM: the checks below prove root in it still cannot reach this Mac or your network ("+kept+")")
 		}
 		// Softnet gives every Tart box egress, so every Tart box's checks
-		// forbid the forward path: the LAN's router and the tailnet.
-		o.NetForbid = forbidForward(o, &res)
+		// forbid the forward path: the LAN's router, by its LAN address and
+		// by this machine's public address, and the tailnet.
+		o.NetForbid = forbidForward(o, &res, layerPublic{vm: "tart", blocks: true})
 		pull = func(im string) []string { return []string{tartCLI(layer), "pull", "--", im} } // run in the pull home (readyTartPull)
 	}
 	res.RunnerDir = runner

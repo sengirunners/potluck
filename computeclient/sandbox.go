@@ -47,6 +47,21 @@ type BoxWant struct {
 	// Deps places only on a binding whose driver builds dependency layers
 	// (computeapi.DepsLayersLack): an acquire asking any.
 	Deps bool
+	// Root places only on a binding that gives its boxes root (capability
+	// root); a named binding without it is refused.
+	Root bool
+}
+
+// NoRoot is why a binding that describes itself as d (nil: it did not) is
+// not known to give its boxes root; "" when it says it does.
+func NoRoot(d *computeapi.RunTargetDescribe) string {
+	switch {
+	case d == nil:
+		return "did not describe itself, so it has not said it gives its boxes root"
+	case !slices.Contains(d.Capabilities, computeapi.CapRoot):
+		return "gives its boxes no root (capability " + computeapi.CapRoot + ")"
+	}
+	return ""
 }
 
 // PlaceBox picks the box binding to acquire. A named
@@ -80,15 +95,18 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 		if err != nil {
 			return nil, err
 		}
-		if w.BoxSecrets {
+		if w.BoxSecrets || w.Root {
 			v, err := DescribeRunTarget(ctx, c, t.Name)
 			if err != nil {
 				return nil, err
 			}
-			if v.HostClass != api.MachineTrusted {
+			if w.BoxSecrets && v.HostClass != api.MachineTrusted {
 				return nil, api.Errorf(api.CodeForbidden, "box secrets require a trusted host")
 			}
-			if why := boxSecretsCapability(v.Describe); why != "" {
+			if why := boxSecretsCapability(v.Describe); w.BoxSecrets && why != "" {
+				return nil, api.Errorf(api.CodeUnavailable, "%s: %s", t.Name, why)
+			}
+			if why := NoRoot(v.Describe); w.Root && why != "" {
 				return nil, api.Errorf(api.CodeUnavailable, "%s: %s", t.Name, why)
 			}
 		}
@@ -125,7 +143,7 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 	case len(boxes) == 0:
 		return nil, &NoTarget{Err: api.Errorf(api.CodeNotFound, "no machine in this pool shares sandboxes yet").
 			WithHint("on a machine to share: potluck host")}
-	case len(boxes) == 1 && w.Size == "" && w.OS == "" && w.Net != computeapi.NetOff && !w.Volumes && !w.Secrets && !w.BoxSecrets && !w.Database && !w.Deps:
+	case len(boxes) == 1 && w.Size == "" && w.OS == "" && w.Net != computeapi.NetOff && !w.Volumes && !w.Secrets && !w.BoxSecrets && !w.Database && !w.Deps && !w.Root:
 		return boxes[:1], nil
 	}
 	if l, err = RunTargets(ctx, c, true); err != nil {
@@ -142,6 +160,8 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 			return "builds no dependency layers (capability " + computeapi.DepsLayersLack(d.Capabilities) + ")"
 		case w.Volumes && !slices.Contains(d.Capabilities, computeapi.CapVolumes):
 			return "mounts no named volumes (--volume)"
+		case w.Root && NoRoot(d) != "":
+			return NoRoot(d)
 		case w.BoxSecrets && boxSecretsCapability(d) != "":
 			return boxSecretsCapability(d)
 		case w.Secrets && (!slices.Contains(d.Verbs, "spawn") || !slices.Contains(d.Capabilities, protocol.CapSecrets)):

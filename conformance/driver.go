@@ -136,6 +136,12 @@ func (r *run) limit(verb string) time.Duration {
 // It returns stdout and the driver's run error, which decode judges by
 // protocol.ReadAnswer (a kept-open pipe is part of exit); a timeout is err.
 func (r *run) exchange(verb string, in []byte, env []string) (stdout []byte, exit error, err error) {
+	return r.exchangeWith(verb, in, env, nil)
+}
+
+// exchangeWith is exchange with sock, when not nil, as the driver's file
+// descriptor 3: a port stream's socket (streams.go).
+func (r *run) exchangeWith(verb string, in []byte, env []string, sock *os.File) (stdout []byte, exit error, err error) {
 	limit := r.limit(verb)
 	if verb == verbExec { // an exec sent a longer timeout_s (peersBox's listener) gets that much longer
 		var e struct {
@@ -166,6 +172,9 @@ func (r *run) exchange(verb string, in []byte, env []string) (stdout []byte, exi
 		cmd.Cancel = func() error { return syscall.Kill(-c.Process.Pid, syscall.SIGKILL) }
 		cmd.WaitDelay = waitDelay
 		cmd.Stdout, cmd.Stderr = &out, &stderr
+		if sock != nil {
+			cmd.ExtraFiles = []*os.File{sock}
+		}
 		if err = cmd.Run(); !errors.Is(err, syscall.ETXTBSY) || try == 20 || ctx.Err() != nil {
 			break
 		}

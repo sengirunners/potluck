@@ -683,6 +683,84 @@ share checked them, and only the digests of Potluck's own images change. `potluc
 The block test's record keys on the images, so after a move `potluck isolation` reports it out of date until the
 next `potluck host` runs it again.
 
+### A lender follows its pool's database recipes
+
+A pool's database recipes (`potluck sandbox database set`, [database-snapshots.md](database-snapshots.md)) reach a
+lender by themselves, with no re-share, no rebind, no registry login and no GitHub token on the lender
+(`runtarget/hostdatabases.go`, `runtarget/hostfetch.go`, the authority's side `runtarget/dbsource.go`):
+
+- The heartbeat carries a `databases` part. The pool's authority answers it only for a machine that is trusted in the
+  project (the class `machine-class` sets) and lends the project boxes in that same beat: per recipe, its name, its
+  current image and its previous one, each with whether it has a GitHub-artifact source, its zip size and whether
+  the artifact expired. A member's machine that lends nothing, a public lender, and a machine of another project get
+  no answer. A lender that gets none lends no followed image for that project. Old builds on either end send or
+  answer nothing, and follow nothing.
+- The lender keeps what it follows in `$ZM_HOME/followed_images.json`, per project, apart from every binding:
+  `run_targets.toml` is never written and a binding's `images` and `image_default` stay the owner's, so a binding
+  bound with `--image` follows too. Its view in the owner's host list keeps the owner's images; `followed` lists
+  what it lends beside them and why any other is missing, and `potluck host status` prints a line for each. The
+  isolation record's fingerprint is the owner's images, so following never makes `potluck isolation` out of date.
+- Every machine-level `oci` box binding shared with the project follows, with its own `oci_cli`. Its effective
+  images, which its driver is sent and its advert names, are its own, then the followed images present in Docker at
+  their exact digest (`image inspect` lists the pin itself), current before previous.
+- A followed image's bytes come only from its recipe's `--artifact`. No registry is ever asked: Docker's engine sends
+  the machine owner's stored registry logins even with an empty `DOCKER_CONFIG`, so a pull would let a pool admin who
+  names a digest have the owner's private images lent. A recipe with no source is not followed (`no source: set the
+  recipe with --artifact`), even when Docker already holds its image.
+- The fetch: the lender asks in its next beat for a download link (`wants`: image, from byte) and kicks a beat. The
+  authority mints a token for the one repository with `actions: read`, asks GitHub for the artifact's zip without
+  following the redirect, revokes the token whatever GitHub answered, and keeps only the redirect's `https` location
+  if its host is not (and does not resolve to) a loopback, private, link-local, shared (CGNAT, the tailnet) or own
+  address. The authority mints at most one token every 5 s per recipe after a burst of 30, and at most 3,660 an hour
+  for all recipes together, under the App's 5,000. The lender's next beat carries the link away, once; it is never
+  written anywhere. A failed resolve makes that
+  lender wait 10 minutes for that artifact; an artifact GitHub says is gone is marked so and never resolved again until
+  a `set` names another.
+- The lender starts its GET within 60 s of receiving a link or asks again, into a temp file under
+  `$ZM_HOME/followed-images`. A break, or no answer before the link expires, resumes with a fresh link (`Range` from
+  the byte reached, `If-Match` on the first answer's ETag); a changed ETag or a 200 to a ranged request starts again
+  from zero. A try that moved no byte backs off 1, 2, 5, 10 minutes, then retries 10 minutes after each failure. One
+  fetch at a time per machine, one per image however many bindings follow it. Its client: `https` only, no redirect,
+  no proxy from the environment, no credentials, and the dialled address (after DNS) never loopback, private,
+  link-local, site-local, CGNAT/tailnet or one of this machine's own, nor an IPv6 address that embeds such an IPv4
+  (NAT64, IPv4-compatible, IPv4-translated, 6to4).
+- Verify, then load: the whole zip must have GitHub's size and sha256, else it is deleted. `image.tar`'s `index.json`
+  must name exactly the recipe's digest under its repository, and its `manifest.json` nothing outside that repository.
+  The archive may not name a `potluck-follow-` tag. On Docker's containerd store an image whose last name moves away is
+  gone, pin and all, and every onCall archive carries the same tag, so a followed image is held only under a name of
+  its own: `<repo>:potluck-follow-<first 12 hex of its digest>` (`<repo>@sha256:<digest>` still resolves through it).
+  A tag of the archive's that Docker holds on an image the follow did not load is the owner's and refuses the fetch
+  before the load (`image.tar would move a tag Docker already holds for another image`). Then `image.tar` streams from
+  the zip into `<oci_cli> load`, never past the size its zip header names (an `image.tar` longer than that is
+  refused), and the zip is deleted. The loaded image is tagged with its own name, then the archive's tags are removed
+  (`image rm` of the tag, never of the image). A followed image is removed by its own name, never by its pin: removing
+  a pin removes every name on that image, the owner's too. The image counts only when
+  `image inspect` lists the exact pin afterwards; else what the load added is removed (`loaded image is not the recipe's
+  digest`). Docker's containerd image store only: elsewhere the status says so and nothing is followed.
+- An image is lent to a project only once a fetch with that project's authority's links loaded it: an image already in
+  Docker (an owner's `docker load`, or a fetch for another project) is not lent for a recipe that names its digest
+  unless the owner's binding names it.
+- Disk: a fetch starts only with room for the zip and the image (once a load has learned its size) above the
+  machine's floor (the largest `persist_min_free_gb` of its following bindings, default 10 GB), and while followed
+  images stay under `followed_max_gb` (`potluck host --followed-gb N`, default 20 GB; the smallest a following binding
+  sets wins, 0 follows none). Short of room for a current recipe's image, an unused previous followed image is
+  removed first when that is enough; else nothing is removed and the status says `no room` with how much is missing.
+- Before a binding advertises a followed image, its driver describes the binding with it, lists
+  `database-snapshot-v1`, and the class still isolates, as for a bind; adding one needs no idle binding. A binding
+  advertises at most 15 images, so the pool still reads its advert as the complete list; a followed image past that
+  is left out and named in the status.
+- The budget: the first four recipes of a project, each its current and previous image, and eight followed images on
+  one machine. The rest are reported over the budget and never fetched.
+- A followed image boots only for a database acquire whose recipe names it, or for that acquire's dependency layer
+  builder. A plain `--image` or template acquire that would boot one is refused on the lender: whoever boots the
+  image can read its snapshot. Another project sharing the binding never boots it.
+- A separate loop (not the pins refresh above, whose pull may take an hour) checks every minute, and at once after an
+  answer that changes the recipes, that each followed image is still in Docker. One removed behind the daemon is
+  withdrawn from the advert at once (an acquire that finds it gone is refused before the driver) and fetched again.
+- An image leaves Docker (`<oci_cli> image rm`, never forced) only when the follow's own load brought it there, no
+  answer names it any more, no owner's binding names it, and no box booted on it is still listed by its driver,
+  running or stopped. A recipe that moved twice leaves its current and previous images.
+
 ### Named Mac images
 
 `potluck host --with xcode` lends the pinned Cirrus macOS Tahoe Xcode 26.3 image,

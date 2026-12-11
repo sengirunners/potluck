@@ -96,7 +96,11 @@ func blockTestLine(bi bindingIsolation, p prefix) string {
 		}
 		return line
 	default:
-		return fmt.Sprintf("block test FAILED %s: %s; fix it, then run %s", r.At.Format("2006-01-02 15:04 UTC"), r.Error, again)
+		line := fmt.Sprintf("block test FAILED %s: %s", r.At.Format("2006-01-02 15:04 UTC"), r.Error)
+		for _, n := range r.Notes {
+			line += "; " + n
+		}
+		return line + "; fix it, then run " + again
 	}
 }
 
@@ -248,7 +252,14 @@ func (a *app) isolationTestCmd() *cobra.Command {
 config: a sandbox must not reach this machine on a port that is open (the
 test listens on one), the LAN's router or Tailscale's resolver (each on a
 port that opens from here), any --net-forbid target, or another sandbox at
-the same time. Any check that could not run fails the test. The result is
+the same time. Where the router also answers at the address the internet
+sees this machine at, a Tart or cloudhv sandbox, an oci sandbox on
+Potluck's own network, or one of a driver that is not Potluck's, must not
+reach it there; for a layer that does not block that address (Incus, or
+oci on an owner's network) the result says so instead.
+Any check that could not run fails the test, but that one: when that
+address is not known, or opens on no port tried from here, the result of a
+layer that blocks it says the router was not checked there. The result is
 kept in $POTLUCK_HOME/isolation/<size>.json, and doctor shows it.
 docs/isolation.md.`,
 		Args: cobra.ExactArgs(1),

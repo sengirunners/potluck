@@ -205,7 +205,7 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		x.replayBase(prev.request)
 	}
 
-	dbRecipe, err := s.databaseFor(ctx, t.Project.ID, req, prev.request, seen)
+	dbRecipe, err := s.databaseFor(ctx, t.Project.ID, b, req, prev.request, seen)
 	if err != nil {
 		return nil, err
 	}
@@ -356,9 +356,15 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 			args["commit"] = commit
 		}
 	case computeapi.RunTargetKindBox:
-		if pin != "" {
+		switch {
+		case pin != "" && (dbRecipe != nil || x.image != ""):
+			// A database image (the box's, or its layer builder's) by its full
+			// pin: a binding may lend two digests of one name while its recipe
+			// moves, and the driver boots the first of a name.
+			args["image"] = pin
+		case pin != "":
 			args["image"] = rt.ImageName(pin)
-		} else if tmplImage != "" { // a remote binding: its host's driver holds the images and refuses one it lacks
+		case tmplImage != "": // a remote binding: its host's driver holds the images and refuses one it lacks
 			args["image"] = tmplImage
 		}
 		if req.Ref != "" {

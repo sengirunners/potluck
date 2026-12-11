@@ -204,7 +204,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends netcat-openbsd 
 - `reclaim_idle_s` is Mac-only (keyboard and pointer idle); on Linux use `window`.
 - On docker with systemd, `potluck doctor` prints the one root line that makes Potluck's own such network, `potluck-box`,
   with its filter kept across reboots by a systemd unit (`potluck-box-net.service`, or `zm-box-net.service` on a machine that ran Potluck as zm; [docs/network.md](../../docs/network.md)), and
-  `potluck host` uses it for boxes that serve GitHub runners. Its drops sit in the raw table's
+  `potluck host` uses it for boxes that serve GitHub runners. The same line installs the network's public unit
+  (`potluck-box-public.service`, or `zm-box-public.service`), which keeps a box from the router in front of the
+  machine at the machine's public address; on a network set up before it, doctor warns and prints the root line
+  that adds it. Run doctor as the user the daemon runs as, with its `HOME`: the unit reads that user's kept address
+  file. Its drops sit in the raw table's
   PREROUTING, where no other daemon's ACCEPT comes first (tailscaled's jumps at the top of FORWARD and INPUT would
   outrun DOCKER-USER rules such as those below). Elsewhere, by hand:
 - A network for jobs that need the internet: make one for Potluck and drop its traffic to private, CGNAT (tailnet),
@@ -398,7 +402,7 @@ settings, both off by default; neither needs anything of the image or the job:
   `GOPROXY=file:///opt/potluck-cache/goproxy,https://proxy.golang.org,direct` unless its image sets `GOPROXY`
   (a run's own `GOPROXY` wins; `GOPRIVATE` modules go direct as always), so Go reads a module from the cache's
   `goproxy/` tree first. [scripts/box-cache-fill.sh](../../scripts/box-cache-fill.sh) adds toolchains
-  (`--go 1.27.4`); the host fills `goproxy/` itself, only with modules from proxy.golang.org checked against
+  (`--go 1.27.5`); the host fills `goproxy/` itself, only with modules from proxy.golang.org checked against
   sum.golang.org, from `potluck host shelf fill --go-sum go.sum` or from boxes' wants
   ([docs/shelf.md](../../docs/shelf.md)). What a job restores with `actions/cache` (setup-go's `cache: true`
   among them) still comes over the network, at the cap. Only a tool marked complete is used, so a fill may run

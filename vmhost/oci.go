@@ -154,7 +154,7 @@ var ociNetReady = func(network string) error {
 	if s := strings.TrimSpace(string(out)); s != "active" {
 		return fmt.Errorf("oci_network %s: its filter unit %s is %q, not active, so its egress filter may be missing: potluck host doctor says why (a box made with net off, potluck sandbox create --net off, needs no network)", network, unit, s)
 	}
-	return nil
+	return ociPublicReady(network)
 }
 
 func (o ociCLI) Clone(image, vm string, cpu, memory int) error {

@@ -160,17 +160,39 @@ func (d *drv) startHolder(handle, pid string, spec []byte) (int, error) {
 	return holder, err
 }
 
-// publishGroup shares the spawning driver's lock with both holder paths.
-// Read fresh metadata after acquiring it so the parent's Holder survives.
-func (d *drv) publishGroup(pd boxproc.Dir, group int) {
-	_ = locked(d.state, func() error {
+// startHeld starts a box's process for its holder (both holder paths) and
+// records its group (its .execs mark and its Group) under the state lock a
+// box's end holds. So an end either finds the group and kills it, or ran
+// first and removed the process's record, and then nothing starts. Started
+// outside the lock, a process the end did not see yet outlived its box: it
+// kept writing a build volume after its seal (zm-23dj). The metadata is read
+// fresh under the lock, so the spawning driver's Holder survives. start
+// answers the started group; startHeld answers its mark, which the holder
+// removes once the group is gone.
+func (d *drv) startHeld(r record, pd boxproc.Dir, start func() (int, error)) (string, error) {
+	mark := ""
+	err := locked(d.state, func() error {
 		m, err := pd.Meta()
+		if err != nil {
+			return fmt.Errorf("the box ended before its process started: %w", err)
+		}
+		group, err := start()
 		if err != nil {
 			return err
 		}
+		mark = filepath.Join(r.Dir, ".execs", strconv.Itoa(group)) // the box's end kills the group
+		if os.MkdirAll(filepath.Dir(mark), 0o700) == nil {
+			_ = os.WriteFile(mark, nil, 0o600)
+		}
 		m.Group = group
-		return pd.SetMeta(m)
+		if err := pd.SetMeta(m); err != nil { // a group nothing could signal or end: never left running
+			_ = syscall.Kill(-group, syscall.SIGKILL)
+			_ = os.Remove(mark)
+			return err
+		}
+		return nil
 	})
+	return mark, err
 }
 
 // slowStart is how long "spawn-slow-start" holds a spawned program before it
@@ -218,14 +240,18 @@ func hold(state, handle, pid, bug string) int {
 		cmd.Stdin = strings.NewReader(string(spec.Stdin))
 		cmd.Stdout, cmd.Stderr = stdout, stderr
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		if err := cmd.Start(); err != nil {
+		mark, err := d.startHeld(r, pd, func() (int, error) {
+			if err := cmd.Start(); err != nil {
+				return 0, err
+			}
+			return cmd.Process.Pid, nil // its own group
+		})
+		if err != nil {
+			if sdir != "" {
+				_ = os.RemoveAll(sdir) // the process never ran: its secrets go too
+			}
 			return nil, err
 		}
-		mark := filepath.Join(r.Dir, ".execs", strconv.Itoa(cmd.Process.Pid)) // the box's end kills the group
-		if os.MkdirAll(filepath.Dir(mark), 0o700) == nil {
-			_ = os.WriteFile(mark, nil, 0o600)
-		}
-		d.publishGroup(pd, cmd.Process.Pid)
 		if sdir != "" && d.is("spawn-secrets-early") { // gone a second in, the process still running
 			time.AfterFunc(time.Second, func() { _ = os.RemoveAll(sdir) })
 		}

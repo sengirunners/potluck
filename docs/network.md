@@ -115,10 +115,42 @@ Its filter unit `potluck-box-net.service` must be `active` (`systemctl is-active
 - iptables rules end at reboot, so the unit is `WantedBy=` and `PartOf=` `docker.service`, `After=` it (and
   `Requires=` it): it runs whenever Docker starts.
 
+### The public unit
+
+The router in front of the machine also answers at the machine's public address, which none of those rules names
+("The public address", below). A second root unit keeps a box on the network from it: `potluck-box-public.service`
+(`zm-box-public.service` under the old names; `hostprobe/boxpublic.go`).
+
+- It runs `/usr/local/libexec/potluck-box-public`, a script that runs only `sh`, `nft`, `awk`, `setpriv` and
+  coreutils, never Potluck. The script keeps an nftables table of its own (`ip potluck_box_public`, or `zm_box_public`) whose chain,
+  at `prerouting` priority -300 (before Docker's and every other daemon's rules), drops what `br-potluckbox` sends to
+  an address in its set `public`. An accept elsewhere does not undo a drop there.
+- The set's addresses are the ones `potluck-driver-tart` keeps in `public-addresses.json` under the cache directory
+  of the user who ran doctor: `$HOME/.cache/potluck/`, whatever `XDG_CACHE_HOME` says, since the daemon runs the
+  driver with `HOME` alone. The unit names that file and that user's uid and gid, so doctor must run as the daemon's
+  user with its `HOME` (run as root, it gives no unit). That user can put anything at the path, a link included, at
+  any moment, so root never opens it: the script reads it each second as that uid and gid with no other groups
+  (`setpriv`), and so gets only what that user could read anyway. It checks what it read whole: a plain file under 4 KiB, an `"addrs"` list of at most 8 IPv4
+  addresses as the driver writes them, none in the ranges of "The filter unit". A file that is not that changes
+  nothing: the set keeps what it held. Once the kernel holds them, it writes them to
+  `/run/potluck-box-public/potluck-box`, one a line, which anyone can read.
+- Every 15 s it loads the table again, so a flushed ruleset comes back. The unit restarts whenever the script ends,
+  and its table stays in the kernel while it is stopped.
+- Before a box starts on the network, `potluck-driver-tart` learns the address (as for Tart and cloudhv) and waits up
+  to 5 s for the unit to list it as loaded. Not known, not loaded, or the unit installed and not `active`: the box
+  does not start (it fails closed). An empty set blocks nothing more than the filter unit, never less.
+- A machine whose network was set up before this unit existed has no file for it: the driver starts boxes there as
+  before, kept from what the filter unit names and not from this address. `potluck doctor` warns of it, and of an
+  installed unit that is not this Potluck's (an older script or unit, or another user's file), stopped or failed,
+  and prints the root line that installs or rolls it, under whichever names the machine has. `potluck host`, sharing
+  runner boxes on that network, adds the same steps to its root line. A network made now gets the unit in the same
+  root line that makes it.
+
 ### Fail closed, and what goes unseen
 
-- `potluck-driver-tart` makes no box on `potluck-box` (or `zm-box`) unless that network's unit is `active`. The acquire is then `unavailable` and
-  names `--net off`.
+- `potluck-driver-tart` makes no box on `potluck-box` (or `zm-box`) unless that network's unit is `active`, and, where
+  its public unit is installed, that unit has loaded this machine's public address. The acquire is then
+  `unavailable` and names `--net off` (or the public address).
 - Potluck cannot read the rules without root, so what removes them while the unit stays active goes unseen: a
   firewalld reload on firewalld's iptables backend, an `nft flush ruleset` (iptables-nft keeps its tables in
   nftables), an `iptables -t raw -F`. Restart the unit after one.
@@ -162,6 +194,10 @@ network and so outside `--net-mbit`; it paces them to `shelf_fill_mbit` ([shelf.
 - It passes a `--net-forbid` for the forward path past this machine, each only when it opens from here: the default
   gateway on 53, 80 or 443 (`/proc/net/route`) and Tailscale's `100.100.100.100:53`. When none opens, the result says
   the forward path is unchecked.
+- The router also answers at this machine's public address ("The public address", below). Where the network's public
+  unit runs, each address that opens from here is one more `--net-forbid`. Where it does not (a network set up before
+  it), no check forbids it and the result says a box is not kept from it there, unless that address is this
+  machine's own; the root line adds the unit.
 - Conformance runs the binding's config without `runner_dir`, so its boxes (which bring no `jit_config`) are made on
   exactly the network a runner box gets; the binding carries `runner_dir`.
 - A size binds only when its net checks passed, as for any named network. On a mail SKIP the error also names
@@ -205,18 +241,113 @@ while a box runs (a new DHCP lease on a Mac with a public address, an alias adde
 box: it is blocked for every box that boots after. Restart the boxes after giving a lending Mac a new public address. Restarting the daemon does not
 restart existing boxes or refresh their rules.
 
+Each address the internet sees the Mac at is blocked too, as a /32: the router in front of the Mac answers there
+("The public address", below). A box does not boot when no such address is known.
+
 Softnet gives every box egress, so Tart lists no `net-off`, and `potluck host` forbids the forward path (the default
 gateway, read with `route -n get default`, and Tailscale's resolver) in every Tart size's net checks, as for a runner
-box above. `potluck isolation test` runs the same checks on a bound size again (`docs/isolation.md`).
+box above. For a Tart size it forbids the router at the Mac's public address too, where that address is known and
+opens from the Mac ("The public address", below). `potluck isolation test` runs the same checks on a bound size again
+(`docs/isolation.md`).
 
 ### Incus
 
 Each VM's NICs must have port isolation and an ACL, and the ACLs must drop or reject outbound mail (tcp 25, 465, 587
-to anywhere); the driver checks the expanded config before boot. An ACL it cannot read as safe counts as unsafe.
+to anywhere); the driver checks the expanded config before boot. An ACL it cannot read as safe counts as unsafe. The
+ACL is its owner's: whether it names the machine's public address ("The public address", below) is not checked.
+
+### cloudhv
+
+Each VM has a link of its own behind one nftables table, which drops the ranges of "The filter unit" above, this
+machine's addresses, the public address and outbound mail ([cloudhv.md](cloudhv.md), "Network").
 
 ### network=nat
 
 `network=nat`, on any layer, turns the isolated network off and so describes `isolation: "none"`: refused as a box.
+
+## The public address
+
+A machine behind a router (a home, an office) is seen by the internet at the router's public address, and at that
+address the router itself answers a machine of its LAN as it answers at its LAN address: often with its admin page,
+its resolver and its port-forwarding service. A box's packet to that address leaves through this machine like any
+packet to the internet. The address is a global one, so no list of private ranges covers it, and it is not this
+machine's, so the rule for this machine's own addresses does not either. A machine that holds its public address
+itself (a rented server) has it among its own addresses, which a box is kept from by that rule: the address is
+asked for and blocked there all the same. On a cloud host whose public address is its provider's translation of a
+private one, the address leads back to the host itself, and what answers there is the host's own programs.
+
+- **How it is learned.** Nothing on the machine says what the address is, so Potluck asks for it: an HTTPS request to
+  each of `https://1.1.1.1/cdn-cgi/trace` and `https://checkip.amazonaws.com/`, over IPv4, through no proxy, both at
+  once, with 4 seconds to answer. Each answers the address the request came from, and every answer that is an IPv4
+  address outside the ranges of "The filter unit" counts. The requests carry nothing of this machine's.
+  `potluck-driver-tart` asks when an isolated Tart box or a cloudhv VM boots, or a box starts on `potluck-box`
+  (`zm-box`) with its public unit installed, and `potluck host` and `potluck isolation test` for their checks. `potluck doctor` and the Mac preflight ask nobody: the rules they try a Softnet
+  on carry a documentation address in its place.
+- **What is kept.** The answers are kept in `potluck/public-addresses.json` under the user's cache directory (`~/.cache`
+  on Linux, `~/Library/Caches` on a Mac), with the network they were given on: the address this machine's packets to the
+  internet leave from. On that network an answer is used for 5 minutes before the sources are asked again, and when no
+  source answers, the last answer is used and the sources are left alone for a minute. On another network nothing kept
+  is an answer, and the sources are asked at once. The last 8 addresses are kept, whatever network they were learned on,
+  and every one is blocked, so the address a network had before stays blocked. A boot that asked the sources holds a
+  lock file beside it (`public-addresses.json.lock`) while it reads the file again and writes it, so of two boots that
+  ask at once neither loses what the other was told. Where the file cannot be written (a user whose home does not
+  exist), the sources are asked at every boot and no earlier address is kept there. The daemon hands a driver `HOME` and
+  no `XDG_CACHE_HOME`, so a boot's file is under `HOME`: a daemon run without `HOME` boots no such box, and on
+  Linux `potluck host` or `potluck isolation test` run from a shell that sets `XDG_CACHE_HOME` keeps a file of its own
+  there.
+- **Fail closed.** When no source answers and none has answered on the network the machine is on, the address is not
+  known, and a box with a network does not boot on a layer that blocks it: the acquire fails and says so. A machine
+  with no route to the internet is on no network, so nothing kept is an answer there, and no such box boots: a route
+  may come a moment after a boot, with a router at an address that was never kept.
+- **Tart** blocks each kept address as a /32 in the box's Softnet rules, beside the Mac's own addresses.
+- **cloudhv** blocks each in its fence's set `public`. The helper keeps what each user's driver named, the last 8
+  apiece, and loads the fence with all of them at every boot, so a boot blocks an address for every VM running on
+  the host.
+- **`potluck-box`** (and `zm-box`) blocks each in the set `public` of its public unit ("The public unit", above),
+  which reads the addresses the driver kept. A box starts there only once the unit has loaded the address the
+  driver learned for it. A network set up before that unit does not block it until its owner runs the root line
+  doctor prints.
+- **An owner-named oci network and Incus do not block it.** An owner's network or ACL names what its owner put
+  there, and Potluck adds nothing to it (an Incus ACL that should keep a box from the router must name the address
+  itself). A box on one of them is not kept from the public address: it reaches the router there wherever the
+  router answers, and on a cloud host whose provider sends such traffic back, the host's own programs.
+- **The checks.** For a Tart size and for a box on an oci network, `potluck host` tries each address the
+  sources last said, unless it is this machine's own, on 443, 80, 53, 8443, 8080 and 5000, and `potluck isolation
+  test` does the same for any size whose boxes have a network. An address kept from before is not tried: it is
+  another machine's by then. The first port that opens is a `--net-forbid` for a Tart or a cloudhv box, a box on
+  `potluck-box` or `zm-box` (for `potluck host`, while its public unit runs), and a box of a driver that is not
+  Potluck's. For a box of a layer that does not block the address they forbid nothing
+  there, and the result says that the box is not kept from it, whether or not a router was found to answer there. For
+  the others, when the address is not known, or opens on none of those ports from here, the result says the router
+  was not checked there. The public address is one more thing forbidden,
+  not a check of the path past this machine: with no gateway or tailnet target, `potluck host` says the forward path
+  went unchecked, and `potluck isolation test` with nothing else to forbid fails.
+
+What it does not cover:
+
+- The addresses are read when a box boots. A Tart box keeps the rules it booted with, so an address the network
+  moves to while the box runs is not blocked for that box. A cloudhv VM is behind that address's block from the
+  next boot on its host that has learned it, and a box on `potluck-box` within a second of the next box's start
+  there.
+- An answer is used for 5 minutes. A box that boots inside them, after the router moved to another address, is not
+  blocked from that address, and `potluck host` and `potluck isolation test` inside them try the address the router
+  had before.
+- A machine carried to a network where its own address is the one it had on the last is not seen to have moved.
+  What the sources said on the last network is then used for up to 5 minutes, and for as long as no source answers.
+  An IPv6-only network that carries IPv4 by translation gives a machine the same own address as any other such
+  network, so every move between two of them is one of these.
+- While no source answers, the last answer on this network is used for as long as that lasts. An address the router
+  moves to in that time is not blocked until a source answers.
+- Only the address this machine's own requests leave from is learned. A router with more public addresses than that
+  one (a block of them, a second line) answers at the others too, and those are not blocked.
+- Where this machine's own programs reach the internet another way than a box's packets do (a proxy or a VPN that
+  takes the programs' traffic and not what the machine forwards), the sources answer that way's address, not the
+  router's. The router is then not blocked, and the checks try the wrong address.
+- A kept address that has passed to another machine stays blocked until 8 later ones replace it: a box cannot reach
+  whoever holds it.
+- Boxes on these layers have no IPv6, so the router's IPv6 addresses need no rule.
+- Behind a carrier's shared address the router's own outside address is in 100.64/10, and behind a second router it
+  is a private one: the ranges cover both, and the address the sources answer is then another router's.
 
 ## Conformance's net group
 

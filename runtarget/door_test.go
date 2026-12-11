@@ -2,18 +2,29 @@ package runtarget_test
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
 	"database/sql"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/conformance/refdriver"
+	"github.com/sengirunners/potluck/issuers"
 	"github.com/sengirunners/potluck/kit/api"
+	"github.com/sengirunners/potluck/kit/authz"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/secrets"
@@ -237,5 +248,217 @@ func TestDoorRefusesAPublicHost(t *testing.T) {
 	err := rp.svc.BoxSecret(ctx, rp.project, h.Handle, "GH_TOKEN", secrets.NewValue("ghs_public_canary"))
 	if code(err) != api.CodeForbidden || !strings.Contains(err.Error(), "public host") || strings.Contains(err.Error(), "ghs_public_canary") {
 		t.Errorf("a public host: %v, want forbidden", err)
+	}
+}
+
+// heldBoxDaemon is a daemon (wiring.Compute) with project acme, its area
+// ci, a box binding "box" on the reference driver, and members ana and bob
+// (the whole project) and cy (area ci only); edit changes the config before
+// the daemon starts.
+type heldBoxDaemon struct {
+	dm      *server.Daemon
+	owner   *client.Client
+	project string
+	clients map[string]*client.Client
+	subs    map[string]*authz.Subject
+}
+
+func newHeldBoxDaemon(t *testing.T, edit func(*config.Config)) *heldBoxDaemon {
+	t.Helper()
+	home, err := os.MkdirTemp("", "zm")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(home) })
+	t.Setenv("HOME", home)
+	cfg, err := config.LoadFrom(home)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg.Human, cfg.Machine = "judy", "mini"
+	if edit != nil {
+		edit(cfg)
+	}
+	dm, err := server.New(context.Background(), cfg, nil, wiring.Compute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { dm.Close() })
+	fix, _ := filepath.EvalSymlinks(t.TempDir())
+	repo, err := refdriver.NewRepo(fix, "#!/bin/sh\nexit 0\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := filepath.Join(fix, "state")
+	drv, err := refdriver.Install(fix, state, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { refdriver.KillAll(state) })
+	for _, m := range dm.Modules() {
+		if s, ok := m.(*runtarget.Service); ok {
+			s.SetLookPath(func(string) (string, error) { return drv, nil })
+		}
+	}
+	ctx := context.Background()
+	owner := client.WithHandler(dm.SocketHandler())
+	owner.Project, owner.ProjectFrom = "acme", "flag"
+	p, err := owner.CreateProject(ctx, api.NewProjectRequest{Slug: "acme", RepoRules: api.RepoRules{Remotes: []string{repo.Remote}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.AddArea(ctx, "acme", api.AddAreaRequest{Name: "ci"}); err != nil {
+		t.Fatal(err)
+	}
+	h := &heldBoxDaemon{dm: dm, owner: owner, project: p.ID, clients: map[string]*client.Client{}, subs: map[string]*authz.Subject{}}
+	for name, area := range map[string]string{"ana": "", "bob": "", "cy": "ci"} {
+		tok, err := owner.MintToken(ctx, api.MintTokenRequest{As: name, Project: "acme", Area: area, Role: "member"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := client.WithHandler(dm.Handler)
+		c.Token, c.Project, c.ProjectFrom = tok.Secret, "acme", "flag"
+		id, err := dm.Deps.Projects.Identity(ctx, name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sub, err := dm.Deps.Projects.IdentitySubject(ctx, id.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.clients[name], h.subs[name] = c, sub
+	}
+	if _, err := computeclient.BindRunTarget(ctx, owner, computeapi.BindRunTargetRequest{Target: computeapi.RunTarget{Name: "box", Driver: "ref",
+		Kind: "box", Isolation: "ephemeral", Images: []string{refPin}, Config: map[string]string{"remote": repo.Remote}}}); err != nil {
+		t.Fatal(err)
+	}
+	return h
+}
+
+// acquire is a box acquired by ana.
+func (h *heldBoxDaemon) acquire(t *testing.T, req string) string {
+	t.Helper()
+	b, err := computeclient.AcquireRunTarget(context.Background(), h.clients["ana"], "box", computeapi.AcquireRunTargetRequest{RequestID: req, TTLS: 120})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b.Handle
+}
+
+// HeldBox answers a box's area to its holder only: another member gets
+// forbidden; an unknown handle, a handle in an area the caller may not
+// operate in, and a box that has ended answer not found.
+func TestHeldBoxIsTheHolders(t *testing.T) {
+	ctx := context.Background()
+	d := newHeldBoxDaemon(t, nil)
+	h := d.acquire(t, "held-1")
+	svc := rt.From(d.dm.Deps)
+	if area, err := svc.HeldBox(ctx, d.subs["ana"], d.project, h); err != nil || area != "" {
+		t.Fatalf("the holder: %q %v", area, err)
+	}
+	if _, err := svc.HeldBox(ctx, d.subs["bob"], d.project, h); code(err) != api.CodeForbidden {
+		t.Errorf("another member: %v, want forbidden", err)
+	}
+	if _, err := svc.HeldBox(ctx, d.subs["cy"], d.project, h); code(err) != api.CodeNotFound {
+		t.Errorf("a member of another area only: %v, want not_found", err)
+	}
+	if _, err := svc.HeldBox(ctx, d.subs["ana"], d.project, "box:box/999"); code(err) != api.CodeNotFound {
+		t.Errorf("an unknown handle: %v, want not_found", err)
+	}
+	if _, err := computeclient.ReleaseRunTarget(ctx, d.clients["ana"], "box", idOf(h)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.HeldBox(ctx, d.subs["ana"], d.project, h); code(err) != api.CodeNotFound {
+		t.Errorf("an ended box: %v, want not_found", err)
+	}
+}
+
+// fakeGitHubApp answers an App's installation and token calls for acme/app
+// and counts the tokens it mints.
+type fakeGitHubApp struct {
+	mu    sync.Mutex
+	mints int
+}
+
+func (f *fakeGitHubApp) minted() int { f.mu.Lock(); defer f.mu.Unlock(); return f.mints }
+
+func (f *fakeGitHubApp) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/repos/acme/app/installation":
+		fmt.Fprint(w, `{"id":7}`)
+	case r.Method == http.MethodPost && r.URL.Path == "/app/installations/7/access_tokens":
+		var b struct {
+			Permissions map[string]string `json:"permissions"`
+		}
+		_ = json.NewDecoder(r.Body).Decode(&b)
+		f.mu.Lock()
+		f.mints++
+		n := f.mints
+		f.mu.Unlock()
+		perms, _ := json.Marshal(b.Permissions)
+		w.WriteHeader(http.StatusCreated)
+		fmt.Fprintf(w, `{"token":"ghs_held_%d","expires_at":%q,"permissions":%s,"repository_selection":"selected","repositories":[{"full_name":"acme/app"}]}`,
+			n, time.Now().Add(time.Hour).UTC().Format(time.RFC3339), perms)
+	case r.Method == http.MethodDelete && r.URL.Path == "/installation/token":
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		w.WriteHeader(http.StatusNotFound)
+	}
+}
+
+// Through the door's route (POST /v0/secret_issues), a box its holder has
+// released is refused as not found, and GitHub mints nothing for it.
+func TestDoorRefusesAnEndedBox(t *testing.T) {
+	ctx := context.Background()
+	gh := &fakeGitHubApp{}
+	srv := httptest.NewServer(gh)
+	t.Cleanup(srv.Close)
+	keyPath := filepath.Join(t.TempDir(), "app.pem")
+	k, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d := newHeldBoxDaemon(t, func(cfg *config.Config) {
+		cfg.File.Secrets = config.Secrets{Issuers: map[string]config.SecretsIssuer{"gh": {Kind: "github-app", AppID: 42,
+			PrivateKey: "file:" + keyPath, APIURL: srv.URL,
+			Ceiling: []config.SecretsCeiling{{Repo: "acme/app", Permissions: map[string]string{"contents": "write"}}}}}}
+	})
+	if _, err := computeclient.AddSecretGrant(ctx, d.owner, computeapi.AddSecretGrantRequest{To: computeapi.GrantTo{Identity: "ana"},
+		Kind: computeapi.SecretKindGitHubToken, Name: "GH_TOKEN", Scopes: []string{computeapi.SecretScopeBox},
+		Ceiling: json.RawMessage(`{"repos":["acme/app"],"permissions":{"contents":"write"}}`)}); err != nil {
+		t.Fatal(err)
+	}
+	started := false
+	for _, m := range d.dm.Modules() { // the daemon is not served, so its modules are not started
+		if im, ok := m.(*issuers.Module); ok {
+			if err := im.Start(ctx); err != nil {
+				t.Fatal(err)
+			}
+			started = true
+		}
+	}
+	if !started || issuers.From(d.dm.Deps) == nil {
+		t.Fatal("no issuer running")
+	}
+	h := d.acquire(t, "ended-1")
+	if _, err := computeclient.ReleaseRunTarget(ctx, d.clients["ana"], "box", idOf(h)); err != nil {
+		t.Fatal(err)
+	}
+	ask := computeapi.IssueSecretRequest{Box: h, Kind: computeapi.SecretKindGitHubToken, Name: "GH_TOKEN", Repo: "acme/app",
+		Permissions: map[string]string{"contents": "write"}}
+	for i := 0; i < 3; i++ {
+		var out computeapi.IssuedSecret
+		actx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		err := d.clients["ana"].Do(actx, http.MethodPost, "/v0/secret_issues", ask, &out)
+		cancel()
+		if code(err) != api.CodeNotFound {
+			t.Fatalf("ask %d for an ended box: %+v %v, want not_found", i, out, err)
+		}
+	}
+	if n := gh.minted(); n != 0 {
+		t.Fatalf("GitHub minted %d tokens for an ended box", n)
 	}
 }

@@ -7,7 +7,7 @@
 #
 #   scripts/box-cache-fill.sh [--cli docker] [--network NAME] [--image IMAGE] [--go VERSION]...
 #
-#   --go VERSION   a Go toolchain (1.27.4), checked against go.dev's SHA-256, laid out as GitHub's tool cache is
+#   --go VERSION   a Go toolchain (1.27.5), checked against go.dev's SHA-256, laid out as GitHub's tool cache is
 #                  (tools/go/<version>/<x64|arm64>), so actions/setup-go finds it and downloads nothing
 #   --network NAME the network the fill downloads on (default: the CLI's own). On a machine with a download cap,
 #                  name the capped one (potluck-box) so the fill stays under it too; the fill then resolves names

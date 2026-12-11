@@ -1,6 +1,7 @@
 package hostprobe
 
 import (
+	"cmp"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -62,8 +63,9 @@ type BlockTestResult struct {
 	Forbid  []string     `json:"forbid"`
 	Command []string     `json:"command"`
 	Checks  []BlockCheck `json:"checks,omitempty"`
-	// Notes are what a pass did not cover, in plain words (the forward
-	// path, when only the owner's own targets were checked).
+	// Notes are what the test did not cover, passed or not, in plain words
+	// (the forward path, when only the owner's own targets were checked; the
+	// router at this machine's public address).
 	Notes []string `json:"notes,omitempty"`
 	// Error is why it did not pass, in plain words ("" when it passed).
 	Error string `json:"error,omitempty"`
@@ -153,14 +155,27 @@ func BlockTest(ctx context.Context, run Runner, o BlockTestOptions) BlockTestRes
 	if len(addrs) == 0 {
 		return fail("this machine has no address but loopback, so nothing would show a sandbox cannot reach it")
 	}
-	fwd := forwardTargets()
+	// A driver other than Potluck's own names no layer: its box is held to
+	// the public address too. An oci box has a network only when its
+	// binding names one.
+	vm, network := "", true
+	if o.DriverName == "tart" {
+		vm = cmp.Or(o.Config["vm"], "tart")
+		network = vm != "oci" || o.Config["oci_network"] != "" && o.Config["oci_network"] != "none"
+	}
+	fwd, pub, notes := forwardForbid(publicOf(vm, o.Config["oci_network"]), network)
 	res.Forbid = append(append([]string(nil), o.NetForbid...), fwd...)
+	res.Notes = append(res.Notes, notes...)
 	if len(res.Forbid) == 0 {
 		return fail("%s, so nothing would show a sandbox cannot reach the LAN or the tailnet", forwardUnchecked)
 	}
 	if len(fwd) == 0 {
 		res.Notes = append(res.Notes, forwardUnchecked)
 	}
+	// The router at this machine's public address is one more target, and
+	// counts for none of the above: a box kept from it may still reach the
+	// LAN.
+	res.Forbid = append(res.Forbid, pub...)
 	nets, stop, err := netArgs(ShareOptions{NetForbid: res.Forbid, HostAddrs: addrs})
 	if err != nil {
 		return fail("listen for the host-address checks: %v", err)

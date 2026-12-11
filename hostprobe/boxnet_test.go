@@ -204,6 +204,13 @@ func withForward(t *testing.T, targets ...string) {
 	t.Cleanup(func() { forwardTargets = old })
 }
 
+// withPublic swaps the router's targets at this machine's public addresses.
+func withPublic(t *testing.T, targets ...string) {
+	old := publicTargets
+	publicTargets = func() ([]string, error) { return targets, nil }
+	t.Cleanup(func() { publicTargets = old })
+}
+
 func withNet(r Report, network string, steps ...string) Report {
 	r.Layers = append([]Layer(nil), r.Layers...)
 	r.Layers[0].Network, r.Layers[0].NetworkSteps = network, steps
@@ -328,5 +335,39 @@ func TestShareRunnerBoxBindsAfterTheNetChecks(t *testing.T) {
 	}), ShareOptions{Report: withNet(bigReport(), BoxNet), NamePrefix: "h", Sizes: []string{"c2m4"}})
 	if err != nil || !strings.Contains(strings.Join(res.Notes, "\n"), "forward path past this machine is not checked") {
 		t.Errorf("no forward target: %v %q", err, res.Notes)
+	}
+	// The network's filter does not name this machine's public address, so
+	// where the router answers there the run does not forbid it (it would
+	// only fail) and share says a box reaches it.
+	withForward(t, "192.168.1.1:53")
+	withPublic(t, "203.0.113.7:443")
+	var line string
+	res, err = shareOn(context.Background(), &fakeRunner{on: func(l string) (Result, bool) {
+		if strings.HasPrefix(l, "zm-run-conformance ") {
+			line = l
+		}
+		return Result{}, true
+	}}, binderFunc(func(context.Context, computeapi.BindRunTargetRequest) (computeapi.RunTargetView, error) {
+		return computeapi.RunTargetView{}, nil
+	}), ShareOptions{Report: withNet(bigReport(), BoxNet), NamePrefix: "h", Sizes: []string{"c2m4"}})
+	if err != nil || line == "" || strings.Contains(line, "203.0.113.7") || !strings.Contains(strings.Join(res.Notes, "\n"), "Potluck does not keep a box of the oci layer with a network from the router") ||
+		!strings.Contains(strings.Join(res.Notes, "\n"), "potluck host doctor gives the root line") {
+		t.Errorf("the public address on the oci network without its public unit: %v %q: %s", err, res.Notes, line)
+	}
+	// With the network's public unit running, the router there is one more
+	// thing a runner box must not reach.
+	r := withNet(bigReport(), BoxNet)
+	r.Layers[0].PublicBlock = true
+	line = ""
+	res, err = shareOn(context.Background(), &fakeRunner{on: func(l string) (Result, bool) {
+		if strings.HasPrefix(l, "zm-run-conformance ") {
+			line = l
+		}
+		return Result{}, true
+	}}, binderFunc(func(context.Context, computeapi.BindRunTargetRequest) (computeapi.RunTargetView, error) {
+		return computeapi.RunTargetView{}, nil
+	}), ShareOptions{Report: r, NamePrefix: "h", Sizes: []string{"c2m4"}})
+	if err != nil || !strings.Contains(line, "--net-forbid 203.0.113.7:443") || strings.Contains(strings.Join(res.Notes, "\n"), "does not keep a box") {
+		t.Errorf("the public address on the oci network with its public unit: %v %q: %s", err, res.Notes, line)
 	}
 }

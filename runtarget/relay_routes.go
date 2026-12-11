@@ -43,6 +43,10 @@ func RelayRoutes() []tl.RouteRule {
 	}
 	bind := *h
 	bind.Refuse = func(_ *http.Request, _ []byte, snap api.Remote) error { return runBindRefused(snap.Project.Slug) }
+	stream := *h
+	stream.Refuse = func(*http.Request, []byte, api.Remote) error {
+		return api.Errorf(api.CodeNotImplemented, "a port stream is not carried between machines")
+	}
 	once := func(p, why string, h *tl.RouteHook) tl.RouteRule {
 		return tl.RouteRule{Pattern: p, Kind: tl.KindWrite, Hedge: tl.Once, Why: why, Hook: h}
 	}
@@ -50,6 +54,7 @@ func RelayRoutes() []tl.RouteRule {
 		once("GET /v0/run_targets/{target}/handles/{id}/previews", "previews belong to the lease authority", h),
 		once("POST /v0/run_targets/{target}/handles/{id}/previews", "publish or revoke once", h),
 		once("POST /v0/run_targets/{target}/handles/{id}/port", "a bounded port channel operation, never hedged", h),
+		once("GET /v0/run_targets/{target}/handles/{id}/port/{port}", "refused for a joined project: its callers use port calls", &stream),
 		once("GET /v0/run_targets", "?describe=1 asks every driver: a hedge doubles that work", h),
 		once("GET /v0/run_targets/{target}", "describe asks the driver", h),
 		once("GET /v0/run_targets/{target}/handles", "refreshes live handles from their driver", h),

@@ -38,6 +38,8 @@ import (
 // Service is the run targets module.
 type Service struct {
 	d *core.Deps
+	// streams counts each sandbox's open port streams (stream.go).
+	streams portStreams
 	// lookPath finds a driver in DriverDirs (tests point it at the
 	// reference driver); pins checks what it found (pin.go).
 	lookPath func(driver string) (string, error)
@@ -97,12 +99,20 @@ type Service struct {
 	// relay stands in for RelayRunTarget (tests set it: a host with no team
 	// link between).
 	relay func(ctx context.Context, project, machine string, op computeapi.RunTargetOp, wait time.Duration) (json.RawMessage, error)
+	// bg is the daemon's lifetime (Start), for resolves a beat starts.
+	bg context.Context
+	// srcMints and srcRes are the authority's database-source tokens and
+	// links (dbsource.go); repoToken stands in for the runner broker's
+	// RepoToken (tests).
+	srcMints  sourceMints
+	srcRes    srcResolves
+	repoToken rt.RepoToken
 }
 
 var _ core.Module = (*Service)(nil)
 
 // Migrations are the run targets module's tables (New adds them).
-var Migrations = slices.Concat(hostKeyMigrations, handleMigrations, settingsMigrations, boxSecretNameMigrations)
+var Migrations = slices.Concat(hostKeyMigrations, handleMigrations, settingsMigrations, boxSecretNameMigrations, databasePreviousMigrations, databaseSourceMigrations)
 
 // New returns the run targets module.
 func New(d *core.Deps) *Service {
@@ -537,7 +547,7 @@ func (s *Service) liveIn(ctx context.Context, projectID, name string) (liveTally
 	if name == "" {
 		rows, err = unendedRows(ctx, db)
 	} else {
-		rows, err = listRows(ctx, db, name, true, "1=1", nil)
+		rows, _, err = listRows(ctx, db, name, true, "", "", "1=1", nil)
 	}
 	if err != nil {
 		return l, err
@@ -767,7 +777,7 @@ func (s *Service) refreshLive(ctx context.Context, pid string, b computeapi.RunT
 	// must not stall every acquire (a figure it misses stays as last seen).
 	ctx, cancel := context.WithTimeout(ctx, refreshBudget)
 	defer cancel()
-	rows, err := listRows(ctx, db, b.Name, true, "1=1", nil)
+	rows, _, err := listRows(ctx, db, b.Name, true, "", "", "1=1", nil)
 	if err != nil {
 		return
 	}
@@ -852,8 +862,15 @@ func (s *Service) handles(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
-	areaSQL, areaArgs := core.SubjectOf(r.Context()).Scope.AreaSQL(t.Project.ID, "area", authz.Read)
-	rows, err := listRows(r.Context(), db, b.Name, r.URL.Query().Get("live") == "1", areaSQL, areaArgs)
+	sub := core.SubjectOf(r.Context())
+	areaSQL, areaArgs := sub.Scope.AreaSQL(t.Project.ID, "area", authz.Read)
+	// request=<text> keeps the handles the caller's own address acquired with a request id that starts with the
+	// text, read before the list's bound: no other actor's handle is among them, whatever its request id.
+	actor, request := "", ""
+	if v := r.URL.Query().Get("request"); v != "" {
+		actor, request = sub.Address, actorKey(sub.Address, v)
+	}
+	rows, cut, err := listRows(r.Context(), db, b.Name, r.URL.Query().Get("live") == "1", actor, request, areaSQL, areaArgs)
 	if err != nil {
 		return nil, err
 	}
@@ -866,8 +883,7 @@ func (s *Service) handles(r *http.Request) (any, error) {
 			return nil, err
 		}
 	}
-	sub := core.SubjectOf(r.Context())
-	out := computeapi.RunTargetHandles{Handles: []computeapi.RunTargetHandle{}}
+	out := computeapi.RunTargetHandles{Handles: []computeapi.RunTargetHandle{}, Truncated: cut, Actor: actor}
 	for _, rw := range rows {
 		if !all && !s.d.OwnAddress(sub, rw.Actor) {
 			continue

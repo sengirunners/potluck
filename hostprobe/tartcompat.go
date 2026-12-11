@@ -132,7 +132,7 @@ func detectTartArguments(ctx context.Context, run Runner, path string, l *Layer)
 		l.Problems = append(l.Problems, "cannot read Tart run capabilities at "+path+": "+commandFailure(res, err))
 		return
 	}
-	args, err := vmhost.TartBootArguments(true)
+	args, err := vmhost.TartProbeArguments()
 	if err != nil {
 		l.Problems = append(l.Problems, err.Error())
 		return

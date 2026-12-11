@@ -3,7 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
-# Read-only token. A pull request from a fork runs on GitHub-hosted ubuntu-latest, never a self-hosted runner
+# Read-only token. A pull request from a fork runs on a GitHub-hosted ubuntu-latest (a rare case; the lint requires it), never a self-hosted or Sengi runner
 # (internal/workflowlint holds this); the guard is false on push, so main and same-repository PRs take route's label.
 permissions:
   contents: read
@@ -16,10 +16,10 @@ jobs:
   # Where go runs: the self-hosted scale set CI_ROUTE_LABEL (a repository variable) when the capacity report at
   # CI_CAPACITY_URL (a repository secret, so public logs do not print it) says it has a free runner, else the
   # hosted fallback (scripts/ci/runner-route.sh). With either unset the fallback is picked without a request.
-  # route runs on GitHub-hosted ubuntu-slim (a few billed seconds a run), so a scale set that is busy or down never
+  # route runs on a Sengi runner (a few seconds a run), so a scale set that is busy or down never
   # holds the choice up. CI_ROUTING=off sends all to the fallback.
   route:
-    runs-on: ubuntu-slim
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     timeout-minutes: 3
     outputs:
       label: ${{ steps.pick.outputs.label }}
@@ -135,10 +135,10 @@ jobs:
   # results written as JSON with the skipped checks' names (--json-out) and uploaded as the conformance-results
   # artifact. Report only: no required check names it, no job needs it, and the conformance step does not fail the
   # job (the run summary shows its outcome and the report's text; results.json holds passed, failed and the skipped
-  # names). go above already runs the suite as a test and is what gates. It takes a GitHub-hosted runner, not
+  # names). go above already runs the suite as a test and is what gates. It takes a Sengi runner, not
   # route's label, so it never holds the one free self-hosted runner go needs.
   conformance-report:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     # release.yml publishes only when this workflow run succeeded, so a failure of any step here (checkout, setup,
     # upload, the job timeout) must not turn the run red either.
     continue-on-error: true

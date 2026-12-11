@@ -12,8 +12,8 @@ import (
 
 type databaseContextKey struct{}
 
-// prepareDatabaseLayers resolves the task image before computing dependency
-// keys. Keep it through this acquire's build loop; a durable replay instead
+// prepareDatabaseLayers resolves the task image (the recipe chosen for b)
+// before computing dependency keys. Keep it through this acquire's build loop; a durable replay instead
 // reads the first acquire's stored identity, just as the final box does.
 func (s *Service) prepareDatabaseLayers(ctx context.Context, t core.Target, b computeapi.RunTarget, db *sql.DB, req computeapi.AcquireRunTargetRequest) (context.Context, error) {
 	if req.Database == "" {
@@ -30,7 +30,7 @@ func (s *Service) prepareDatabaseLayers(ctx context.Context, t core.Target, b co
 	if seen && rowHidden(ctx, t.Project.ID, prev) {
 		return ctx, api.NotFound("handle", req.RequestID)
 	}
-	snapshot, err := s.databaseFor(ctx, t.Project.ID, req, prev.request, seen)
+	snapshot, err := s.databaseFor(ctx, t.Project.ID, b, req, prev.request, seen)
 	if err != nil {
 		return ctx, err
 	}

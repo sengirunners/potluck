@@ -80,6 +80,7 @@ func NewModule(d *core.Deps) *Module {
 			d.Log.Error("secrets issuer: "+msg+"; nothing is minted", "err", err)
 		}
 	}
+	doorRoutes(d) // a member forwards the door's route whether an issuer runs here or not
 	specs, err := Specs(d.Config.File)
 	if err != nil {
 		logErr("secrets.issuers is not valid", err)
@@ -251,9 +252,6 @@ func (m *Module) live(ctx context.Context, box Box) (bool, error) {
 	}
 	return door.BoxLive(ctx, box.Project, box.ID)
 }
-
-// Routes: the module serves none (grants.New serves the grants' routes).
-func (m *Module) Routes(*core.Router) {}
 
 // Start runs the issuers in the background: each one's Start (retried each
 // minute until it succeeds; until then Issue for its kind waits), Tick for

@@ -13,8 +13,15 @@ import (
 // binding's config.
 func readyFakeBox(t *testing.T) (string, map[string]string) {
 	t.Helper()
+	return readyFakeBoxOn(t, "fake")
+}
+
+// readyFakeBoxOn is readyFakeBox on the test layer named vm.
+func readyFakeBoxOn(t *testing.T, vm string) (string, map[string]string) {
+	t.Helper()
 	_, _, m := fakeBinding(t, "linux-img")
 	delete(m, "image")
+	m["vm"] = vm
 	m["target"], m["kind"], m["size"], m["cpu"], m["memory"] = "t", "box", "small", "1", "512"
 	m["images"] = "fake/linux@sha256:" + strings.Repeat("ab", 32)
 	a, err := call(t, m, "acquire", "", map[string]any{"request_id": "k", "ttl_s": 120})

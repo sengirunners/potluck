@@ -2,8 +2,11 @@ package e2bgateway
 
 import (
 	"context"
+	"net"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/sengirunners/potluck/computeapi"
@@ -28,16 +31,28 @@ func TestMain(m *testing.M) {
 const testKey = "e2b_0123456789abcdef0123456789abcdef"
 
 type harness struct {
-	g     *gateway
-	owner *client.Client
-	dm    *server.Daemon
-	home  string
+	g *gateway
+	// owner is the gateway's client: the daemon's owner over the daemon's
+	// socket, as a gateway runs. inproc is the same owner called in-process,
+	// a caller with no connection for a port stream to take over.
+	owner, inproc *client.Client
+	dm            *server.Daemon
+	home          string
+	// bind adds a box binding name, served by a reference driver of its own
+	// (driver) with bug switched on.
+	bind func(t *testing.T, name, driver, bug string)
+	// handles are the box handles of the sandboxes box was asked about, for
+	// one the gateway has forgotten since.
+	handles sync.Map
 }
 
 // newHarness starts a daemon in a temp ZM_HOME with one refdriver box
-// binding ("sandbox", ttl_max_s 3600) in project acme, and a gateway over
-// the daemon's socket handler with testKey as its one key.
-func newHarness(t *testing.T) *harness {
+// binding ("sandbox", ttl_max_s 3600) in project acme, and a gateway that
+// calls the daemon over a socket with testKey as its one key.
+func newHarness(t *testing.T) *harness { t.Helper(); return newHarnessBug(t, "") }
+
+// newHarnessBug is newHarness over a reference driver with bug switched on.
+func newHarnessBug(t *testing.T, bug string) *harness {
 	t.Helper()
 	home, err := os.MkdirTemp("", "zm")
 	if err != nil {
@@ -62,7 +77,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	state := filepath.Join(fix, "state")
-	drv, err := refdriver.Install(fix, state, "")
+	drv, err := refdriver.Install(fix, state, bug)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -92,9 +107,44 @@ func newHarness(t *testing.T) *harness {
 	if err := os.WriteFile(keys, []byte("# test\n"+testKey+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	g, err := newGateway(gatewayConfig{Domain: "e2b.localhost", Advertise: "e2b.localhost:49982", StateDir: stateDir, KeysFile: keys}, owner)
+	sock := filepath.Join(home, "d.sock")
+	l, err := net.Listen("unix", sock)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &harness{g: g, owner: owner, dm: dm, home: home}
+	srv := &http.Server{Handler: dm.SocketHandler()}
+	go func() { _ = srv.Serve(l) }()
+	t.Cleanup(func() { srv.Close() })
+	base := client.NewUnix(sock)
+	base.Project, base.ProjectFrom = "acme", "flag"
+	g, err := newGateway(gatewayConfig{Domain: "e2b.localhost", Advertise: "e2b.localhost:49982", StateDir: stateDir, KeysFile: keys}, base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bind := func(t *testing.T, name, driver, bug string) {
+		t.Helper()
+		dir, _ := filepath.EvalSymlinks(t.TempDir())
+		st := filepath.Join(dir, "state")
+		p, err := refdriver.Install(dir, st, bug)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { refdriver.KillAll(st) })
+		for _, m := range dm.Modules() {
+			if s, ok := m.(*runtarget.Service); ok {
+				s.SetLookPath(func(d string) (string, error) {
+					if d == driver {
+						return p, nil
+					}
+					return drv, nil
+				})
+			}
+		}
+		b := box
+		b.Name, b.Driver = name, driver
+		if _, err := computeclient.BindRunTarget(ctx, owner, computeapi.BindRunTargetRequest{Target: b}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return &harness{g: g, owner: base, inproc: owner, dm: dm, home: home, bind: bind}
 }

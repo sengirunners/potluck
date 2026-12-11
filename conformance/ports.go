@@ -32,6 +32,32 @@ func (r *run) ports() {
 	if r.kind != "box" {
 		return
 	}
+	r.portChannels()
+	r.streams() // streams.go
+}
+
+// portProbe starts script, a perl program that prints a port of the box's
+// on its first line, and answers its pid, the port and the stdout offset
+// after that line. A cold guest can take seconds to start perl, so it waits
+// for the line (up to 30 s) rather than guessing how fast the guest is;
+// timeoutS is the probe's own limit, which leaves a check its time after the
+// longest such wait.
+func (r *run) portProbe(h, script string, timeoutS int) (pid string, port int, next int64, err error) {
+	if pid, err = r.spawn(h, "argv", []string{"perl", "-e", script}, "request_id", r.key(), "timeout_s", timeoutS); err != nil {
+		return "", 0, 0, err
+	}
+	out, next, err := r.waitStdout(h, pid, 0, "\n", 30*time.Second)
+	if err != nil {
+		return pid, 0, next, fmt.Errorf("guest port probe did not listen: %w", err)
+	}
+	line, _, _ := strings.Cut(out, "\n")
+	if port, err = strconv.Atoi(line); err != nil || port < 1 || port > 65535 {
+		return pid, 0, next, fmt.Errorf("guest port probe printed %q, not a port", line)
+	}
+	return pid, port, next, nil
+}
+
+func (r *run) portChannels() {
 	if !r.has(protocol.VerbPort) {
 		r.skip("port channels", "describe lists no port verb")
 		return
@@ -62,25 +88,8 @@ func (r *run) ports() {
 	// expects the final upload page after read EOF.
 	const probe = `use strict;use warnings;use IO::Socket::INET;$|=1;my$l=IO::Socket::INET->new(LocalAddr=>'127.0.0.1',LocalPort=>0,Listen=>1,Proto=>'tcp') or die;print $l->sockport."\n";my$c=$l->accept() or die;alarm 20;my$seed='';sysread($c,$seed,1)==1&&$seed eq'S' or die;print "seed-read\n";my$b=pack('C*',0,255,128,42)x16384;my$out=$b;while(length$out){my$n=syswrite($c,$out);die unless$n;substr($out,0,$n)=''}shutdown($c,1);my$in='';my$upload=$b.$b;while(length($in)<length($upload)){my$n=sysread($c,my$p,65536);die unless$n;$in.=$p}die 'changed upload' unless$in eq$upload;print "upload-ok\n";`
 
-	// The probe prints its port once it listens. A cold guest can take
-	// seconds to start perl, so the check waits for that line (up to
-	// listenS) rather than guessing how fast the guest is; the probe's own
-	// limit leaves the exchange its time after the longest such wait.
-	const listenS, probeS = 30, 60
-	pid, err := r.spawn(h.Handle, "argv", []string{"perl", "-e", probe}, "request_id", r.key(), "timeout_s", probeS)
-	port, next := 0, int64(0)
-	if err == nil {
-		var out string
-		out, next, err = r.waitStdout(h.Handle, pid, 0, "\n", listenS*time.Second)
-		if err == nil {
-			line, _, _ := strings.Cut(out, "\n")
-			if port, err = strconv.Atoi(line); err != nil || port < 1 || port > 65535 {
-				port, err = 0, fmt.Errorf("guest port probe printed %q, not a port", line)
-			}
-		} else {
-			err = fmt.Errorf("guest port probe did not listen: %w", err)
-		}
-	}
+	const probeS = 60
+	pid, port, next, err := r.portProbe(h.Handle, probe, probeS)
 	var stream string
 	if err == nil {
 		stream, err = r.portDuplexProbe(h.Handle, pid, port, next)

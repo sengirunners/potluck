@@ -34,8 +34,9 @@ the resource at that deadline itself, whether or not the daemon is up.
 - Its environment holds only `PATH`, `HOME`, `LANG`, `TERM` and `TZ` from the daemon's environment,
   `ZM_PUBLISH_FILE` (a run's publish file, [A run's publish](#a-runs-publish)), and
   `POTLUCK_PREFIX`: how a person types Potluck's commands on this machine (`potluck`, or a program's words such as
-  `supper pool`), for a hint in a refusal's message (`potluck doctor`). Anything else the driver needs comes from its
-  config.
+  `supper pool`), for a hint in a refusal's message (`potluck doctor`). A `stream` call has `POTLUCK_STREAM_FD`
+  too, and the open socket it names ([Sandbox port streams](#sandbox-port-streams)). Anything else the driver needs
+  comes from its config.
 - It reads the whole of stdin (one JSON object), does the work, writes one JSON answer to stdout and exits 0.
 - Human text goes to stderr. The daemon throws stderr away; it never reaches logs, events or answers.
 - If the call outlives its time limit (below), fails (non-zero exit, a child holding stdout or stderr open) or its
@@ -545,7 +546,8 @@ A box runs whatever its holder sends, so it is untrusted code by construction.
 - With `ref` and `commit`, the box holds a clean checkout of exactly `commit`, which is `exec`'s default working
   directory. Without, it starts empty.
 - `image` names one of config `images` by name (the part before `@sha256:`); the default is the first. Anything
-  else is `bad_request`. The daemon refuses a box binding without `images`, so it always sends config `images` to a
+  else is `bad_request`. A database box and its dependency layer builder are sent the image's full pin instead (a
+  binding may lend two digests of one name while a recipe moves); boot exactly that pin. The daemon refuses a box binding without `images`, so it always sends config `images` to a
   box driver, and never sends an `image` the binding lacks. Without config `images` (only when you call the driver
   yourself, as the suite does) the behaviour is the driver's own: the reference driver boots its one built-in image
   (`ref-image`); `potluck-driver-tart` refuses the config. Answer the digest you booted as `image_digest`. The
@@ -993,6 +995,39 @@ expiration. Streams never name a host or another box. Closing, lease expiration
 or destroying the box ends its guest-side connection and helper. The generic
 HTTP, WebSocket and private browser/CDP transports all consume this one verb.
 The channel's original deadline is not extended by renewing the box.
+
+### Sandbox port streams
+
+A box driver that lists `port` may also list verb `stream`: one connection to `127.0.0.1:<port>` inside that same
+box, with no call per page. Its args are `protocol.StreamRequest`: `port` (1..65535). The caller starts the driver
+with one end of a connected Unix stream socket pair open as a file descriptor, and that descriptor's number (3 or
+more) in the environment variable `POTLUCK_STREAM_FD`. The driver refuses as `port` does: `bad_request` for a port
+outside the range and for a call with no socket, `conflict` for a box that is not ready or is past its lease. It
+then starts a relay between the socket and the port and answers `{}` without waiting for the stream to end. It may
+answer `unavailable` when it already knows nothing can take the connection.
+
+The relay outlives the driver's call and is no part of the driver's process group. On the socket:
+
+- The first byte the caller reads is the ready byte `1`, written once the relay is connected to the port. Every
+  byte after it is the port's. A socket that ends before its ready byte never reached the port: nothing listens
+  there, or the box could not run the relay.
+- Bytes move both ways at once, unchanged. Neither direction waits for the other.
+- When the port's peer ends its side, the caller reads all the peer sent and then the socket's end, which can be
+  a connection reset when bytes the caller sent were never read. A peer that stops sending and keeps reading gets no
+  more from the caller: port channels carry that, a stream does not.
+- When the caller ends its side, the port gets all the caller sent and then the end of its input. The relay ends
+  when the peer does, and after 10 s if the peer has not. A peer that has stopped reading keeps the relay for as
+  long as bytes of the caller's wait for it: the end of the input is behind them. A caller that closes the socket
+  while the peer still sends may end the relay at once, with bytes of its own not yet at the port: it reads the
+  peer's answer first, as an HTTP client does.
+- The caller's end reads its own end once no program holds the other: that is when the relay is gone.
+- The stream ends when its box does.
+
+A stream has no id, names no host and no other box, and is not carried between machines. No program but the relay
+keeps a copy of the socket: one left open anywhere keeps the stream from ending. So the caller makes the pair
+closed to every program it starts but this driver, and the driver closes its end to the programs it starts,
+before it starts any, and takes `POTLUCK_STREAM_FD` out of their environment. The driver checks the lease once,
+at the call; the caller checks its holder again for as long as the stream is open (`docs/sandbox-previews.md`).
 
 ### Project database snapshots
 

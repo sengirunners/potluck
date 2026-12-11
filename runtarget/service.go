@@ -12,6 +12,7 @@ import (
 	"github.com/sengirunners/potluck/kit/authz"
 	"github.com/sengirunners/potluck/kit/core"
 	"github.com/sengirunners/potluck/kit/project"
+	"github.com/sengirunners/potluck/runtarget/rt"
 )
 
 // rt.Service: the routes' own handlers, called as sub with the
@@ -89,4 +90,23 @@ func (s *Service) call0(ctx context.Context, sub *authz.Subject, projectRef, met
 		return json.Unmarshal(raw, out)
 	}
 	return api.Errorf(api.CodeInternal, "run target answer")
+}
+
+// HeldBox is rt.Service.HeldBox: loadHandle's area check and holder's rule,
+// for a live box named by its handle alone.
+func (s *Service) HeldBox(ctx context.Context, sub *authz.Subject, project, handle string) (string, error) {
+	ctx = core.WithSubject(ctx, sub)
+	b, rw, err := s.boxOf(ctx, project, handle)
+	if err != nil {
+		return "", err
+	}
+	// An ended box is no box to issue into: it answers as an unknown one
+	// (never a retryable refusal), so a past holder gets nothing minted.
+	if b.Kind != computeapi.RunTargetKindBox || terminal(rw.State) || !sub.Can(authz.Operate, authz.Object{Project: project, Area: rw.Area}) {
+		return "", rt.NoHandle(api.NotFound("handle", handle))
+	}
+	if err := holder(ctx, rw, false); err != nil {
+		return "", err
+	}
+	return rw.Area, nil
 }

@@ -1,5 +1,10 @@
 package computeapi
 
+// PortStreamProtocol is the HTTP Upgrade token of a sandbox's port stream
+// (GET .../handles/{id}/port/{port}): after 101 the connection carries the
+// port's bytes both ways.
+const PortStreamProtocol = "potluck-port-stream"
+
 // PreviewRequest explicitly publishes a sandbox HTTP port. Public must be
 // true; private access uses the authenticated port channel instead.
 type PreviewRequest struct {

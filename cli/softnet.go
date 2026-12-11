@@ -560,8 +560,8 @@ func sudoArgv(exe string, args []string) []string {
 }
 
 // softnetCheck is what a build must pass before it is put in use: it runs
-// on this Mac and prints its pinned version, and it accepts the exact
-// rules a box boots with.
+// on this Mac and prints its pinned version, and it accepts rules of the
+// kind a box boots with (vmhost.SoftnetProbeRules).
 func (a *app) softnetCheck(ctx context.Context) softnet.Check {
 	return func(path string, b softnet.Build) error {
 		vctx, cancel := context.WithTimeout(ctx, 10*time.Second)

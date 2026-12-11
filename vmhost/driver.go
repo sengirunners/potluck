@@ -283,7 +283,10 @@ func (d *drv) describe() map[string]any {
 	os, err := d.vm.OSOf(d.cfg.Image)
 	verbs := []string{"describe", "acquire", "status", "release", "list", "renew", protocol.VerbProgress, protocol.VerbCancel} // progress.go
 	if d.cfg.Kind == "box" {
-		verbs = append(verbs, "exec", "spawn", "output", "signal", "port") // procs.go
+		verbs = append(verbs, "exec", "spawn", "output", "signal", "port") // procs.go, port.go
+		if d.streams() {
+			verbs = append(verbs, protocol.VerbStream) // stream.go
+		}
 		if d.ptyVerbs() {
 			verbs = append(verbs, "input") // pty.go
 		}

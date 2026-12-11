@@ -78,14 +78,16 @@ func Recipes(reg *project.Registry, projectID string) []Recipe {
 // ifImage set the recipe must exist with that image, else a conflict: a
 // writer that read the old pin never overwrites a newer one. changed is
 // false when the recipe was already r (whatever ifImage says); then nothing
-// is written. The caller has checked who asked.
-func Put(ctx context.Context, reg *project.Registry, projectID string, r Recipe, ifImage string) (changed bool, err error) {
+// is written. replaced is the recipe r took the place of, nil for a new
+// name or when nothing changed. The caller has checked who asked.
+func Put(ctx context.Context, reg *project.Registry, projectID string, r Recipe, ifImage string) (replaced *Recipe, changed bool, err error) {
 	// The section's Validate runs Check again on the write; checked here
 	// first so a refusal names its rule to the caller, not as an internal error.
 	if _, err := Check(&protocol.Database{Project: projectID, Name: r.Name, Image: r.Image, Manifest: r.Manifest}); err != nil {
-		return false, api.Errorf(api.CodeBadRequest, "%v", err)
+		return nil, false, api.Errorf(api.CodeBadRequest, "%v", err)
 	}
-	return edit(ctx, reg, projectID, func(rs []Recipe) ([]Recipe, error) {
+	var old *Recipe
+	changed, err = edit(ctx, reg, projectID, func(rs []Recipe) ([]Recipe, error) {
 		i := slices.IndexFunc(rs, func(o Recipe) bool { return o.Name == r.Name })
 		// Already r: a retry of a set whose answer was lost succeeds, whatever
 		// pin it read before.
@@ -100,11 +102,18 @@ func Put(ctx context.Context, reg *project.Registry, projectID string, r Recipe,
 			return nil, api.Errorf(api.CodeConflict, "database recipe %s has %s, not %s", r.Name, current, ifImage)
 		}
 		if i < 0 {
+			old = nil
 			return append(rs, r), nil
 		}
+		prev := rs[i]
+		old = &prev
 		rs[i] = r
 		return rs, nil
 	})
+	if !changed {
+		old = nil
+	}
+	return old, changed, err
 }
 
 // Remove deletes project projectID's recipe name and rewrites project.toml.

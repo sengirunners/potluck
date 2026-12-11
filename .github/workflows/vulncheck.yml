@@ -12,7 +12,7 @@ permissions:
 jobs:
   # The self-hosted scale set when it has a free runner, else the hosted fallback: ci.yml's route job says why.
   route:
-    runs-on: ubuntu-slim
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     timeout-minutes: 3
     outputs:
       label: ${{ steps.pick.outputs.label }}

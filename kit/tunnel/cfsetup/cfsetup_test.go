@@ -78,6 +78,18 @@ esac
 	return p
 }
 
+type fakeRunner struct {
+	ExecRunner
+	dir string
+}
+
+func (f fakeRunner) Zone(context.Context, string) (string, error) {
+	if b, err := os.ReadFile(filepath.Join(f.dir, "zone")); err == nil {
+		return string(b), nil
+	}
+	return "example.com", nil
+}
+
 type fakeSup struct {
 	mu        sync.Mutex
 	dir       string
@@ -156,7 +168,7 @@ func newRig(t *testing.T) *rig {
 	r := &rig{cfDir: cfDir, out: &bytes.Buffer{}, sup: &fakeSup{dir: t.TempDir(), installed: map[string]Unit{}},
 		zm: &fakeZm{st: api.TunnelStatus{Fingerprint: tunnel.Fingerprint(pub)}}, key: base64.RawURLEncoding.EncodeToString(pub)}
 	cf := fakeCloudflared(t, cfDir)
-	r.s = &Setup{ZmHome: home, Hostname: "zm.example.com", CF: ExecRunner{Path: cf}, CFPath: cf, Sup: r.sup, Zm: r.zm, Out: r.out,
+	r.s = &Setup{ZmHome: home, Hostname: "zm.example.com", CF: fakeRunner{ExecRunner: ExecRunner{Path: cf}, dir: cfDir}, CFPath: cf, Sup: r.sup, Zm: r.zm, Out: r.out,
 		VerifyFor: time.Second, Probe: func(context.Context, string, string) (Answer, error) {
 			return Answer{Status: 401, HomeKey: r.key, Signed: true}, nil
 		}}
@@ -217,6 +229,35 @@ func TestSetupFromNothing(t *testing.T) {
 	}
 	if !strings.Contains(r.out.String(), "potluck invite <project> --as <name> --role member --via tunnel") {
 		t.Fatalf("no invite hint:\n%s", r.out)
+	}
+}
+
+func TestSetupRejectsWrongLoginZoneBeforeMutations(t *testing.T) {
+	for _, tc := range []struct{ host, preview string }{
+		{"zm.other.example", ""},
+		{"zm.notexample.com", ""},
+		{"zm.example.com", "preview.other.example"},
+	} {
+		t.Run(tc.host+tc.preview, func(t *testing.T) {
+			r := newRig(t)
+			r.s.Hostname, r.s.PreviewDomain = tc.host, tc.preview
+			// An existing login must be checked too.
+			if err := os.MkdirAll(filepath.Dir(r.s.cert()), 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(r.s.cert(), []byte("fake"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := r.s.Run(context.Background()); err == nil || !strings.Contains(err.Error(), "outside the Cloudflare login zone") {
+				t.Fatalf("got %v", err)
+			}
+			if calls := r.calls(t); calls != "" {
+				t.Fatalf("cloudflared called: %s", calls)
+			}
+			if len(r.sup.installed) != 0 || len(r.zm.ups) != 0 {
+				t.Fatal("local setup started")
+			}
+		})
 	}
 }
 

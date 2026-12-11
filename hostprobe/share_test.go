@@ -328,6 +328,10 @@ func TestMain(m *testing.M) {
 	// Tests never probe this machine's real router or tailnet; withForward
 	// gives a test its targets.
 	forwardTargets = func() []string { return nil }
+	publicTargets = func() ([]string, error) { return nil, nil } // withPublic
+	// Nor this user's cache directory: the public unit reads this file.
+	publicAddrFile = func() (string, error) { return testPublicAddrFile, nil }
+	publicOwner = func() (int, int) { return testPublicKept.UID, testPublicKept.GID }
 	// Nor this Mac's Tart: a report with no Tart path runs plain "tart".
 	resolveTart = func() string { return "tart" }
 	os.Exit(m.Run())
@@ -350,6 +354,46 @@ func TestShareNamedOCINetworkNeedsMailCheck(t *testing.T) {
 		if _, err := shareOn(context.Background(), &fakeRunner{}, nil, o); err != nil {
 			t.Errorf("oci_network %q: %v", n, err)
 		}
+	}
+}
+
+// A sandbox on a named network is not kept from the router at this machine's
+// public address, and lending says so. A dry run asks nothing, and a sandbox
+// with no network has no router to reach.
+func TestShareNamedOCINetworkNotesThePublicAddress(t *testing.T) {
+	var asked int
+	old := publicTargets
+	publicTargets = func() ([]string, error) { asked++; return []string{"203.0.113.7:443"}, nil }
+	// Nothing past this machine is forbidden for such a box, so nothing
+	// there is tried.
+	oldForward := forwardTargets
+	forwardTargets = func() []string { t.Error("the forward path was tried for a note"); return nil }
+	t.Cleanup(func() { publicTargets, forwardTargets = old, oldForward })
+	run := &fakeRunner{on: func(l string) (Result, bool) {
+		if strings.HasPrefix(l, "zm-run-conformance ") {
+			return Result{Stdout: "driver tart\nPASS  describe\nPASS  a box cannot send mail: smtp.example:587 (192.0.2.1:587) does not open\n"}, true
+		}
+		return Result{}, true
+	}}
+	bind := binderFunc(func(context.Context, computeapi.BindRunTargetRequest) (computeapi.RunTargetView, error) {
+		return computeapi.RunTargetView{}, nil
+	})
+	const note = "Potluck does not keep a box of the oci layer with a network from the router"
+	o := ShareOptions{Report: bigReport(), Images: []string{pinA}, NamePrefix: "h", Sizes: []string{"c1m2"}, OCINetwork: "zm-egress", NetMail: []string{"smtp.example"}}
+	res, err := shareOn(context.Background(), run, bind, o)
+	if err != nil || asked != 1 || !strings.Contains(strings.Join(res.Notes, "\n"), note) || !strings.Contains(strings.Join(res.Notes, "\n"), "it opens at 203.0.113.7:443") {
+		t.Fatalf("a sandbox on a named network: %v, %d questions, notes %q", err, asked, res.Notes)
+	}
+	if strings.Contains(strings.Join(res.Sizes[0].Conformance, " "), "203.0.113.7") {
+		t.Fatalf("the public address is forbidden on a layer that does not block it: %v", res.Sizes[0].Conformance)
+	}
+	o.DryRun = true
+	if res, err = shareOn(context.Background(), run, bind, o); err != nil || asked != 1 || strings.Contains(strings.Join(res.Notes, "\n"), note) {
+		t.Fatalf("a dry run: %v, %d questions, notes %q", err, asked, res.Notes)
+	}
+	o.DryRun, o.OCINetwork, o.NetMail = false, "none", nil
+	if res, err = shareOn(context.Background(), run, bind, o); err != nil || asked != 1 || strings.Contains(strings.Join(res.Notes, "\n"), note) {
+		t.Fatalf("a sandbox with no network: %v, %d questions, notes %q", err, asked, res.Notes)
 	}
 }
 

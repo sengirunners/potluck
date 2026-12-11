@@ -106,12 +106,12 @@ func SoftnetAdvice(macOS, arch string) string {
 	return softnet.For(major, arch).Text(major, softnet.Command)
 }
 
-// CheckSoftnetRules runs the Softnet at path on the exact rules a box
-// boots with. Upstream parses all rules before this flag's early return,
+// CheckSoftnetRules runs the Softnet at path on rules of the kind a box
+// boots with (vmhost.SoftnetProbeRules). Upstream parses all rules before this flag's early return,
 // before sudo, bootpd or vmnet: no VM or network is created.
 // One that did not answer in time is errNoAnswer.
 func CheckSoftnetRules(ctx context.Context, run Runner, path string) error {
-	block, err := vmhost.SoftnetBlockRules()
+	block, err := vmhost.SoftnetProbeRules()
 	if err != nil {
 		return err
 	}

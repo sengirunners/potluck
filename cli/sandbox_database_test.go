@@ -74,4 +74,13 @@ func TestSandboxDatabaseCLI(t *testing.T) {
 	if out := run(false, "sandbox", "database"); strings.TrimSpace(out) != "app-db "+recipe.Image {
 		t.Fatalf("list printed %q", out)
 	}
+	run(false, "sandbox", "database", "set", "app-db", "--image", recipe.Image, "--manifest-file", "-", "--artifact", "acme/app:12345:db-image")
+	if s := got.Source; s == nil || s.Kind != "github-artifact" || s.Repo != "acme/app" || s.RunID != 12345 || s.Artifact != "db-image" {
+		t.Fatalf("--artifact sent %+v", got.Source)
+	}
+	for _, bad := range []string{"acme/app", "acme/app:x:db", "acme/app:0:db", "acme/app:1:"} {
+		if _, err := parseArtifact(bad); err == nil {
+			t.Errorf("--artifact %q taken", bad)
+		}
+	}
 }

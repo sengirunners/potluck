@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 
 	"github.com/sengirunners/potluck/computeapi"
@@ -224,17 +225,31 @@ func byHandle(ctx context.Context, db *sql.DB, handle string) (row, bool, error)
 	return r, err == nil, err
 }
 
-// listRows are target's handles whose area passes areaSQL (sc.AreaSQL).
-func listRows(ctx context.Context, db *sql.DB, target string, liveOnly bool, areaSQL string, areaArgs []any) ([]row, error) {
+// listMax is the most rows listRows reads.
+var listMax = computeapi.HandleListMax
+
+// listRows are target's newest listMax handles whose area passes areaSQL
+// (sc.AreaSQL); with an actor, only those actor acquired whose request key
+// starts with request (the actor column is what says whose a handle is: a
+// request key's tag of its actor is a short hash). cut says more matched.
+func listRows(ctx context.Context, db *sql.DB, target string, liveOnly bool, actor, request, areaSQL string, areaArgs []any) (rs []row, cut bool, err error) {
 	q := `SELECT ` + handleCols + ` FROM run_handles WHERE target=? AND (` + areaSQL + `)`
+	args := append([]any{target}, areaArgs...)
 	if liveOnly {
 		q += ` AND ended=''`
 	}
-	rows, err := db.QueryContext(ctx, q+` ORDER BY created DESC LIMIT 500`, append([]any{target}, areaArgs...)...)
-	if err != nil {
-		return nil, err
+	if actor != "" {
+		q += ` AND actor=? AND instr(request_id, ?) = 1`
+		args = append(args, actor, request)
 	}
-	return scanRows(rows)
+	rows, err := db.QueryContext(ctx, q+` ORDER BY created DESC LIMIT `+strconv.Itoa(listMax+1), args...)
+	if err != nil {
+		return nil, false, err
+	}
+	if rs, err = scanRows(rows); len(rs) > listMax {
+		rs, cut = rs[:listMax], true
+	}
+	return rs, cut, err
 }
 
 // unendedRows are every binding's rows not yet ended in one project,
