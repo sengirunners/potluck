@@ -36,6 +36,27 @@ func syncRepos(t *testing.T) (private, public string) {
 	if err := os.WriteFile(filepath.Join(bin, "gitleaks"), []byte(leaks), 0700); err != nil {
 		t.Fatal(err)
 	}
+	// Only a check on the exact staged commit can succeed. All GitHub calls stay local.
+	gh := `#!/bin/sh
+set -eu
+test "$1" = api
+test "$2" = --hostname
+test "$3" = github.com
+shift 2
+test "$2" = "repos/sengirunners/potluck/commits/$CHECK_SHA/check-runs?check_name=go&filter=latest"
+test "$3" = --jq
+test -n "$4"
+case "$CHECK_RESULT" in
+  missing) exit 0 ;;
+  unavailable) exit 1 ;;
+  *) echo "$CHECK_RESULT" ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(bin, "gh"), []byte(gh), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CHECK_SHA", "")
+	t.Setenv("CHECK_RESULT", "missing")
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	public = filepath.Join(dir, "public.git")
 	private = filepath.Join(dir, "private")
@@ -104,7 +125,22 @@ func sync(t *testing.T, private, dir string, args ...string) (string, error) {
 	t.Helper()
 	cmd := exec.Command("bash", append([]string{filepath.Join(private, "scripts", "public-sync.sh")}, args...)...)
 	cmd.Dir, cmd.Env = filepath.Join(private, dir), gitEnv()
+	// Distinct commit dates prevent regenerating a commit in the same second
+	// from looking like promotion of the original object.
+	date := "2026-01-01T00:00:00Z"
+	if os.Getenv("CHECK_SHA") != "" {
+		date = "2026-01-02T00:00:00Z"
+	}
+	cmd.Env = append(cmd.Env, "GIT_AUTHOR_DATE="+date, "GIT_COMMITTER_DATE="+date)
+	public := filepath.Join(os.Getenv("HOME"), "public.git")
+	refs := func() string { return git(t, public, "for-each-ref", "--format=%(refname) %(objectname)") }
+	before := refs()
 	out, err := cmd.CombinedOutput()
+	if err != nil || args[len(args)-1] != "--push" {
+		if after := refs(); after != before {
+			t.Fatalf("a refusal or dry run changed public refs: %s -> %s: %s", before, after, out)
+		}
+	}
 	return string(out), err
 }
 
@@ -115,14 +151,85 @@ func samePublicTree(t *testing.T, private, public string) {
 	}
 }
 
+func stage(t *testing.T, private, public, dir string) string {
+	t.Helper()
+	before := git(t, public, "rev-parse", "main")
+	t.Setenv("CHECK_SHA", "")
+	t.Setenv("CHECK_RESULT", "missing")
+	if out, err := sync(t, private, dir, "origin/main", "--push"); err != nil {
+		t.Fatalf("stage: %v: %s", err, out)
+	}
+	if got := git(t, public, "rev-parse", "main"); got != before {
+		t.Fatalf("staging moved main from %s to %s", before, got)
+	}
+	staged := git(t, public, "rev-parse", "release-staging")
+	if parent := git(t, public, "show", "-s", "--format=%P", staged); parent != before {
+		t.Fatalf("staged parents %q, want only public main %s", parent, before)
+	}
+	if got, want := git(t, public, "rev-parse", staged+"^{tree}"), git(t, private, "rev-parse", "origin/main^{tree}"); got != want {
+		t.Fatalf("staged tree %s, want %s", got, want)
+	}
+	t.Setenv("CHECK_SHA", staged)
+	return staged
+}
+
+func promote(t *testing.T, private, public, dir, staged string) {
+	t.Helper()
+	t.Setenv("CHECK_RESULT", "success")
+	if out, err := sync(t, private, dir, "origin/main", "--push"); err != nil {
+		t.Fatalf("promote: %v: %s", err, out)
+	}
+	if got := git(t, public, "rev-parse", "main"); got != staged {
+		t.Fatalf("promoted %s, want checked commit %s", got, staged)
+	}
+	samePublicTree(t, private, public)
+}
+
+func TestPublicSyncChecksTheStagedCommit(t *testing.T) {
+	private, public := syncRepos(t)
+	commit(t, private, "release.txt", "first\n")
+	staged := stage(t, private, public, ".")
+	for _, result := range []string{"missing", "pending", "failure", "unavailable"} {
+		t.Setenv("CHECK_RESULT", result)
+		if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil {
+			t.Fatalf("%s check accepted: %s", result, out)
+		}
+	}
+	promote(t, private, public, ".", staged)
+	commit(t, private, "release.txt", "next\n")
+	next := stage(t, private, public, ".")
+	promote(t, private, public, ".", next)
+}
+
+func TestPublicSyncRechecksHoldBeforePromotion(t *testing.T) {
+	private, public := syncRepos(t)
+	fix := commit(t, private, "fix.txt", "fix\n")
+	stage(t, private, public, ".")
+	commit(t, private, "public-hold/fence", "wait for roll-out\n")
+	t.Setenv("CHECK_RESULT", "success")
+	if out, err := sync(t, private, ".", fix, "--push"); err == nil || !strings.Contains(out, "held by public-hold/fence") {
+		t.Fatalf("hold after staging: %v: %s", err, out)
+	}
+}
+
+func TestPublicSyncRejectsUnexpectedStagingHistory(t *testing.T) {
+	private, public := syncRepos(t)
+	commit(t, private, "release.txt", "first\n")
+	unrelated := git(t, private, "commit-tree", "HEAD^{tree}", "-m", "unrelated")
+	git(t, private, "push", "--quiet", public, unrelated+":refs/heads/release-staging")
+	t.Setenv("CHECK_SHA", unrelated)
+	t.Setenv("CHECK_RESULT", "success")
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil || !strings.Contains(out, "diverged") {
+		t.Fatalf("unexpected staging parent: %v: %s", err, out)
+	}
+}
+
 // Started from a folder inside the repository, the script still scans and publishes the whole tree.
 func TestPublicSyncPublishesTheTree(t *testing.T) {
 	private, public := syncRepos(t)
 	commit(t, private, "new.txt", "two\n")
-	if out, err := sync(t, private, "scripts", "origin/main", "--push"); err != nil {
-		t.Fatalf("sync: %v: %s", err, out)
-	}
-	samePublicTree(t, private, public)
+	staged := stage(t, private, public, "scripts")
+	promote(t, private, public, "scripts", staged)
 	scanned, err := os.ReadFile(filepath.Join(os.Getenv("HOME"), "scanned"))
 	if err != nil || !strings.Contains(string(scanned), "new.txt") || !strings.Contains(string(scanned), "scripts") {
 		t.Fatalf("the scan did not cover the whole tree: %v: %q", err, scanned)
@@ -162,10 +269,8 @@ func TestPublicSyncRefusesToPushWhileAHoldIsOn(t *testing.T) {
 
 	// The hold comes off on the private main; the same sync then publishes everything, and no hold file goes over.
 	commit(t, private, "public-hold/fence", "")
-	if out, err := sync(t, private, ".", "origin/main", "--push"); err != nil {
-		t.Fatalf("sync after the hold came off: %v: %s", err, out)
-	}
-	samePublicTree(t, private, public)
+	staged := stage(t, private, public, ".")
+	promote(t, private, public, ".", staged)
 	if files := git(t, public, "ls-tree", "-r", "--name-only", "main"); strings.Contains(files, "public-hold") {
 		t.Fatalf("a hold file reached the public repository: %s", files)
 	}
@@ -290,10 +395,8 @@ func TestPublicSyncPinsReviewedHitsToTheirValue(t *testing.T) {
 	commit(t, private, "new.txt", "two\n")
 	t.Setenv("LEAKS_EXIT", "1")
 	t.Setenv("LEAKS_JSON", `[{"Fingerprint":"new.txt:generic-api-key:1","Secret":"two"}]`)
-	if out, err := sync(t, private, ".", "origin/main", "--push"); err != nil {
-		t.Fatalf("a reviewed hit refused the push: %v: %s", err, out)
-	}
-	samePublicTree(t, private, public)
+	staged := stage(t, private, public, ".")
+	promote(t, private, public, ".", staged)
 	before := git(t, public, "rev-parse", "main")
 	commit(t, private, "new.txt", "three\n")
 	t.Setenv("LEAKS_JSON", `[{"Fingerprint":"new.txt:generic-api-key:1","Secret":"three"}]`)
@@ -303,4 +406,46 @@ func TestPublicSyncPinsReviewedHitsToTheirValue(t *testing.T) {
 	if after := git(t, public, "rev-parse", "main"); after != before {
 		t.Fatalf("public main moved from %s to %s", before, after)
 	}
+}
+
+func TestPublicSyncLeavesLocalTagsBehind(t *testing.T) {
+	private, public := syncRepos(t)
+	commit(t, private, "candidate", "test")
+	git(t, private, "config", "push.followTags", "true")
+	git(t, private, "tag", "-a", "local", "-m", "local", "HEAD^")
+	staged := stage(t, private, public, ".")
+	promote(t, private, public, ".", staged)
+	if tags := git(t, public, "tag"); tags != "" {
+		t.Fatalf("unexpected public tags: %s", tags)
+	}
+}
+
+func TestPublicSyncRejectsNonSnapshotMetadata(t *testing.T) {
+	private, public := syncRepos(t)
+	commit(t, private, "candidate", "test")
+	git(t, private, "push", "--quiet", public, "HEAD:release-staging")
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil || !strings.Contains(out, "unexpected staging history") {
+		t.Fatalf("non-snapshot staging: %v: %s", err, out)
+	}
+}
+
+func TestPublicSyncSupersedesCandidateWithoutMovingMain(t *testing.T) {
+	private, public := syncRepos(t)
+	base := git(t, public, "rev-parse", "main")
+	older := commit(t, private, "candidate", "first")
+	first := stage(t, private, public, ".")
+	commit(t, private, "candidate", "second")
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err != nil {
+		t.Fatalf("supersede: %v: %s", err, out)
+	}
+	next := git(t, public, "rev-parse", "release-staging")
+	if git(t, public, "rev-parse", next+"^") != first || git(t, public, "rev-parse", "main") != base {
+		t.Fatal("supersession must advance only staging from its previous tip")
+	}
+	t.Setenv("CHECK_RESULT", "success")
+	if out, err := sync(t, private, ".", older, "--push"); err == nil {
+		t.Fatalf("superseded snapshot accepted: %s", out)
+	}
+	t.Setenv("CHECK_SHA", next)
+	promote(t, private, public, ".", next)
 }

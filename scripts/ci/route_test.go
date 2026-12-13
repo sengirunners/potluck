@@ -172,3 +172,16 @@ func TestRunnerRouteURLList(t *testing.T) {
 		}
 	}
 }
+
+// A report from a different runner pool must not strand the public release.
+func TestPublicMirrorRunner(t *testing.T) {
+	for _, tc := range []struct{ repo, want string }{
+		{"sengirunners/potluck", "sengi-standard-4-ubuntu-2404"},
+		{"example/other", "oncall-pc-potluck-4"},
+	} {
+		got := route(t, "{}", "GITHUB_REPOSITORY="+tc.repo, "ROUTE_LABEL=", "ROUTE_FALLBACK=oncall-pc-potluck-4")
+		if got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.repo, got, tc.want)
+		}
+	}
+}

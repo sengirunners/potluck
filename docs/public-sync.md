@@ -4,44 +4,79 @@ Potluck has two repositories:
 
 - `sengirunners/potluck-private`: where the work happens. Branches, pull requests, history and the release
   environment's original setup live here.
-- `sengirunners/potluck`: the public repository. Its main is a series of single commits, each a copy of one
-  private main commit's tree, made by the project identity `Sengi, Inc. <ops@sengi.run>` and signed off by it.
+- `sengirunners/potluck`: the public repository. Each snapshot copies one private main commit's tree into a
+  public commit made and signed off by the project identity `Sengi, Inc. <ops@sengi.run>`.
 
-The copy goes one way, private to public. Nothing else goes over: no history, branches, tags or pull request refs,
-because the private history carries personal addresses.
+Only snapshots cross from private to public. The public commits have public parents. Private history carries
+personal addresses, so never push private commits, branches, tags or pull request refs to the public repository.
 
 ## When
 
-Once per release: when a private main commit should reach people who install Potluck. A push to the public main
-starts its CI and its release workflow, which publishes the signed release that `install.sh` and `potluck upgrade`
-install.
+Sync once per release. **Staging makes the snapshot public.** The first push puts a new candidate on
+`release-staging` for public CI. Only a push to public `main` starts the release workflow that publishes
+the signed release for `install.sh` and `potluck upgrade`.
 
 ## How
 
-From a clone of the private repository, with `origin` pointing at `potluck-private`:
+Use a clean clone of the private repository with `origin` pointing at `potluck-private`. You need Git,
+gitleaks, Python 3, write access to the public repository and an authenticated GitHub CLI (`gh`) that can
+read public check runs. Pin the private commit once so both steps use the same snapshot even if private
+main advances.
 
 ```sh
 git fetch origin
-git switch --detach origin/main             # run the script that is in the commit you publish
-scripts/public-sync.sh origin/main          # makes the commit, scans and prints it; pushes nothing
-scripts/public-sync.sh origin/main --push   # the same, then pushes it to the public main
+candidate=$(git rev-parse origin/main)
+git switch --detach "$candidate"
+scripts/public-sync.sh "$candidate"
 ```
 
-The script fetches the private main itself and refuses to run unless it is the same file as the
-`scripts/public-sync.sh` in the commit being published, so a checkout that is behind cannot publish with older
-rules. An older checkout may carry a script without that check: fetch and switch as above first.
+The dry run scans the tree and prints a change summary without pushing. Review the gitleaks output and the
+full changed file list before staging. For a long diff, run `git diff --name-status <public-main-sha> <candidate-sha>`
+with the two public commit IDs printed by the dry run. Stop if you see a real secret, a person's address,
+a private repository's name or a machine's name. Fix it on private main first and start again with the
+corrected commit.
 
-The script refuses a commit that does not contain the private commit the public main already carries: it copies
-the whole tree, so publishing an older commit would undo everything merged since. When two people publish close
-together, the second publishes `origin/main` again after `git fetch origin`.
+Test fixtures and public keys can trigger findings. `--push` refuses any hit outside `.gitleaks-reviewed` at
+the repository root. Each entry records the reviewed hit and a hash of its value (`<file:rule:line> <sha256>`,
+printed by the refusal). A changed value or moved line needs fresh review. Review changes to that file as
+carefully as code.
 
-Before `--push`, read the gitleaks output and the changed file list. Test fixtures and public keys are expected. `--push` refuses while gitleaks reports any hit not listed in `.gitleaks-reviewed` at the repository root. Each line there is a hit someone read and allowed, with the hash of its value (`<file:rule:line> <sha256>`, printed by the refusal), so a real secret later put on a listed line is still refused, and a moved line is read again. Changes to that file deserve the same care as the code.
-Stop if you see a real secret, a person's address, a private repository's name or a machine's name: fix it on the
-private main first, then sync again.
+### Stage the candidate
 
-The public main is protected (the `go` check is required), so the push needs an admin. The public repository
-refuses new branches and force pushes from anyone, and new tags from anyone but its release workflow, so a clone
-whose `origin` still names the public repository cannot put private history there.
+```sh
+scripts/public-sync.sh "$candidate" --push
+```
+
+For a new tree this first run advances only the public `release-staging` branch. Record the public commit SHA.
+Wait for the public repository's GitHub Actions `go` check on that exact SHA to succeed. A green private build
+or a check on another commit does not qualify. If the check is queued, check runner access below. If it fails,
+fix the cause on private main and stage a corrected snapshot.
+
+### Promote the checked commit
+
+Run the same command again with the **same pinned private SHA**.
+
+```sh
+scripts/public-sync.sh "$candidate" --push
+```
+
+The script checks for a single completed, successful GitHub Actions `go` run on the staged commit and verifies
+that staging still points at that SHA. It then fast-forwards public `main` to the identical commit. If the tree
+was already staged, even your first `--push` can promote it. Keep `release-staging` in place.
+Never open a public release PR, force-push or use an admin bypass. Verify that public `main` contains the
+checked SHA and that the release workflow publishes the intended version.
+
+### Concurrent releases
+
+The script fetches private main and checks that the script running matches the one in the selected commit.
+An old checkout might lack this check, so always fetch and switch first. Both staging and promotion must
+pass the hold and scan checks.
+
+A later private main snapshot can supersede a staged candidate only if it descends from the private commit
+represented by that candidate. The new public snapshot advances `release-staging` by fast-forward and needs
+its own successful check. Superseded snapshots remain in public history. If another release advances either
+branch, fetch again and compare the snapshots. Never move either branch backwards or promote an older tree
+over a newer one.
 
 ## Holds: a security fix reaches our machines first
 
@@ -80,14 +115,18 @@ then differ from the private tree and the next sync would undo the change.
 - Actions: approval required for fork pull request runs from all outside collaborators; default workflow token
   read-only.
 - Private vulnerability reporting on (`SECURITY.md`).
-- Branch protection on main: the `go` check required.
+- Public `main` requires the GitHub Actions `go` check.
+- A branch creation ruleset blocks creation of every branch except `refs/heads/release-staging`.
+  Separate all-branch rules still forbid deletion and force pushes and enforce project identity on **every**
+  branch, including `release-staging`. Exclude the staging branch only from the creation restriction.
 - Environment `potluck-release`, deploying from main only, holding the secret `POTLUCK_RELEASE_KEY`.
 - Environment `potluck-apple`, deploying from main only, holding Apple's signing keys once they are set up
   ([release-keys.md](release-keys.md#apples-signing-keys)).
 - Tag rulesets: "tags only from the release workflow" refuses creating, moving or deleting any tag but
   `refs/tags/potluck-main-*` and `refs/tags/mcp-bundle-v*` (the MCP bundle's releases, `mcp-registry/README.md`);
   "only project-identity commits" holds those tags to the project identity's commits.
-- Runners: `ci.yml`'s `go` job and `release.yml` run on a push to main on `vars.CI_ROUTE_LABEL` /
-  `vars.RELEASE_RUNNER` or the Sengi label `sengi-standard-*`. Whichever runners serve them must accept this
-  repository, or the required `go` check stays queued and no release is made. A self-hosted runner group serves it
-  only when the group lists it by name; fork pull requests run on GitHub-hosted runners.
+- The `go` job in `ci.yml` runs on pushes to `release-staging` and `main`. The release workflow runs on
+  pushes to `main` only. Runners selected by `vars.CI_ROUTE_LABEL`, `vars.RELEASE_RUNNER` or the Sengi
+  label `sengi-standard-*` must accept this repository, or the required `go` check stays queued and no release
+  is made. A self-hosted runner group serves it only when the group lists it by name. Fork pull requests run
+  on GitHub-hosted runners.

@@ -31,7 +31,8 @@ jobs:
   govulncheck:
     needs: route
     if: ${{ !cancelled() }}
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.label || 'oncall-pc-potluck-4' }}
+    # If route itself failed, use the four-core runner available to both repositories.
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.label || 'sengi-standard-4-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

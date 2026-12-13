@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Copies one commit of this (private) repository to the public repository as one new commit on its main,
 # by the project identity. Only that commit's tree goes over, exactly (git commit-tree on the private tree object,
-# parented on the public main): no history, branches, tags or pull request refs.
+# parented on the last public snapshot): no history, branches, tags or pull request refs.
 # docs/public-sync.md says when and how to run it.
 #
 # usage: scripts/public-sync.sh <commit> [--push]
 # Without --push it makes the commit, scans the tree and prints what changed, and pushes nothing.
 # It pushes nothing while a hold is on (a file under public-hold/: a security fix not yet on our machines).
-# Needs git, gitleaks, python3 and write access to the public repository (an admin: main is protected).
+# Needs git, gitleaks, python3, gh and write access. Run --push again after staging CI passes.
 set -euo pipefail
 
 PUBLIC="https://github.com/sengirunners/potluck.git"
@@ -115,14 +115,60 @@ if [ "$unreviewed" -ne 0 ]; then
 	fi
 fi
 
-new="$(printf 'Potluck: sync from the private main\n\nSigned-off-by: %s <%s>\n' "$NAME" "$EMAIL" |
-	GIT_AUTHOR_NAME="$NAME" GIT_AUTHOR_EMAIL="$EMAIL" GIT_COMMITTER_NAME="$NAME" GIT_COMMITTER_EMAIL="$EMAIL" \
-		git -c commit.gpgsign=false commit-tree "$sha^{tree}" -p "$public_main")"
+# Staging is append-only. Accept only a linear sequence of public snapshots
+# whose trees are represented in this private commit's history.
+identity="$NAME <$EMAIL>"
+message="$(printf 'Potluck: sync from the private main\n\nSigned-off-by: %s' "$identity")"
+stage=refs/heads/release-staging
+parent=$public_main
+staged="$(git ls-remote --heads "$PUBLIC" "$stage")"
+if [ -n "$staged" ]; then
+	git fetch --quiet --no-tags "$PUBLIC" "$stage"
+	parent="$(git rev-parse FETCH_HEAD)"
+	git merge-base --is-ancestor "$public_main" "$parent" || {
+		echo "public-sync: staging has diverged from public main" >&2
+		exit 1
+	}
+	git log --format=%T "$sha" >"$work/trees"
+	git rev-list "$public_main..$parent" >"$work/candidates"
+	while read -r candidate; do
+		if [ "$(git show -s --no-notes --format='%an <%ae>|%cn <%ce>|%B' "$candidate")" != "$identity|$identity|$message" ] ||
+			[ "$(git show -s --format='%P' "$candidate" | wc -w | tr -d ' ')" != 1 ] ||
+			! grep -Fxq "$(git rev-parse "$candidate^{tree}")" "$work/trees"; then
+			echo "public-sync: unexpected staging history or newer private tree at $candidate" >&2
+			exit 1
+		fi
+	done <"$work/candidates"
+fi
+
+if [ "$(git rev-parse "$parent^{tree}")" = "$(git rev-parse "$sha^{tree}")" ]; then
+	new=$parent
+else
+	new="$(printf '%s\n' "$message" |
+		GIT_AUTHOR_NAME="$NAME" GIT_AUTHOR_EMAIL="$EMAIL" GIT_COMMITTER_NAME="$NAME" GIT_COMMITTER_EMAIL="$EMAIL" \
+			git -c commit.gpgsign=false commit-tree "$sha^{tree}" -p "$parent")"
+fi
 git diff --stat "$public_main" "$new" >"$work/.stat"
 sed -n 1,40p "$work/.stat"
 echo "public-sync: commit $new (tree of $sha) on public main $public_main"
 if [ "$push" = "--push" ]; then
-	git push --quiet --no-verify "$PUBLIC" "$new:refs/heads/main"
+	if [ "$new" != "$parent" ]; then
+		git push --quiet --no-verify --no-follow-tags "$PUBLIC" "$new:$stage"
+		echo "public-sync: staged $new; rerun with $sha --push after public CI passes"
+		exit 0
+	fi
+	# Never rely on a maintainer's ability to push through a required check.
+	result="$(gh api --hostname github.com "repos/sengirunners/potluck/commits/$new/check-runs?check_name=go&filter=latest" \
+		--jq "[.check_runs[] | select(.app.slug == \"github-actions\" and .name == \"go\" and .head_sha == \"$new\")] | if length == 1 and .[0].status == \"completed\" then .[0].conclusion else \"unready\" end")"
+	if [ "$result" != success ]; then
+		echo "public-sync: public go check for $new has not passed ($result)" >&2
+		exit 1
+	fi
+	[ "$(git ls-remote --heads "$PUBLIC" "$stage" | cut -f1)" = "$new" ] || {
+		echo "public-sync: staging changed during verification" >&2
+		exit 1
+	}
+	git push --quiet --no-verify --no-follow-tags "$PUBLIC" "$new:refs/heads/main"
 	echo "public-sync: pushed $new to $PUBLIC main"
 elif [ -n "$held" ]; then
 	printf '%s\n' "$held" | sed 's/^/public-sync: not pushed, and --push would refuse: held by /' >&2

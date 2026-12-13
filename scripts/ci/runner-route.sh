@@ -11,6 +11,11 @@
 # CAPACITY_JSON, when set, is the report to read instead of fetching it (tests).
 set -u
 label=${ROUTE_FALLBACK:?}
+# The public mirror has no registration for the private pool's scale set.
+# An explicitly configured route can still select a healthy runner.
+if [ "${GITHUB_REPOSITORY:-}" = sengirunners/potluck ] && [ "$label" = oncall-pc-potluck-4 ]; then
+  label=sengi-standard-4-ubuntu-2404
+fi
 if [ "${ROUTING:-}" = off ]; then
   why="routing is off (CI_ROUTING)"
 elif [ -z "${ROUTE_LABEL:-}" ] || { [ -z "${CAPACITY_URL:-}" ] && [ -z "${CAPACITY_JSON+x}" ]; }; then
