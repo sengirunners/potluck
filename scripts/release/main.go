@@ -171,8 +171,12 @@ func splitTarget(t string) (goos, goarch string, err error) {
 	return goos, goarch, nil
 }
 
-// buildPrograms builds the platform's programs into dir.
-func buildPrograms(version, commit, goos, goarch, dir string) error {
+// buildPrograms builds the platform's programs into dir. A variable so that a test of what is packed around the
+// programs (the tarball's files, the menu bar zip) can pack stand-ins instead of compiling every program for every
+// platform; tests that run or install the programs build them.
+var buildPrograms = goBuildPrograms
+
+func goBuildPrograms(version, commit, goos, goarch, dir string) error {
 	ldflags := fmt.Sprintf("-s -w -X %s/kit/api.Version=%s -X %s/kit/api.Commit=%s", module, version, module, commit)
 	// -buildvcs=false: the stamp says whether the checkout is clean, which the output directory alone changes.
 	args := []string{"build", "-trimpath", "-buildvcs=false", "-ldflags", ldflags, "-o", dir + "/"}

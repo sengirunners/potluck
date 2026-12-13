@@ -437,10 +437,13 @@ func TestCloudHVAgentImageIsTheAgentTemplate(t *testing.T) {
 		"calls": {"curl https://nodejs.org/dist/v91.1.1/node-v91.1.1-linux-x64.tar.xz\n",
 			"curl https://github.com/cli/cli/releases/download/v92.2.2/gh_92.2.2_linux_amd64.tar.gz\n",
 			"curl https://go.dev/dl/go93.3.3.linux-amd64.tar.gz\n"},
-		"container.sh": {"--no-install-recommends pkg-one pkg-two\n", "/cache/node-v91.1.1-linux-x64.tar.xz ",
+		"container.sh": {"--no-install-recommends bubblewrap apparmor-profiles apparmor-utils pkg-one pkg-two\n", "/cache/node-v91.1.1-linux-x64.tar.xz ",
 			"/cache/gh_92.2.2_linux_amd64.tar.gz ", "/cache/go93.3.3.linux-amd64.tar.gz ",
 			" @anthropic-ai/claude-code@94.4.4 @openai/codex@95.5.5\n"},
-		"seed/template.sh": {"\nfor t in git tool-one tool-two; do\n"},
+		"seed/template.sh": {"\nfor t in git tool-one tool-two; do\n",
+			"install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict",
+			"apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict",
+			"su box -c 'bwrap --unshare-user --unshare-net --ro-bind / / -- /usr/bin/true'"},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(b.file(file), want) {

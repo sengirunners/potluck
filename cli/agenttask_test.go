@@ -36,6 +36,11 @@ const fakeClaude = `#!/bin/sh
 sh -c '[ -z "${CLAUDE_CODE_OAUTH_TOKEN+x}" ] && [ -z "${ANTHROPIC_API_KEY+x}" ] && [ -z "${CLAUDE_CODE_REMOTE+x}" ]' || exit 11
 [ "$CLAUDE_CODE_DISABLE_BACKGROUND_TASKS" = 1 ] && [ "$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC" = 1 ] || exit 10
 prompt=$(cat)
+case "$prompt" in
+  login-out) echo "Not logged in · Please run /login"; exit 1 ;;
+  login-err) echo "Not logged in · Please run /login" >&2; exit 1 ;;
+  login-quote) echo "Example: Not logged in · Please run /login"; exit 1 ;;
+esac
 echo "argv: $*"
 case "$prompt" in "nothing verbose"*) i=0; while [ "$i" -lt 40 ]; do echo "line-$i"; i=$((i+1)); done ;; esac
 case "$prompt" in nothing*) echo "done: nothing"; exit 0 ;; esac
@@ -63,6 +68,7 @@ exec %s "$@"
 
 // agentTaskResultJSON is what the tests read of agent-task --json.
 type agentTaskResultJSON struct {
+	Diagnostic                        string
 	ErrorCode                         string             `json:"error_code"`
 	SetupS                            *float64           `json:"setup_s"`
 	Seconds                           float64            `json:"seconds"`
@@ -171,13 +177,32 @@ func TestAgentTask(t *testing.T) {
 		t.Setenv("PATH", fake+string(os.PathListSeparator)+sysPath)
 		o, e, code := m.run(t, "--json", "agent-task", "--image", "ref-image", "--prompt-file", prompt, "--secret-file", tok, "--timeout", "2m")
 		var r agentTaskResultJSON
-		if err := json.Unmarshal([]byte(o), &r); err != nil || code == 0 || r.State != "failed" || !r.Released || r.Exit != nil || !strings.Contains(r.Error, "box secrets door") {
+		if err := json.Unmarshal([]byte(o), &r); err != nil || code == 0 || r.State != "failed" || !r.Released || r.Exit != nil || r.Diagnostic != "credential_delivery_failed" || !strings.Contains(r.Error, "box secrets door") {
 			t.Fatalf("exit %d %+v %v\n%s", code, r, err, e)
 		}
 		noSecret(t, o, e)
 	})
 	m.ok(t, "secrets", "grant", "add", "--name", "CLAUDE_CODE_OAUTH_TOKEN", "--role", "owner", "--scope", "sandbox")
 
+	for _, tc := range []struct{ input, want string }{
+		{"login-out", "agent_reported_not_logged_in"},
+		{"login-err", "agent_reported_not_logged_in"},
+		{"login-quote", ""},
+	} {
+		t.Run(tc.input, func(t *testing.T) {
+			t.Setenv("PATH", fake+string(os.PathListSeparator)+sysPath)
+			path := filepath.Join(t.TempDir(), "input")
+			if err := os.WriteFile(path, []byte(tc.input), 0600); err != nil {
+				t.Fatal(err)
+			}
+			o, e, code := m.run(t, "--json", "agent-task", "claude", "--image", "ref-image", "--prompt-file", path, "--secret-file", tok, "--timeout", "2m")
+			var r agentTaskResultJSON
+			if err := json.Unmarshal([]byte(o), &r); err != nil || code != 1 || r.State != "exited" || r.Diagnostic != tc.want || !r.Released || r.Commits != 0 {
+				t.Fatalf("exit %d %+v %v\n%s", code, r, err, e)
+			}
+			noSecret(t, o, e)
+		})
+	}
 	t.Run("commits back, exit passes through", func(t *testing.T) {
 		t.Setenv("PATH", fake+string(os.PathListSeparator)+sysPath)
 		o, e, code := m.run(t, "--json", "agent-task", "claude", "--image", "ref-image", "--prompt-file", prompt, "--secret-file", tok, "--timeout", "2m")

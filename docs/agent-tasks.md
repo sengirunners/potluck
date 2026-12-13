@@ -2,7 +2,7 @@
 
 `potluck agent-task` runs a coding agent CLI once, non-interactively, in a fresh sandbox on your checkout's commit,
 and brings the commits it made back to your checkout as a ref. The machine that lends the sandbox needs no
-checkout, no git credential and no agent login: your client sends the code, the prompt and your credential for that
+checkout, no git credential and no agent login: your client sends the code, the prompt and, for Claude, your credential for that
 one run. The data for each agent is an adapter in `agenttasks/`; the first is Claude Code (`claude -p`).
 
 This is not `potluck agent-runner` (`docs/agent-runners.md`). A runner polls a vendor for cloud sessions and serves
@@ -13,6 +13,24 @@ potluck agent-task --prompt-file task.md --secret-file ~/.config/claude-token
 echo 'Fix the failing test in ./placement and commit.' | potluck agent-task claude --prompt-file - --on mini-c2m8@mini
 potluck agent-task --json --prompt-file task.md --dirty --timeout 2h
 ```
+
+## Codex with a guest-local Responses provider
+
+```sh
+potluck agent-task codex --local-provider responses --model example --image my-local-agent --prompt-file task.md
+```
+
+Use an image that starts a Responses API server on `http://127.0.0.1:11434/v1` inside each guest.
+The stock agent image includes the Codex CLI only. Potluck requires an explicit image, provider and
+model before placement. It does not install a server or check which models the image serves.
+The guest must support Codex's workspace-write sandbox. Check the resulting ref and tests because
+a successful CLI exit can still include a failed tool call.
+
+This runs `codex exec` with an empty inherited environment except for PATH, a fresh home and
+CODEX_HOME, ephemeral sessions and workspace-write. The prompt arrives on stdin. No credential
+or sandbox secret grant is used. Secret, database, effort and cooperative proxy options are
+unsupported. Placement still uses the usual sandbox network. Loopback selects the provider
+and does not restrict other guest traffic. Use a trusted image and host.
 
 ## Cooperative download proxy
 
@@ -54,9 +72,9 @@ Without `--cooperative-proxy`, task behavior is unchanged.
 
 A task is `potluck run`'s box job with an agent in it:
 
-1. Before anything is placed, the prompt and the credential are read. No credential refuses the task, naming
+1. Before placement the client reads the prompt. Claude also requires a credential. A missing credential names
    `claude setup-token`; nothing is leased.
-2. Placement, as `potluck run`, among box bindings whose driver runs a background process and accepts box secrets
+2. Placement, as `potluck run`, among box bindings whose driver runs a background process and, for Claude, accepts box secrets
    (verb `spawn`, capability `box-secrets`), from the adapter's template (Claude: `agent`) unless `--image` names
    another of the machine's images. The box is acquired with `net` `on`.
 3. The commit (default HEAD; `--ref`, `--dirty`, `--include-untracked`, `--full`, `--dir` as for `potluck run`) goes
@@ -65,7 +83,7 @@ A task is `potluck run`'s box job with an agent in it:
    the agent starts. Potluck installs nothing: the image must ship it.
 5. The prompt is written to `~/.potluck/agent-task/<job>/prompt`, through `exec` (as `potluck sandbox cp` copies a
    file).
-6. Your credential lands through the box-scope secrets door as a memory-only file. The pool must grant
+6. For Claude only, your credential lands through the box-scope secrets door as a memory-only file. The pool must grant
    your identity or role the credential name at sandbox scope; without that grant the task fails and releases
    its box. For example, a pool owner can grant `CLAUDE_CODE_OAUTH_TOKEN` to members with
    `potluck secrets grant add --name CLAUDE_CODE_OAUTH_TOKEN --role member --scope sandbox`.
@@ -115,6 +133,12 @@ stderr line names them after start.
 It also includes `ref` (absent when there are no commits), `commits` (how many past `commit`) and `last` (the agent's last 20
 lines of stdout); the agent's output then goes to stderr.
 
+An optional `diagnostic` distinguishes a failed attempt to deliver the credential to the sandbox
+(`credential_delivery_failed`) from Claude exiting 1 with a recognized login message in recent
+stdout or stderr (`agent_reported_not_logged_in`). The latter is an advisory based on untrusted
+output. It cannot establish why sign-in failed or authorize a retry. Neither diagnostic changes
+the exit status or `error_code`, and the field contains only the fixed label.
+
 `--stdout-file <path>` also writes stdout locally as it is followed, without the 20-line limit.
 The file must not already exist; it is created with permissions 0600. Stderr and JSON are not
 written to it. An open failure prevents placement; a write or close failure makes the command
@@ -133,11 +157,11 @@ never waits. `--timeout` starts when the agent does, after the wait.
 Recipes are read locally before placement, and a mismatch with the pushed commit warns as for `run`.
 
 `--model` and `--effort` pass values to the adapter's corresponding options. If an adapter does
-not support an option, the task is refused before placement. Without them, the agent uses its defaults.
+not support an option, the task is refused before placement. Claude uses its own defaults. Codex requires a model and does not accept an effort flag.
 Claude runs with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in its environment.
 
-## The credential
+## The Claude credential
 
 - It is yours: `--secret-file` is read on your machine (a regular file, at most 64 KiB), else the environment:
   Claude takes `$CLAUDE_CODE_OAUTH_TOKEN` (what `claude setup-token` prints), else `$ANTHROPIC_API_KEY`.
@@ -173,7 +197,7 @@ the table; `TestAdapters` checks it. No daemon or driver change is needed.
 
 ## Not built
 
-- More adapters (Codex), each one more row.
+- Hosted Codex logins and interactive session reconnect.
 - A GitHub token in the box, so the agent could push or open a pull request itself: you push the ref.
 - Running a task from a daemon, so it goes on while your machine sleeps.
 

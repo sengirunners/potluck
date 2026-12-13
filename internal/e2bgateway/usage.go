@@ -1,11 +1,14 @@
 package e2bgateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"sort"
 	"time"
@@ -18,21 +21,109 @@ import (
 )
 
 // keyUse is one line of `potluck-e2b usage`: the ended sandboxes one API key
-// made at one size, and the minutes the daemon's usage record bills for them.
+// made at one size, and the seconds they ran and were paused (ran).
 type keyUse struct {
-	Key           string `json:"key"` // the key's tag; "" for sandboxes no key of the file made
-	Size          string `json:"size,omitempty"`
-	Sandboxes     int    `json:"sandboxes"`
-	BilledMinutes int    `json:"billed_minutes"`
+	Key            string `json:"key"` // the key's tag; "" for sandboxes no key of the file made
+	Size           string `json:"size,omitempty"`
+	Sandboxes      int    `json:"sandboxes"`
+	RunningSeconds int64  `json:"running_seconds"`
+	PausedSeconds  int64  `json:"paused_seconds"`
+}
+
+// readPauses is the journal at path (lifecycle.go: <state>/pauses.jsonl), each
+// box's lines by its handle, in the file's order; no file is no lines. A
+// line that is not whole JSON is passed over: it is one the gateway is still
+// writing, or one a crash or a failed write cut, which the gateway writes
+// again whole. A whole line that is none of a gateway's (lifeEvent.written)
+// refuses the file: sums over a journal read in part would count paused time
+// as running.
+func readPauses(path string) (map[string][]lifeEvent, error) {
+	b, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	by := map[string][]lifeEvent{}
+	for n, line := range bytes.Split(b, []byte("\n")) {
+		if !json.Valid(line) {
+			continue
+		}
+		var e lifeEvent
+		if err := json.Unmarshal(line, &e); err != nil || !e.written() {
+			return nil, fmt.Errorf("%s: line %d is no line a gateway writes", path, n+1)
+		}
+		by[e.Handle] = append(by[e.Handle], e)
+	}
+	return by, nil
+}
+
+// ran is how long the box of usage row u ran and how long it was paused, in
+// whole seconds. Its life is the row's lease seconds from its acquire (the
+// daemon's count of them: docs/daemon.md "Usage"), cut to the whole seconds
+// before the journal's end line where the gateway's clock ended the sandbox
+// first. Within it the box is paused from each pause line to the next resume
+// line, by the lines' times whatever their order in the file, and to its end
+// after a pause with no resume. Its paused seconds are the whole ones, and
+// the rest of its life, a started second counted, it ran: the two add up to
+// the life. A row the record does not bill (usage.Compute: a box reclaimed,
+// lost or never up, or one its driver counted no time for) ran for none.
+func ran(u computeapi.BoxUsage, lines []lifeEvent) (running, paused int64, err error) {
+	if !u.Billed {
+		return 0, 0, nil
+	}
+	from, ok := parseAt(u.Acquired)
+	if !ok {
+		return 0, 0, api.Errorf(api.CodeUnavailable, "the daemon's usage record bills %s and does not say when it was acquired", u.Handle)
+	}
+	to := from.Add(time.Duration(u.LeaseS) * time.Second)
+	lines = append([]lifeEvent(nil), lines...)
+	at := func(e lifeEvent) time.Time { t, _ := parseAt(e.At); return t }
+	sort.SliceStable(lines, func(i, j int) bool { return at(lines[i]).Before(at(lines[j])) })
+	for _, e := range lines {
+		if t := at(e); e.Event == "end" && t.Before(to) {
+			to = from.Add(t.Sub(from).Truncate(time.Second))
+		}
+	}
+	if !to.After(from) {
+		return 0, 0, nil
+	}
+	var slept time.Duration
+	var since time.Time // of the pause the box is in; zero while it runs
+	for _, e := range lines {
+		t := at(e)
+		if t.Before(from) {
+			t = from
+		}
+		if t.After(to) {
+			t = to
+		}
+		switch {
+		case e.Event == "pause" && since.IsZero():
+			since = t
+		case e.Event == "resume" && !since.IsZero():
+			slept += t.Sub(since)
+			since = time.Time{}
+		}
+	}
+	if !since.IsZero() {
+		slept += to.Sub(since)
+	}
+	awake := to.Sub(from) - slept
+	return int64((awake + time.Second - 1) / time.Second), int64(slept / time.Second), nil
 }
 
 // keyUsage sums the daemon's usage rows (docs/daemon.md "Usage") per API key
 // and size, for boxes that ended at or after since and before until (the
-// zero time: no bound). A row is a key's as a live box is (madeBy): the
-// address the key acts as acquired the box, with a request id that starts
-// with the key's tag. Each key's client reads only its own address's rows, so a box
-// that no key's address acquired is no part of the sums.
-func keyUsage(ctx context.Context, keys []*apiKey, since, until time.Time) ([]keyUse, error) {
+// zero time: no bound): how many, and the seconds they ran and were paused
+// by the lines of the journal at path journal (ran). The journal is read
+// after the rows: a line written before a box's row was read is counted. A
+// row is a key's as a live box is (madeBy): the address the key acts as
+// acquired the box, with a request id that starts with the key's tag. Each
+// key's client reads only its own address's rows, so a box that no key's
+// address acquired is no part of the sums.
+func keyUsage(ctx context.Context, keys []*apiKey, since, until time.Time, journal string) ([]keyUse, error) {
 	rows := map[string]computeapi.BoxUsage{} // by handle: two keys' tokens may act as one address
 	actors := map[*client.Client]string{}    // the address each client acts as, by the daemon that keeps the rows
 	for _, k := range keys {
@@ -48,6 +139,10 @@ func keyUsage(ctx context.Context, keys []*apiKey, since, until time.Time) ([]ke
 			rows[u.Handle] = u
 		}
 	}
+	pauses, err := readPauses(journal)
+	if err != nil {
+		return nil, err
+	}
 	sum := map[[2]string]*keyUse{}
 	for _, u := range rows {
 		tag := ""
@@ -61,10 +156,13 @@ func keyUsage(ctx context.Context, keys []*apiKey, since, until time.Time) ([]ke
 		if sum[at] == nil {
 			sum[at] = &keyUse{Key: tag, Size: u.Size}
 		}
-		sum[at].Sandboxes++
-		if u.Billed {
-			sum[at].BilledMinutes += u.BillableMinutes
+		running, paused, err := ran(u, pauses[u.Handle])
+		if err != nil {
+			return nil, err
 		}
+		sum[at].Sandboxes++
+		sum[at].RunningSeconds += running
+		sum[at].PausedSeconds += paused
 	}
 	out := make([]keyUse, 0, len(sum))
 	for _, s := range sum {
@@ -168,7 +266,7 @@ func usage(args []string, out io.Writer, dial dialer) int {
 	if !to.IsZero() && !from.Before(to) {
 		return fail(fmt.Errorf("--since must be before --until"))
 	}
-	sums, err := keyUsage(context.Background(), keys, from, to)
+	sums, err := keyUsage(context.Background(), keys, from, to, newLifecycle(dir).journal)
 	if err != nil {
 		return fail(err)
 	}
@@ -184,7 +282,7 @@ func usage(args []string, out io.Writer, dial dialer) int {
 		if size == "" {
 			size = "-"
 		}
-		fmt.Fprintf(out, "key %s size %s sandboxes %d billed_minutes %d\n", key, size, u.Sandboxes, u.BilledMinutes)
+		fmt.Fprintf(out, "key %s size %s sandboxes %d running_seconds %d paused_seconds %d\n", key, size, u.Sandboxes, u.RunningSeconds, u.PausedSeconds)
 	}
 	return 0
 }

@@ -56,18 +56,19 @@ type agentTaskOptions struct {
 // back), how many there are, and the agent's last lines of stdout.
 type agentTaskResult struct {
 	jobResult
-	Agent   string   `json:"agent"`
-	Ref     string   `json:"ref,omitempty"`
-	Commits int      `json:"commits"`
-	Last    []string `json:"last,omitempty"`
+	Agent      string   `json:"agent"`
+	Ref        string   `json:"ref,omitempty"`
+	Commits    int      `json:"commits"`
+	Diagnostic string   `json:"diagnostic,omitempty"`
+	Last       []string `json:"last,omitempty"`
 	// Proxy records requested cooperative settings, not enforced network policy.
 	Proxy *taskproxy.Options `json:"cooperative_proxy,omitempty"`
 }
 
 func (a *app) agentTaskCmd() *cobra.Command {
 	var (
-		o                                  agentTaskOptions
-		secretFile, secretName, promptFile string
+		o                                                 agentTaskOptions
+		secretFile, secretName, promptFile, localProvider string
 	)
 	def := agenttasks.Default()
 	cmd := &cobra.Command{
@@ -89,7 +90,9 @@ With --wait, while every machine that fits has no room now, it waits for
 one as ` + a.cmd("run") + ` does, for up to that long (default 0: it fails at
 once); --timeout starts when the agent does, after the wait.
 
-The credential is yours: --secret-file is read here (else $` + strings.Join(def.Secrets, ", else $") + `)
+Codex requires --local-provider responses --model NAME and --image with a server for
+the Responses API on 127.0.0.1:11434/v1. It takes no login or secret flags.
+For Claude: --secret-file is read here (else $` + strings.Join(def.Secrets, ", else $") + `)
 and sent through the sandbox secrets door, only to trusted machines; the sandbox
 passes it to the agent through a file descriptor, never its environment.
 A sandbox-scope secret grant is required. With no credential, nothing is placed: get one with
@@ -112,6 +115,9 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 				o.adapter = ad
 			}
 			var err error
+			if err = o.checkProvider(cmd, localProvider); err != nil {
+				return err
+			}
 			if err = o.checkProxy(cmd); err != nil {
 				return err
 			}
@@ -128,7 +134,7 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 			if err != nil {
 				return err
 			}
-			o.want.Net, o.want.BoxSecrets = computeapi.NetOn, true
+			o.want.Net, o.want.BoxSecrets = computeapi.NetOn, o.adapter.LocalProvider == ""
 			if o.image == "" && o.database == "" {
 				o.want.Template = o.adapter.Template
 			}
@@ -172,8 +178,9 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 			return nil
 		}}
 	f := cmd.Flags()
+	f.StringVar(&localProvider, "local-provider", "", "Codex only: responses for a server inside the guest")
 	f.StringVar(&promptFile, "prompt-file", "", "the prompt, a file of yours (- for stdin); it reaches the agent on its stdin")
-	f.StringVar(&secretFile, "secret-file", "", "the agent's credential, a file of yours read here (default: from the environment); never a value on the command line")
+	f.StringVar(&secretFile, "secret-file", "", "Claude's credential, a file of yours read here (default: from the environment); never a value on the command line")
 	f.StringVar(&secretName, "secret-name", "", "what the credential is, one of "+strings.Join(def.Secrets, ", ")+" (default: the first; with no --secret-file, the only variable read)")
 	f.StringVar(&o.want.On, "on", "", "a shared machine size, as "+a.cmd("status")+" lists it (default: the smallest that fits)")
 	f.StringVar(&o.want.Size, "size", "", "a size the machine states")
@@ -181,7 +188,7 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 	f.StringVar(&o.ref, "ref", "", "the commit the agent starts from, in this checkout (default HEAD)")
 	f.DurationVar(&o.timeout, "timeout", time.Hour, "kill the agent after this long (exit 124)")
 	f.BoolVar(&o.keep, "keep", false, "leave the sandbox up afterwards, for "+a.cmd("sandbox exec")+" (it ends at its lease)")
-	f.StringVar(&o.model, "model", "", "the agent's model (default: the agent's own)")
+	f.StringVar(&o.model, "model", "", "model name (required for Codex, optional for Claude)")
 	f.StringVar(&o.effort, "effort", "", "the agent's reasoning effort (default: the agent's own)")
 	f.StringVar(&o.stdoutFile, "stdout-file", "", "write the full stdout locally to a new file with mode 0600")
 	o.addProxyFlags(cmd)
@@ -228,6 +235,12 @@ func readPrompt(path string, stdin io.Reader) ([]byte, error) {
 // first of the adapter's names (or name alone) set in the environment.
 // Errors never show a value.
 func taskCredential(ad agenttasks.Adapter, file, name string, getenv func(string) string) (string, string, error) {
+	if ad.LocalProvider != "" {
+		if name != "" || file != "" {
+			return "", "", fmt.Errorf("%s takes no secrets", ad.Name)
+		}
+		return "", "", nil
+	}
 	if name != "" && !ad.Accepts(name) {
 		return "", "", fmt.Errorf("--secret-name %s: %s takes one of %s", name, ad.Name, strings.Join(ad.Secrets, ", "))
 	}
@@ -296,6 +309,8 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 	r.Commit = b.Head
 	tail := &tailWriter{max: 16 << 10}
 	o.out = io.MultiWriter(o.out, tail)
+	stderr := &tailWriter{max: 4096}
+	o.errw = io.MultiWriter(o.errw, stderr)
 	o.finishGrace = time.Minute
 	o.drain = o.finishGrace
 
@@ -380,6 +395,7 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		return spawnAgentTask(ctx, box, o.timing, spawnArgv, o.secretName, o.secret, int((o.timeout+o.finishGrace+time.Second-1)/time.Second), bx.key)
 	})
 	res.Last = tail.lines(agentTaskLast)
+	res.Diagnostic = res.diagnostic(err, stderr.lines(agentTaskLast))
 	return res, err
 }
 

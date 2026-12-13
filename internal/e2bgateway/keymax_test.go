@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -223,9 +222,8 @@ func TestKeySandboxesPlanted(t *testing.T) {
 			t.Fatalf("the usage record has %d rows, want the three boxes'", len(all.Boxes))
 		}
 	}
-	want := []keyUse{{Key: k.name, Size: "micro", Sandboxes: 1, BilledMinutes: 1}}
-	if got, err := keyUsage(ctx, h.g.keys, time.Unix(0, 0), time.Time{}); err != nil || !reflect.DeepEqual(got, want) {
-		t.Fatalf("usage by key: %+v, %v; want %+v", got, err, want)
+	if got, err := keyUsage(ctx, h.g.keys, time.Unix(0, 0), time.Time{}, ""); err != nil || len(got) != 1 || got[0].Key != k.name || got[0].Size != "micro" || got[0].Sandboxes != 1 {
+		t.Fatalf("usage by key: %+v, %v; want one sandbox of size micro, the key's", got, err)
 	}
 }
 

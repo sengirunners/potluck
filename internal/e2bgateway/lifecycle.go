@@ -18,9 +18,9 @@ package e2bgateway
 //
 // The records are <state>/lifecycle.json. <state>/pauses.jsonl has one line
 // for each time a sandbox stopped counting as running (pause), counted again
-// (resume), or was ended by the gateway's clock (end), for whoever counts its
-// running time. The gateway reads it only when it starts, to find which of the
-// lines its records owe are written.
+// (resume), or was ended by the gateway's clock (end): `potluck-e2b usage`
+// counts a sandbox's running time by them (usage.go). The gateway reads it
+// only when it starts, to find which of the lines its records owe are written.
 
 import (
 	"bufio"
@@ -183,6 +183,15 @@ type lifeEvent struct {
 func (e lifeEvent) line() []byte {
 	b, _ := json.Marshal(e)
 	return append(b, '\n')
+}
+
+// written says whether e is a line a gateway writes: a pause, a resume or an
+// end, at a time that reads, of a key's box and of the sandbox that is its
+// handle's.
+func (e lifeEvent) written() bool {
+	_, timed := parseAt(e.At)
+	_, _, err := computeclient.SplitBoxHandle(e.Handle)
+	return timed && err == nil && e.Key != "" && e.Sandbox == sandboxID(e.Handle) && (e.Event == "pause" || e.Event == "resume" || e.Event == "end")
 }
 
 // gate is why a request may not reach a sandbox.

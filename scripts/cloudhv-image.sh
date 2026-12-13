@@ -105,7 +105,7 @@ agent_tools() {
   mkdir "$work/out"
   docker run --rm --init --name "potluck-cloudhv-image-$id" -v "$cache:/cache:ro" -v "$work/out:/out" -e DEBIAN_FRONTEND=noninteractive "$built" sh -euc "
     apt-get update -q
-    apt-get install -y -q --download-only --no-install-recommends $packages
+    apt-get install -y -q --download-only --no-install-recommends bubblewrap apparmor-profiles apparmor-utils $packages
     (cd /var/cache/apt/archives && tar -cf /out/debs.tar *.deb)
     tar -xJf /cache/node-v$node-linux-x64.tar.xz -C /usr/local --strip-components=1 --no-same-owner
     tar -xzf /cache/gh_${gh}_linux_amd64.tar.gz -C /tmp
@@ -132,6 +132,11 @@ tar -xf /mnt/seed/debs.tar -C /tmp/debs
 apt-get install -y -q --no-remove --no-install-recommends /tmp/debs/*.deb
 apt-get check -q
 rm -rf /tmp/debs
+# Ubuntu 24.04 ships the bwrap user-namespace profile separately. Keep the
+# guest-wide restriction in place and test the packaged helper as the task user.
+install -m 0644 /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/bwrap-userns-restrict
+apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
+su box -c 'bwrap --unshare-user --unshare-net --ro-bind / / -- /usr/bin/true'
 tar -xf /mnt/seed/local.tar -C /usr/local
 mkdir -p /etc/claude-code
 echo '{"env":{"DISABLE_AUTOUPDATER":"1"}}' > /etc/claude-code/managed-settings.json

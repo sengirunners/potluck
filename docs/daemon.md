@@ -1290,8 +1290,8 @@ whole tree down in 0.7 s.
 
 ### Agent tasks
 
-`potluck agent-task [claude] --prompt-file <file|->` runs a coding agent CLI once in a fresh box on the renter's
-pushed commit, with the renter's credential as the agent's spawn secret, and fetches the commits it made into
+`potluck agent-task [claude|codex] --prompt-file <file|->` runs a coding agent CLI once in a fresh box on the renter's
+pushed commit, with a guest-local provider for Codex or a memory-only credential for Claude, and fetches the commits it made into
 `refs/potluck/agent-task/<sandbox>` in the renter's checkout. It is `potluck run`'s box job with one step before the
 release (the box's bundle copied back), with no routes or state of its own. See `docs/agent-tasks.md`.
 
@@ -1441,17 +1441,35 @@ its own) that lets the unmodified E2B SDKs run on boxes.
     after a failed write a line can stand twice, and a line that is not JSON is one a crash or a failed write cut.
     Whoever reads the file leaves it whole: a gateway that starts looks in it for the lines its records owe, and writes
     the ones it does not find.
-- `potluck-e2b usage [--since TIME] [--until TIME] [--json]` prints, per API key and size, the sandboxes that ended in
-  that time and their billed minutes (a sandbox's paused time counts as its running time does), from the daemon's usage
-  rows (Usage, above), read with `mine=1` once per token of the keys file and once for the keys with none. A key is
-  named by its tag, never by the key. Boxes a key's address acquired whose request id starts with no tag of a key of
-  that address (made without the gateway, or by a key since removed) are one more line; boxes of any other address are
-  in none. It reads a span with more than 1000 rows as smaller spans, and prints no sums when it cannot read every row
-  and tell its key: a read that does not name whose boxes it listed or gives a row past `--until` (a daemon of an older
-  build), a row with no request id (a daemon that has not yet filled in the rows an older build wrote), or more than
-  1000 boxes ended in one instant. Reports that must meet end to end give both bounds. A row whose write failed is
+- `potluck-e2b usage [--since TIME] [--until TIME] [--json]` prints, per API key and size, the sandboxes whose boxes
+  ended in that time and the seconds they ran and were paused (`running_seconds`, `paused_seconds`), from the daemon's
+  usage rows (Usage, above), read with `mine=1` once per token of the keys file and once for the keys with none, and
+  from the journal of the gateway's state directory, `<state>/pauses.jsonl` (name the gateway's `--state` where it has
+  one: with no journal there, every second counts as running). The journal is one gateway's: of gateways that act as one
+  address, each with a state directory of its own, a report counts the paused time of the others' sandboxes as running.
+  All of a sandbox's seconds are in the report of the span its box's row ended in, and a sandbox whose box still lives
+  is in none. A sandbox's life is its row's `lease_s`, the whole seconds of its lease, counted from the row's acquire
+  time; where the gateway's clock ended the sandbox before its box, its life is the whole seconds from the acquire time
+  to its `end` line. Either way the part of a second at a life's end is not counted. Within its life a sandbox is paused
+  from each `pause` line to the next `resume` line, by the lines' times, and to its end after a `pause` with no
+  `resume`. Its paused seconds are the whole ones, and the rest of its life, the `--pause-nap` time after each pause
+  included, is its running seconds, so the two add up to its life. A row the record does not bill (a box reclaimed, lost
+  or never up, or one its driver counted no time for) adds a sandbox and no seconds. The driver's own figure, which can
+  lower a billed row's billable minutes, does not lower its seconds. The command knows no prices. A key is named by its
+  tag, never by the key. Boxes a key's address acquired whose request id starts with no tag of a key of that address
+  (made without the gateway, or by a key since removed) are one more line; boxes of any other address are in none. It
+  reads a span with more than 1000 rows as smaller spans, and prints no sums when it cannot read every row and tell its
+  key: a read that does not name whose boxes it listed or gives a row past `--until` (a daemon of an older build), a row
+  with no request id (a daemon that has not yet filled in the rows an older build wrote), a billed row that does not say
+  when its box was acquired, or more than 1000 boxes ended in one instant. It prints none over a journal it cannot read,
+  or one with a whole line that is not a gateway's (an event other than the three, a time that does not read, no key, a
+  handle that is no box's, a sandbox id that is not its handle's); a line cut short is passed over: it is one the
+  gateway is still writing, or one a crash or a failed write cut, which the gateway writes again whole. Reports that
+  must meet end to end give both bounds. A report can change after its span has closed. A row whose write failed is
   written by the daemon's next reconcile pass (Usage, above), so a span that closed in the last minutes can still gain a
-  row.
+  row. And a journal line is written when the gateway gets to it (above), and a report reads only the lines that are
+  written: a sandbox that was paused while the gateway was down, or whose line could not be written, counts as running
+  until its `pause` line is there, and a `resume` or an `end` line that is late changes the seconds the same way.
 - Data plane: without `--envd` it answers envd's `process.Process/Start` (Connect, JSON) and `GET`/`POST /files`
   itself with `exec` (no envd in the box), routed by `E2b-Sandbox-Id` and authenticated by `X-Access-Token` (an HMAC
   per key and sandbox).

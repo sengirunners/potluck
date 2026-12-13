@@ -28,6 +28,7 @@ func TestMenubarZipIsInDarwinTarballsOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Chdir(root)
+	standInPrograms(t)
 	zip := filepath.Join(t.TempDir(), "app.zip")
 	if err := os.WriteFile(zip, []byte("PK fake zip"), 0o644); err != nil {
 		t.Fatal(err)
@@ -64,6 +65,22 @@ func TestMenubarZipIsInDarwinTarballsOnly(t *testing.T) {
 	}
 	if err := run(version, "unknown", out, []string{"darwin/arm64"}, filepath.Join(out, "missing.zip"), ""); err == nil {
 		t.Error("a -menubar zip that does not exist built a release")
+	}
+}
+
+// standInPrograms makes run pack a small file for each program instead of compiling it: a test of what goes around
+// the programs leaves compiling them to the tests that need them built.
+func standInPrograms(t *testing.T) {
+	t.Helper()
+	real := buildPrograms
+	t.Cleanup(func() { buildPrograms = real })
+	buildPrograms = func(version, commit, goos, goarch, dir string) error {
+		for _, c := range commandsFor(goos, goarch) {
+			if err := os.WriteFile(filepath.Join(dir, c), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+				return err
+			}
+		}
+		return nil
 	}
 }
 

@@ -103,7 +103,13 @@ scripts/cloudhv-image.sh /var/lib/potluck/images/agent.raw ./potluck-guest \
 That is what the `agent` template for Docker boxes adds (`docs/hosts.md`, "Templates"). Its Ubuntu packages, its
 tools and its pinned versions are read from that template's file
 (`cmd/potluck-driver-tart/images/agent/Dockerfile`), so a version or a tool changed there changes in both; how
-each is installed is written in both places. With them the image has Node, Go, `gh`, Python's `pip` and `venv`, a
+each is installed is written in both places. The Ubuntu 24.04 VM also installs Bubblewrap and loads the distribution's
+`bwrap-userns-restrict` AppArmor profile for Codex workspace-write tasks. The image build
+checks that `box` can start an isolated command with Bubblewrap. This keeps the system-wide
+user namespace restriction in place. See [Codex sandbox prerequisites](https://developers.openai.com/codex/concepts/sandboxing).
+Existing images need a rebuild and a new digest to pick this up.
+
+With them the image has Node, Go, `gh`, Python's `pip` and `venv`, a
 C and C++ compiler, and the Claude Code and Codex programs. The build needs Docker on the host for it, and an
 account that may use Docker. The Ubuntu packages are downloaded in a container made from Ubuntu's own root
 archive of the same cloud image, where apt chooses them against what that archive has; the image has all of that
