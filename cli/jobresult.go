@@ -10,10 +10,11 @@ import (
 )
 
 // jobResult is --json's answer. State: exited (Exit is the command's),
-// timeout (killed at --timeout, exit 124), lost (it ended with no exit code:
-// its sandbox went; never a pass), interrupted (Ctrl-C), failed (potluck
+// timeout (killed at --timeout, exit 124), lost (output or work was lost,
+// never a pass), interrupted (Ctrl-C), failed (potluck
 // could not start it; Error says why).
 type jobResult struct {
+	boxLost        bool               // confirmed by status, even when timeout or interrupt keeps its own exit code
 	Handle         string             `json:"handle,omitempty"`
 	Target         string             `json:"target,omitempty"`
 	Commit         string             `json:"commit,omitempty"`
@@ -38,6 +39,9 @@ type jobResult struct {
 // code is the command's exit code for r.
 func (r jobResult) code() int {
 	switch {
+	case r.State == "lost" && r.Exit != nil && *r.Exit != 0:
+		// Collection failed after the command exited. Keep its failure code.
+		return *r.Exit
 	case r.State == "exited" && r.Exit != nil:
 		return *r.Exit
 	case r.State == "timeout":

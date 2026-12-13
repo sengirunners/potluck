@@ -234,6 +234,10 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		}
 		if o.keep {
 			r.Kept = true
+			if r.boxLost {
+				fmt.Fprintf(o.errw, "%s: lost sandbox %s left unreleased by --keep (%s ends it)\n", o.p.name(), sid, o.p.cmd("sandbox rm "+sid))
+				return
+			}
 			fmt.Fprintf(o.errw, "%s: kept %s (%s -- ...; %s ends it)\n", o.p.name(), sid, o.p.cmd("sandbox exec "+sid), o.p.cmd("sandbox rm "+sid))
 			return
 		}

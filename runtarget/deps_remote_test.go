@@ -54,8 +54,12 @@ func TestDepsOnALentBinding(t *testing.T) {
 	if err != nil || len(h.Deps) != 1 || !h.Deps[0].Built {
 		t.Fatalf("an acquire with deps on %s: %+v %v", lent, h.Deps, err)
 	}
-	if _, err := computeclient.AcquireRunTarget(ctx, rp.owner, lent, computeapi.AcquireRunTargetRequest{RequestID: "ri", Image: "ref-image", Deps: deps}); !api.IsCode(err, api.CodeBadRequest) || !strings.Contains(err.Error(), "name a template") {
-		t.Errorf("deps with an image name on %s: %v, want bad_request naming a template", lent, err)
+	named, err := computeclient.AcquireRunTarget(ctx, rp.owner, lent, computeapi.AcquireRunTargetRequest{RequestID: "ri", Image: "ref-image", Deps: deps})
+	if err != nil || len(named.Deps) != 1 || !named.Deps[0].Hit || named.Deps[0].Key != h.Deps[0].Key {
+		t.Fatalf("explicit advertised image should reuse its layer: %+v %v", named.Deps, err)
+	}
+	if _, err := computeclient.AcquireRunTarget(ctx, rp.owner, lent, computeapi.AcquireRunTargetRequest{RequestID: "unknown", Image: "other", Deps: deps}); !api.IsCode(err, api.CodeBadRequest) {
+		t.Fatalf("unadvertised image with deps: %v, want bad_request", err)
 	}
 	h2, err := computeclient.AcquireRunTarget(ctx, rp.owner, lent, computeapi.AcquireRunTargetRequest{RequestID: "r2", Deps: deps})
 	if err != nil || len(h2.Deps) != 1 || !h2.Deps[0].Hit {
@@ -68,6 +72,32 @@ func TestDepsOnALentBinding(t *testing.T) {
 	hh, err := computeclient.AcquireRunTarget(ctx, rp.owner, "here", computeapi.AcquireRunTargetRequest{RequestID: "r3", Deps: deps})
 	if err != nil || len(hh.Deps) != 1 || hh.Deps[0].Key != h.Deps[0].Key {
 		t.Fatalf("the same files and image on this machine's binding: %+v %v, want key %s", hh.Deps, err, h.Deps[0].Key)
+	}
+}
+
+// A heartbeat between building a layer and mounting it may change the
+// advertised pin. Never mount the old layer on a new image of the same name.
+func TestDepsRemoteImageMovesAfterBuild(t *testing.T) {
+	ctx := context.Background()
+	var repin func()
+	rp, project := newDepsRelay(t, func(op computeapi.RunTargetOp, res json.RawMessage) json.RawMessage {
+		if op.Verb == "release" && strings.Contains(string(op.Args), `"seal"`) {
+			repin()
+		}
+		return res
+	})
+	ads := rp.svc.HostAdverts(ctx, rp.project)
+	repin = func() {
+		ads[0].Describe.Images = []string{"ref-image@sha256:" + strings.Repeat("ab", 32)}
+		if err := rp.svc.Beat(ctx, project, "lender", ads); err != nil {
+			t.Error(err)
+		}
+	}
+	_, err := computeclient.AcquireRunTarget(ctx, rp.owner, lent, computeapi.AcquireRunTargetRequest{
+		RequestID: "moving", Image: "ref-image", Deps: []computeapi.BoxDeps{npmDeps("app")},
+	})
+	if !api.IsCode(err, api.CodeBadRequest) || !strings.Contains(err.Error(), "changed image") {
+		t.Fatalf("acquire after the pin changed: %v", err)
 	}
 }
 

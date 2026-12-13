@@ -459,14 +459,25 @@ func (p Place) lock() (unlock func(), err error) { return p.flock(syscall.LOCK_E
 // flock takes the lock as how says. A removal deletes the lock file: a run
 // that waited on the deleted one takes the one now there.
 func (p Place) flock(how int) (unlock func(), err error) {
+	return p.flockWithMkdir(how, os.MkdirAll)
+}
+
+func (p Place) flockWithMkdir(how int, mkdirAll func(string, fs.FileMode) error) (func(), error) {
+	const maxRetries = 100
 	name := p.RecordFile + ".lock"
 	for try := 0; ; try++ {
-		if err := os.MkdirAll(filepath.Dir(p.RecordFile), 0o700); err != nil {
+		if err := mkdirAll(filepath.Dir(p.RecordFile), 0o700); err != nil {
+			// Mkdir can see an existing directory that dropLock removes
+			// before MkdirAll checks it. Share the lock-open retry budget.
+			if errors.Is(err, fs.ErrExist) && try < maxRetries {
+				time.Sleep(time.Millisecond)
+				continue
+			}
 			return nil, err
 		}
 		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE, 0o600)
 		// A removal took the folder meanwhile (macOS: EINVAL while it goes).
-		if (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) && try < 100 {
+		if (errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.EINVAL)) && try < maxRetries {
 			time.Sleep(time.Millisecond)
 			continue
 		}

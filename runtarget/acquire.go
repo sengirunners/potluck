@@ -172,9 +172,13 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		h := sha256.Sum256([]byte(req.JITConfig))
 		jitSum = hex.EncodeToString(h[:])
 	}
-	pin, tmplImage, err := boxPin(b, req)
+	pin, tmplImage, err := s.boxPin(ctx, b, req, false)
 	if err != nil {
 		return nil, err
+	}
+	// The host may have advertised a new pin since the layer was keyed.
+	if b.Host != "" && req.Image != "" && x.digest != "" && pinDigest(pin) != x.digest {
+		return nil, api.Errorf(api.CodeBadRequest, "run target %s changed image %q while preparing dependency layers", b.Name, req.Image)
 	}
 	// Held from before the binding's lock: progress says queued, and a
 	// cancel stops it before its driver call (acquires.go).
@@ -200,6 +204,9 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	if seen && hidden(prev) {
 		// Another actor's key answers like a free one would not: hidden, as missing.
 		return nil, api.NotFound("handle", req.RequestID)
+	}
+	if seen && prev.pendingRelease() {
+		return nil, api.Errorf(api.CodeConflict, "sandbox %s failed verification and is being released", sandboxID(prev.Handle))
 	}
 	if seen {
 		x.replayBase(prev.request)
@@ -447,7 +454,13 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 			why = x.base.confirm(ans.Volumes)
 		}
 		if why != "" { // end it
-			_ = s.record(actx, t.Project.ID, db, b.Name, req.RequestID, upd{handle: ans.Handle, state: stateReady, acquired: now,
+			rejected := stateReady
+			if b.Host != "" && req.Image != "" {
+				// Keep the handle for release retries without ever marking
+				// it ready. The remote binding stores no pins (offPin).
+				rejected = stateAcquiring
+			}
+			_ = s.record(actx, t.Project.ID, db, b.Name, req.RequestID, upd{handle: ans.Handle, state: rejected, acquired: now,
 				expiresAt: ans.ExpiresAt, ttl: ans.TTLS})
 			if err := s.releaseRow(actx, t.Project.ID, db, b, ans.Handle, req.RequestID, nil); err != nil {
 				// Still live as far as zm knows: the holder, the owner or the sweep ends it.

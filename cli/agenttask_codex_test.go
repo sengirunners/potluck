@@ -25,6 +25,7 @@ case " $* " in *" --model fixture "*|*" --model=fixture "*) ;; *) exit 15 ;; esa
 case "$*" in *"http://127.0.0.1:11434/v1"*) ;; *) exit 16 ;; esac
 case "$*" in *fixture-input*) exit 17 ;; esac
 cat > from-codex.txt
+if grep -q fail from-codex.txt; then exit 3; fi
 if grep -q wait from-codex.txt; then sleep 30; fi
 `
 
@@ -119,4 +120,8 @@ func TestAgentTaskCodex(t *testing.T) {
 			}
 		})
 	}
+
+	t.Run("collection", func(t *testing.T) {
+		testAgentCollectionFailure(t, m, append(args, local...))
+	})
 }

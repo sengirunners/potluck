@@ -106,10 +106,13 @@ A task is `potluck run`'s box job with an agent in it:
 9. The box is released, also on an error, at `--timeout` (exit 124) or on Ctrl-C, unless `--keep`. A task cut
    off by the timeout or Ctrl-C first stops the agent and its process group, then commits and bundles its work.
    The task retains exit 124 for a deadline or exit 130 for Ctrl-C while returning the recovered ref.
-   An agent that exits 124 itself is an ordinary completed task: its commits come back. When bringing the commits back fails (the copy, the check or the
-   fetch, Ctrl-C during it included), the box is kept instead, so the agent's work is not lost, and the error
-   names the `potluck sandbox cp` and `potluck sandbox rm` commands for it. It still ends at its lease (`potluck
-   sandbox extend` gives it longer).
+   An agent that exits 124 itself is an ordinary completed task: its commits come back.
+   If collection fails, Potluck spends up to two seconds of the collection budget checking the sandbox.
+   A confirmed lost sandbox cannot serve a copy. Potluck reports the original error and releases the
+   handle unless you passed `--keep`. The task reports `lost` even if the command exited successfully.
+   A timeout or interrupt keeps its own status. If the sandbox is ready or its status is uncertain,
+   Potluck keeps it until its lease ends and prints the commands to try copying the work, extending the
+   lease or removing the sandbox.
 
 The agent's deadline is enforced inside the box with GNU `timeout`, with up to 10 seconds between TERM
 and KILL. The image must ship it. Potluck reserves one minute beyond the agent deadline for shutdown

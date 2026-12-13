@@ -283,6 +283,11 @@ A box runs whatever its holder sends, so it is untrusted code by construction.
 - `image` names one of the binding's owner-set, digest-pinned `images` (default the first); anything else is
   `bad_request`. The pins go to the driver as config `images` (comma-joined), and a booted digest off the pin is
   released at once.
+- On a remote binding an explicit `image` must name a digest pin in the host's current advert. The
+  authority sends the name to the host, which checks its own binding. The authority verifies the returned
+  digest against the first advertised pin of that name. A stale pin cannot select a different image.
+  If the release of a rejected remote box fails, its handle stays `acquiring` for cleanup only.
+  The sweep retries release. The holder can also release it directly.
 
 ## Roles
 
@@ -817,7 +822,8 @@ built from exactly those files, mounted `cow` at `path`, so nothing a box writes
   The layer's files must then be the commit's root ones (a lockfile in a subdirectory would put the whole
   repository at the layer's path). Such a box always waits for its layer: `deps_wait_s` 0 is refused, since a box
   without the layer would hold the checkout elsewhere. Without a `ref` the caller puts code there itself (a push
-  into that directory). On a binding another machine serves, deps take a template, not an image name.
+  into that directory). A remote box with dependency layers can use a template or an advertised image name.
+  If the pin for that name changes between building and mounting the layers, acquire refuses the request.
 - When the holder has no such layer, the daemon builds it before the box: a fresh box of the holder's on the same
   binding (the same host, where the volume lives), the same image, with the volume in mode `build`, a lease of up
   to 900 s, and nothing else of the caller's: no ref or commit, no volumes, no network setting, no secrets. The
@@ -900,7 +906,7 @@ any digest (a binding lent by another machine pins another build).
   driver, which picks and checks the pin itself, by name, and refuses one its binding lacks.
 - Placement with a template takes only a binding that lends it, those known to (on this machine) ranked before ones
   on another machine (whose images it cannot see). None lending it is `unavailable`, naming each and `potluck host`.
-- No template: the binding's first image.
+- With neither an image nor a template, the binding's first image is used.
 
 ## Boxes on other machines
 
@@ -1016,10 +1022,10 @@ the old files do not say which project a slug meant.
 - Bind and unbind are refused there (`400`, "bound on the machine that serves them"), and `?host=1` and a bind with
   `host` stay local.
 
-Not yet: image choice on a remote box (a `ref` there is the renter's push), placement across hosts, runs across
-machines, the pool machine's own pin of a remote box's image (the host reports its digest and is believed), a relayed
-call past Cloudflare's 100 s limit over the tunnel (the answer is one signed body: a long command there is a
-background process, whose calls each answer within 50 s).
+For a remote box, the renter pushes the checkout. The host supplies the pins and reports the booted digest.
+The pool machine has no independent pin. Cross-host placement and remote runs are still pending. A tunnel
+relay call cannot exceed Cloudflare's 100 s limit. Longer commands run as background processes, with
+each call answering within 50 s.
 
 ## Pools
 
@@ -1128,6 +1134,11 @@ A program built on Potluck carries these commands in its own command tree, in it
 - `potluck sandbox ls` lists your own sandboxes in the pool (made from this machine's human, machine or any of its
   sessions), newest first: each with who made it (`by=`), and an ended one's end time (`ended=`) in place of
   `expires=`. `--all` lists every sandbox for the pool's machine owner or an owner or admin of the whole pool; a friend in a pool sees only their own either way (the server keeps the rest out).
+  `--live` includes unanswered requests. An `acquiring` row with no handle shows the target and request time.
+  If the authority has no acquire in flight, it marks the outcome unconfirmed (`acquire_unconfirmed: true`).
+  This does not establish whether a box exists. Only the original actor should retry, with identical
+  arguments, the same target and the original caller-supplied `--request-id`. Never copy the actor-prefixed
+  `request_id` from the list as a retry key. That would create a different request.
 - `potluck sandbox logs -f` pages until the process exits and exits with its code, or 1 for a process that ended with
   no exit.
 - `create` places the box. `--on` takes a binding as named: its full name (`c2m4-box@example-host`, as the target list prints it), its own name (`c2m4-box`), a machine that shares one box, or a machine with `--size`; more than one match is refused with the names, and a miss names the closest. Otherwise every box binding describes itself, and the

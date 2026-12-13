@@ -295,6 +295,9 @@ func (s *Service) acquireOf(r *http.Request, a authz.Action) (acquireRef, error)
 	if ref.seen && (ref.rw.Actor != actor || !sub.Can(a, authz.Object{Project: t.Project.ID, Area: ref.rw.Area})) {
 		return ref, api.NotFound("acquire", rid) // as acquire answers another's key
 	}
+	if ref.seen && ref.rw.pendingRelease() {
+		return ref, api.Errorf(api.CodeConflict, "sandbox %s failed verification and is being released", sandboxID(ref.rw.Handle))
+	}
 	return ref, nil
 }
 

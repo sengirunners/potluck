@@ -258,6 +258,14 @@ func (a *app) printHandle(h computeapi.RunTargetHandle, who bool) error {
 	if who {
 		by = " by=" + h.Actor
 	}
+	if h.Handle == "" && h.State == "acquiring" {
+		note := ""
+		if h.AcquireUnconfirmed {
+			note = " (outcome unconfirmed)"
+		}
+		a.say("%s acquiring%s requested=%s%s%s", h.Target, by, h.Created, commit, note)
+		return nil
+	}
 	when := " expires=" + h.ExpiresAt
 	if h.Ended != "" {
 		when = " ended=" + h.Ended

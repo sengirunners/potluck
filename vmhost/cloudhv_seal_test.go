@@ -595,7 +595,7 @@ func TestCloudHVAWakeWithNoHostMemoryNapsOn(t *testing.T) {
 	if st := c.state("vm1"); st.State != "napping" || st.Waking || !c.gaveUp("vm1")() || !c.has("vm1", "snap/"+cloudhvSealFile) {
 		t.Fatalf("%+v; sealed nap there %v", st, c.has("vm1", "snap/"+cloudhvSealFile))
 	}
-	if e := c.events("vm1", "wake_refused"); len(e) != 1 {
+	if e := c.waitForWakeRefusals("vm1"); len(e) != 1 {
 		t.Errorf("wake_refused events %v", e)
 	}
 	if err := os.Chmod(base, 0o700); err != nil {

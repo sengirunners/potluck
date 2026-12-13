@@ -76,6 +76,18 @@ func (c chTest) events(vm, kind string) []map[string]any {
 	return out
 }
 
+// refuseWaiting replies to every command before recording the batch.
+// Wait for the record even when all the commands have already exited.
+func (c chTest) waitForWakeRefusals(vm string) []map[string]any {
+	c.t.Helper()
+	var events []map[string]any
+	c.until(vm+" records its refused wake", func() bool {
+		events = c.events(vm, "wake_refused")
+		return len(events) > 0
+	})
+	return events
+}
+
 // ask runs a command for vm as the driver's exec does, and answers its exit
 // code and what it printed.
 func (c chTest) ask(vm string) (code int, stdout, stderr string) {
@@ -356,7 +368,7 @@ func TestCloudHVCommandsBehindARefusedWakeAreRefusedWithIt(t *testing.T) {
 			t.Errorf("a command for the napping VM with no slot free: %s: want a refused wake", bad)
 		}
 	}
-	if ev := c.events("vm1", "wake_refused"); len(ev) != 1 || ev[0]["commands"] != 3.0 {
+	if ev := c.waitForWakeRefusals("vm1"); len(ev) != 1 || ev[0]["commands"] != 3.0 {
 		t.Errorf("three commands, two of them come while the first waited: refusals %v, want one, of all three", ev)
 	}
 	if !c.gaveUp("vm1")() {
@@ -1001,7 +1013,7 @@ func TestCloudHVASlotWaitCountsLessOftenAmongManyRecords(t *testing.T) {
 		t.Fatal(err)
 	}
 	c.refused("vm1", "among many records")
-	ev := c.events("vm1", "wake_refused")
+	ev := c.waitForWakeRefusals("vm1")
 	if len(ev) != 1 || ev[0]["counts"].(float64) < 1 || ev[0]["counts"].(float64) > 3 {
 		t.Fatalf("a wait of 2 s among %d records: %v, want it to have counted at most 3 times", 4*cloudhvAwakePollRecords, ev)
 	}

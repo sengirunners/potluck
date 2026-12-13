@@ -26,6 +26,7 @@ import (
 	"github.com/sengirunners/potluck/boxcp"
 	"github.com/sengirunners/potluck/boxpush"
 	"github.com/sengirunners/potluck/computeapi"
+	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/taskproxy"
 )
@@ -326,9 +327,20 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		var err error
 		var changes taskChanges
 		if changes, err = bringBack(collectCtx, c, bx, b); err != nil {
-			// The agent's work is still in the box: keep it, to copy by hand.
+			// Only the handle's status can confirm loss. A failed copy may
+			// instead mean a temporary outage or a malformed bundle.
+			probe, cancel := context.WithTimeout(collectCtx, 2*time.Second)
+			h, statusErr := computeclient.RunTargetStatus(probe, c, bx.target, bx.id)
+			cancel()
 			sid := sandboxID(bx.handle)
-			return r, true, fmt.Errorf("%w; the sandbox is kept so its work is not lost: %s copies it here, %s ends it (it ends at its lease; %s gives it longer)", err,
+			if statusErr == nil && h.Handle == bx.handle && h.State == "lost" {
+				r.boxLost = true
+				if r.State == "exited" {
+					r.State = "lost"
+				}
+				return r, false, fmt.Errorf("%w; sandbox %s was lost before collection completed, its commits could not be recovered", err, sid)
+			}
+			return r, true, fmt.Errorf("%w; keeping the sandbox until its lease ends. If available, try %s to copy its work, %s to end it or %s for more time", err,
 				o.p.cmd("sandbox cp "+sid+" :"+agentTaskDir(bx.key)+"/"+agenttasks.OutDir+" ./agent-task-out"), o.p.cmd("sandbox rm "+sid), o.p.cmd("sandbox extend "+sid+" --ttl 1h"))
 		}
 		res.Ref, res.Commits = changes.ref, changes.commits

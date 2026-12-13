@@ -561,11 +561,13 @@ type JITGuard struct {
 // RunTargetHandle is a handle's state as zm records it. URL (a db's) is
 // only ever in the acquire answer.
 type RunTargetHandle struct {
-	Handle    string `json:"handle"`
-	Target    string `json:"target"`
-	Kind      string `json:"kind"`
-	RequestID string `json:"request_id"`
-	Actor     string `json:"actor"`
+	// AcquireUnconfirmed marks a listed request with no handle and no acquire in flight on this authority.
+	AcquireUnconfirmed bool   `json:"acquire_unconfirmed,omitempty"`
+	Handle             string `json:"handle"`
+	Target             string `json:"target"`
+	Kind               string `json:"kind"`
+	RequestID          string `json:"request_id"`
+	Actor              string `json:"actor"`
 	// Area is the area the acquire was made in ("" = the whole project).
 	Area   string `json:"area,omitempty"`
 	State  string `json:"state"`

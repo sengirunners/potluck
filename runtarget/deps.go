@@ -431,21 +431,7 @@ func (s *Service) depsDigest(ctx context.Context, b computeapi.RunTarget, req co
 	if image := databaseLayerImage(ctx, req); image != "" {
 		return pinDigest(image), nil
 	}
-	if b.Host != "" {
-		ra, ok := s.advertOf(ctx, b)
-		if !ok {
-			return "", notAdvertised(b)
-		}
-		if req.Image != "" { // as acquireBox's boxPin refuses it: the host's driver picks by template only
-			return "", api.Errorf(api.CodeBadRequest, "run target %s names no images: on a binding another machine serves, name a template", b.Name)
-		}
-		b.Images = ra.Describe.Images // pins only (cleanAdverts)
-		if len(b.Images) == 0 {
-			return "", api.Errorf(api.CodeBadRequest, "run target %s: %s advertises no pinned images, and a dependency layer's key holds the image digest", b.Name, b.Host).
-				WithHint("its potluck is older than dependency layers on shared bindings: update it")
-		}
-	}
-	pin, _, err := boxPin(b, req)
+	pin, _, err := s.boxPin(ctx, b, req, true)
 	if err != nil {
 		return "", err
 	}

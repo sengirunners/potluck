@@ -23,7 +23,8 @@ import (
 // and $out the driver's answer) before printing the answer.
 func inFront(t *testing.T, ref, step string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "front")
+	// Install beside the reference driver, whose test directory is private even under umask 002.
+	p := filepath.Join(filepath.Dir(ref), "front")
 	script := fmt.Sprintf("#!/bin/sh\nin=$(cat)\nout=$(printf '%%s' \"$in\" | %q)\nst=$?\n%s\nprintf '%%s\\n' \"$out\"\nexit $st\n", ref, step)
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -34,7 +35,8 @@ func inFront(t *testing.T, ref, step string) string {
 // before is inFront with step run before the driver.
 func before(t *testing.T, ref, step string) string {
 	t.Helper()
-	p := filepath.Join(t.TempDir(), "front")
+	// Install beside the reference driver, whose test directory is private even under umask 002.
+	p := filepath.Join(filepath.Dir(ref), "front")
 	script := fmt.Sprintf("#!/bin/sh\nin=$(cat)\n%s\nprintf '%%s' \"$in\" | exec %q\n", step, ref)
 	if err := os.WriteFile(p, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
@@ -252,5 +254,59 @@ func TestRelayedNoResult(t *testing.T) {
 	// A code a host reported is kept, never made internal.
 	if _, err := runtarget.AsRelayedFromOld(api.Errorf(api.CodeUnavailable, "no capacity")); !api.IsCode(err, api.CodeUnavailable) {
 		t.Errorf("a failure with a code: %v, want unavailable", err)
+	}
+}
+
+// Losing both answers leaves a request, not a confirmed allocation. Listing
+// it must preserve its binding until an identical retry recovers the box.
+func TestUnconfirmedAcquireRetry(t *testing.T) {
+	ctx := context.Background()
+	fail := filepath.Join(t.TempDir(), "fail")
+	gate, entered := fail+".gate", fail+".entered"
+	owner := boxDaemon(t, func(driver, ref string) string {
+		if driver != "ref" {
+			return ref
+		}
+		return inFront(t, ref, fmt.Sprintf(`case "$in" in *'"verb":"acquire"'*) : > %q; while [ -e %q ]; do sleep 0.05; done ;; esac
+case "$in" in *'"verb":"acquire"'*|*'"verb":"list"'*) if [ -e %q ]; then echo 'no answer'; exit 1; fi ;; esac`, entered, gate, fail))
+	}, computeapi.RunTarget{Name: "a", Driver: "ref", Kind: "box", Isolation: "ephemeral", Images: []string{refPin}},
+		computeapi.RunTarget{Name: "b", Driver: "refb", Kind: "box", Isolation: "ephemeral", Images: []string{refPin}})
+	touch(t, fail)
+	req := computeapi.AcquireRunTargetRequest{RequestID: "same", TTLS: 120}
+	touch(t, gate)
+	defer os.Remove(gate)
+	done := make(chan error, 1)
+	go func() { _, err := computeclient.AcquireRunTarget(ctx, owner, "a", req); done <- err }()
+	for deadline := time.Now().Add(20 * time.Second); !exists(entered); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("driver never received acquire")
+		}
+	}
+	if pending := liveOn(ctx, t, owner, "a"); len(pending) != 1 || pending[0].AcquireUnconfirmed || pending[0].State != "acquiring" {
+		t.Fatalf("in flight: %+v", pending)
+	}
+	if err := os.Remove(gate); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err == nil {
+		t.Fatal("expected lost answer")
+	}
+	hs := liveOn(ctx, t, owner, "a")
+	if len(hs) != 1 || hs[0].Handle != "" || hs[0].State != "acquiring" || !hs[0].AcquireUnconfirmed {
+		t.Fatalf("missing unresolved request: %+v", hs)
+	}
+	if _, err := computeclient.AcquireRunTarget(ctx, owner, "b", req); err == nil {
+		t.Fatal("same request placed twice")
+	}
+	if err := os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	h, err := computeclient.AcquireRunTarget(ctx, owner, "a", req)
+	if err != nil || h.Handle == "" {
+		t.Fatalf("retry: %+v %v", h, err)
+	}
+	hs = liveOn(ctx, t, owner, "a")
+	if len(hs) != 1 || hs[0].Handle != h.Handle || hs[0].AcquireUnconfirmed {
+		t.Fatalf("after retry: %+v", hs)
 	}
 }

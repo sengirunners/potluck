@@ -631,9 +631,18 @@ func sizeName(raw json.RawMessage) string {
 	return obj.Name
 }
 
+// A normal acquiring row has no handle. A rejected remote box keeps
+// its handle in that state only so the sweep or its holder can release it.
+func (rw row) pendingRelease() bool {
+	return rw.State == stateAcquiring && rw.Handle != "" && rw.Kind == computeapi.RunTargetKindBox
+}
+
 // offPin reports a box whose booted digest is none of its binding's pins
 // (a drifted host whose release failed): no exec, and the sweep releases it.
 func offPin(b computeapi.RunTarget, rw row) bool {
+	if rw.pendingRelease() {
+		return true
+	}
 	if b.Kind != computeapi.RunTargetKindBox || len(b.Images) == 0 || rw.ImageDigest == "" {
 		return false
 	}
@@ -656,7 +665,7 @@ func pinDigest(pin string) string {
 // boxPin is the binding image a box acquire boots: pin, the owner's pinned
 // image ("" when the binding names none), or tmplImage, a template's image
 // name for a remote binding whose host holds the images.
-func boxPin(b computeapi.RunTarget, req computeapi.AcquireRunTargetRequest) (pin, tmplImage string, err error) {
+func (s *Service) boxPin(ctx context.Context, b computeapi.RunTarget, req computeapi.AcquireRunTargetRequest, forDeps bool) (pin, tmplImage string, err error) {
 	// zm-eakh.12.5.20: a template is the binding's image of the template's name
 	if req.Template != "" {
 		var ok bool
@@ -669,6 +678,20 @@ func boxPin(b computeapi.RunTarget, req computeapi.AcquireRunTargetRequest) (pin
 			return "", "", api.Errorf(api.CodeBadRequest, "no box template %q (%s's: %s)", req.Template, config.Program, strings.Join(computeapi.BoxTemplates(), ", "))
 		}
 	}
+	// A remote binding has no local pins. Only an explicit name or a
+	// layer key needs the advert's digest. Otherwise let the host pick
+	// its default or template as usual, even with an older advert.
+	if b.Host != "" && (req.Image != "" || forDeps) {
+		ra, ok := s.advertOf(ctx, b)
+		if !ok {
+			return "", "", notAdvertised(b)
+		}
+		b.Images = ra.Describe.Images // pins only (cleanAdverts)
+		if forDeps && len(b.Images) == 0 {
+			return "", "", api.Errorf(api.CodeBadRequest, "run target %s: %s advertises no pinned images, and a dependency layer's key holds the image digest", b.Name, b.Host).
+				WithHint("its potluck is older than dependency layers on shared bindings: update it")
+		}
+	}
 	if b.Kind == computeapi.RunTargetKindBox && len(b.Images) > 0 {
 		pin = b.Images[0]
 		if want := cmp.Or(req.Image, tmplImage); want != "" {
@@ -676,6 +699,9 @@ func boxPin(b computeapi.RunTarget, req computeapi.AcquireRunTargetRequest) (pin
 			for _, im := range b.Images {
 				if rt.ImageName(im) == want {
 					pin = im
+					if b.Host != "" && req.Image != "" {
+						break // the host boots the first pin of that name
+					}
 				}
 			}
 			switch {
@@ -888,7 +914,13 @@ func (s *Service) handles(r *http.Request) (any, error) {
 		if !all && !s.d.OwnAddress(sub, rw.Actor) {
 			continue
 		}
-		out.Handles = append(out.Handles, rw.RunTargetHandle) // an acquiring row has no handle yet
+		// An unanswered request still reserves its key. Only a driver's
+		// answer can tell whether it made a box.
+		if rw.State == stateAcquiring && rw.Handle == "" {
+			held, _, _, _ := s.inflight.peek(flightKey(t.Project.ID, b.Name, rw.RequestID))
+			rw.AcquireUnconfirmed = !held
+		}
+		out.Handles = append(out.Handles, rw.RunTargetHandle)
 	}
 	return out, nil
 }
@@ -941,6 +973,9 @@ func (s *Service) status(r *http.Request) (any, error) {
 
 // refresh asks the driver for a handle's status and records it.
 func (s *Service) refresh(ctx context.Context, pid string, b computeapi.RunTarget, db *sql.DB, rw row) (computeapi.RunTargetHandle, error) {
+	if rw.pendingRelease() {
+		return rw.RunTargetHandle, nil // driver readiness cannot undo a rejected acquire
+	}
 	if terminal(rw.State) {
 		// Ended: its record stands (the write that ended it took the final
 		// state, exit and spend) and its target is not asked again. So a
@@ -1106,7 +1141,7 @@ func (s *Service) renew(r *http.Request) (any, error) {
 	if req.TTLS <= 0 {
 		return nil, api.Errorf(api.CodeBadRequest, "ttl_s must be positive")
 	}
-	if terminal(rw.State) || rw.State == stateStopped { // a stopped box gets a lease by start
+	if terminal(rw.State) || rw.pendingRelease() || rw.State == stateStopped { // a stopped box gets a lease by start
 		return nil, api.Errorf(api.CodeConflict, "handle %s is %s", rw.Handle, rw.State)
 	}
 	d, err := s.describeOf(ctx, b)
