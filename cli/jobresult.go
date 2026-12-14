@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 
+	"github.com/sengirunners/potluck/agenttasks"
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/api"
@@ -30,10 +31,13 @@ type jobResult struct {
 	// probe, proxy, prompt, secrets, spawn); they overlap start.
 	StartDetails map[string]float64 `json:"start_details,omitempty"`
 	// Deps are the acquire's answer for each layer asked for (--deps).
-	Deps     []computeapi.BoxDepsAnswer `json:"deps,omitempty"`
-	Kept     bool                       `json:"kept"`
-	Released bool                       `json:"released"`
-	Seconds  float64                    `json:"seconds"`
+	Deps []computeapi.BoxDepsAnswer `json:"deps,omitempty"`
+	// Placement is the acquire's placement receipt, when it asked for one
+	// (agent-task --image-digest, --vm): present also when it failed.
+	Placement *computeapi.BoxPlacementReceipt `json:"placement,omitempty"`
+	Kept      bool                            `json:"kept"`
+	Released  bool                            `json:"released"`
+	Seconds   float64                         `json:"seconds"`
 }
 
 // code is the command's exit code for r.
@@ -69,6 +73,10 @@ func failureCode(err error) string {
 	var noTarget *computeclient.NoTarget
 	if errors.As(err, &noTarget) {
 		return "no_target"
+	}
+	var unplaced *agenttasks.PlacementError
+	if errors.As(err, &unplaced) {
+		return "placement"
 	}
 	var e *api.Error
 	if errors.As(err, &e) {

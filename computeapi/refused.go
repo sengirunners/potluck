@@ -32,6 +32,7 @@ const (
 	RefusedLifetime    = "lifetime"    // ttl_s is past the binding's lifetime cap
 	RefusedDriver      = "driver"      // the binding's driver refused the acquire (no capacity, a size it cannot place)
 	RefusedImage       = "image"       // the binding lends no pin of the image the acquire needs (a database recipe's)
+	RefusedPlacement   = "placement"   // the binding cannot meet the acquire's placement (BoxPlacement): another digest, or no VM
 	RefusedNoRoom      = "no_room"     // the binding is only full for now (RunTargetDescribe.FullNow, protocol.ReasonNoRoom): asking again later may get the box
 )
 
@@ -81,7 +82,7 @@ func RefusedBeforeRecord(err error) (string, bool) {
 		return "", false
 	}
 	switch r.Reason {
-	case RefusedUnavailable, RefusedHandlesMax, RefusedBudget, RefusedLifetime, RefusedDriver, RefusedImage, RefusedNoRoom:
+	case RefusedUnavailable, RefusedHandlesMax, RefusedBudget, RefusedLifetime, RefusedDriver, RefusedImage, RefusedPlacement, RefusedNoRoom:
 		return r.Reason, true
 	}
 	return "", false

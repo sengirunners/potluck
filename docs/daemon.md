@@ -289,6 +289,43 @@ A box runs whatever its holder sends, so it is untrusted code by construction.
   If the release of a rejected remote box fails, its handle stays `acquiring` for cleanup only.
   The sweep retries release. The holder can also release it directly.
 
+#### Exact placement
+
+An acquire's `placement` (`{"image_digest": "sha256:<64 hex>", "vm": true}`, either or both; zm-eakh.12.7.16.9)
+is a requirement, checked before the request is recorded or any driver asked:
+
+- `image_digest` must be the digest of one of the binding's pins (a remote binding's: its host's current advert),
+  and that pin must be the first of its name, since a driver boots the first pin of a name. With `image` or
+  `template` it is that name's first pin; without, it picks the pin. `vm` needs the driver's `vm` capability.
+- A binding that cannot meet it, a binding without the image or template named among them, refuses with
+  `bad_request` marked `refused: placement` (`computeapi.RefusedPlacement`): nothing is made, the request id stays
+  free, and `AcquireBox` passes to the next binding.
+- A box whose booted digest is not `image_digest` (a host whose pins moved after its advert) is released at once
+  and never handed out, as an off-pin box is; a failed release leaves it `acquiring` for cleanup only.
+- The answer carries `placement`: `image_digest` (the booted, checked digest), `vm`, `host` (a remote binding's
+  machine) and `replayed`.
+- Not with `database`, dependency layers or a push base fill (refused): their builders are boxes of their own.
+- Only the acquire API (`placement`) and `sandbox create --image-digest/--vm` send it. Nothing else in Potluck
+  that makes a box (runner pools, database and layer builders, other commands) asks for it.
+
+What `vm` guarantees. It is the driver's word, never a check of the running box. On this machine it is the
+describe of the driver its owner installed (vmhost lists it for tart, cloud-hypervisor and incus `--vm`, never
+for OCI). For a remote binding it is the lending host's advert, trusted as that host reports it: a host that
+lies, runs a modified driver or is misconfigured is believed. zm attests no guest kernel, firmware or hypervisor
+at runtime, so the receipt's `vm` says what was checked when the request was recorded, not proof of what runs.
+`image_digest` is firmer: the driver's answer must name it or the box is released, though that answer is the
+driver's word too.
+
+Reconnect is not a rerun. A repeat of an acquire with the same `request_id` and the same request, `placement`
+included, whose first try has its handle answers the box first made for it (`replayed: true`) and makes no other,
+even when the host's advert has moved since: its receipt is what the daemon recorded when the request was first
+recorded (the `vm` check, `placement_vm`) and the digest the box booted, never the current advert. A repeat whose
+first try was cut off before its driver answered (no handle yet) is no reconnect, since the driver may make the box
+only now: the placement is checked again before the driver is asked. If the binding no longer meets it, the
+driver's list decides: nothing made frees the request id (the marked refusal), a box made is released and never
+handed out (`conflict`), and an unanswered list keeps the request for a later retry. A repeat with another
+`placement` is a `conflict`. To run the work again, acquire with a new `request_id`; that one is checked afresh.
+
 ## Roles
 
 - `acquire` needs `operate` on the project (it spawns work and spends).

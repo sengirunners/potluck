@@ -497,21 +497,38 @@ func TestJobGrantSwapAfterTheOwnerEndedUnclaimed(t *testing.T) {
 }
 
 // A row another job held and ended (taken) guards nothing live. C, of A's
-// run, took A's runner and was served there (A kept carrying the box, a swap
-// within the run); C completed, A was served again unguarded (its run no
-// longer on main), keeping C's row. D (run 942, no grant), served a box of
-// its own (so A keeps carrying its box), runs on A's new unguarded box and
-// fails: it ran as on any unguarded box, so it is not recorded bounced nor
-// re-run.
+// run, took A's runner and was served there (a swap within the run): once
+// C's token is issued the box is C's and A is served again at once,
+// unguarded (its run no longer on main), keeping C's row. D (run 942, no
+// grant), served a box of its own (so A keeps carrying its box), runs on A's
+// new unguarded box and fails: it ran as on any unguarded box, so it is not
+// recorded bounced nor re-run.
 func TestJobGrantTakenRowGuardsNothing(t *testing.T) {
 	df := newDoorFixture(t, true, grantGH)
 	twoWorkflows(t, df)
 	ctx := context.Background()
+	gate, gated := make(chan struct{}), make(chan struct{})
+	opened := false
+	defer func() {
+		if !opened {
+			close(gate)
+		}
+	}()
+	df.set(func(d *doorGitHub) { d.gate, d.gated = gate, gated }) // C's mint waits
 	df.served(t, 9401, 940, 1)
 	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-9401"))
+	select {
+	case <-gated:
+	case <-time.After(60 * time.Second):
+		t.Fatal("C's token was never asked for")
+	}
+	// C's run was read for its issue; A's serve again, which follows the
+	// issue at once, reads it after this.
+	df.set(func(d *doorGitHub) { d.runs[940] = doorRun{event: "push", branch: "feature", sha: mainSHA} })
+	opened = true
+	close(gate)
 	eventually(t, "C's token in A's box", func() bool { return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == "940" })
 	df.issuedFor(t, 9401)
-	df.set(func(d *doorGitHub) { d.runs[940] = doorRun{event: "push", branch: "feature", sha: mainSHA} })
 	df.gh.mu.Lock()
 	df.gh.jobDone[9402], df.gh.conclusion[9402] = true, "success"
 	df.gh.mu.Unlock()

@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -403,6 +404,38 @@ func TestArgvOfAHandWrittenUnitReadsAsSystemdDoes(t *testing.T) {
 	}
 }
 
+// zm-faa7: line ends, continued lines and the end of the file as systemd's
+// config parser reads them (conf-parser.c config_parse, fileio.c read_line):
+// \r, \r\n and \n\r end a line; only an odd run of backslashes continues it;
+// a continued line pending at the end of the file is read, not refused.
+func TestUnitCommandsReadLineEndsAsSystemdDoes(t *testing.T) {
+	for _, c := range []struct {
+		name, unit string
+		want       [][]string
+	}{
+		{"crlf continuation joins", "[Service]\r\nExecStart=/bin/a \\\r\n  b\r\n", [][]string{{"/bin/a", "b"}}},
+		{"crlf empty ExecStart clears", "[Service]\r\nExecStart=/bin/a\r\nExecStart =\r\nExecStart=/bin/b\r\n", [][]string{{"/bin/b"}}},
+		{"crlf leaves no CR on the last word", "[Service]\r\nExecStart=/bin/a b\r\n", [][]string{{"/bin/a", "b"}}},
+		{"lone cr ends a line", "[Service]\rExecStart=/bin/a\rExecStart=/bin/b", [][]string{{"/bin/a"}, {"/bin/b"}}},
+		{"NUL separates commands", "[Service]\nExecStart=/bin/a\x00ExecStart=/bin/b\n", [][]string{{"/bin/a"}, {"/bin/b"}}},
+		{"LF then NUL is one end", "[Service]\nExecStart=/bin/a \\\n\x00 b\n", [][]string{{"/bin/a", "b"}}},
+		{"NUL then LF is two ends", "[Service]\nExecStart=/bin/a \\\x00\n b\n", [][]string{{"/bin/a"}}},
+		{"repeated CR begins another end", "[Service]\nExecStart=/bin/a \\\r\r\n b\n", [][]string{{"/bin/a"}}},
+		{"lfcr is one line end", "[Service]\n\rExecStart=/bin/a \\\n\r b\n\r", [][]string{{"/bin/a", "b"}}},
+		{"crlf comment inside a continued line", "[Service]\r\nExecStart=/bin/a \\\r\n# c\r\n b\r\n", [][]string{{"/bin/a", "b"}}},
+		{"escaped backslash ends the line", "[Service]\nExecStart=/bin/a x\\\\\nExecStart=/bin/b\n", [][]string{{"/bin/a", `x\`}, {"/bin/b"}}},
+		{"three backslashes continue", "[Service]\nExecStart=/bin/a x\\\\\\\n b\n", [][]string{{"/bin/a", `x\`, "b"}}},
+		{"continued, comment, EOF", "[Service]\nExecStart=/bin/a \\\n# c", [][]string{{"/bin/a"}}},
+		{"continued at EOF", "[Service]\nExecStart=/bin/a \\", [][]string{{"/bin/a"}}},
+		{"empty ExecStart continued at EOF clears", "[Service]\nExecStart=/bin/a\nExecStart=\\", nil},
+	} {
+		got, err := unitCommands([]byte(c.unit))
+		if err != nil || !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s: unitCommands(%q) = %q, %v; systemd reads %q", c.name, c.unit, got, err, c.want)
+		}
+	}
+}
+
 func TestArgvRefusesAServiceWithNoOrManyCommands(t *testing.T) {
 	for name, body := range map[string]string{
 		"none":      "[Service]\nType=oneshot\n",
@@ -410,7 +443,6 @@ func TestArgvRefusesAServiceWithNoOrManyCommands(t *testing.T) {
 		"separated": "[Service]\nExecStart=/x/example upgrade ; /x/other\n",
 		"escape":    "[Service]\nExecStart=/x/example \\q\n",
 		"quote":     "[Service]\nExecStart=/x/example \"upgrade\n",
-		"backslash": "[Service]\nExecStart=/x/example \\",
 	} {
 		s, _ := newSchedule(t, "linux")
 		os.MkdirAll(s.unitDir(), 0o755)

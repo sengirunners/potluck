@@ -616,6 +616,7 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 		}
 		return false, oneLine(err.Error()), nil // the next box, else retried: a pool that was full may have room later
 	}
+	s.gaveBox(target)
 	// The handle is what releases the box: keep trying to record it. (A crash
 	// between the acquire and this leaves a box that lives out job_ttl_s.)
 	for try := 0; ; try++ {

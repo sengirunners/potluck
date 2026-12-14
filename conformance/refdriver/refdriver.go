@@ -638,6 +638,9 @@ func (d *drv) describe() map[string]any {
 		if d.secretsCapable() {
 			caps = append(caps, "secrets")
 		}
+		if d.cfg["vm"] == "on" { // a stand-in: the daemon's placement tests (its boxes are no VMs)
+			caps = append(caps, protocol.CapVM)
+		}
 		if d.boxSecretsListed() { // secrets.go
 			caps = append(caps, protocol.CapBoxSecrets)
 			caps = append(caps, protocol.CapJITGuardRun) // jit_guard.run is taken and ignored with the rest of the guard

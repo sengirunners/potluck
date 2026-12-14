@@ -106,6 +106,11 @@ const (
 	// it holds every capability of the guest's kernel, and what fences the
 	// box sits outside the guest.
 	CapRootVM = "root-vm"
+	// CapVM: every box is a hardware-virtualized VM of its own, with a
+	// guest kernel of its own (tart, cloud-hypervisor, incus --vm), never
+	// a container on the host's kernel. An acquire's placement vm requires
+	// it (computeapi.BoxPlacement).
+	CapVM = "vm"
 	// CapNetOff honours an acquire's net "off".
 	CapNetOff = "net-off"
 	// CapVolumes mounts acquire's named volumes (SPEC 20 "Boxes", Named volumes).

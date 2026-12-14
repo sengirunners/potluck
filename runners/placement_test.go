@@ -182,6 +182,44 @@ func TestWaitingServeIsServedWhenABoxComes(t *testing.T) {
 	}
 }
 
+// A binding that refuses every box is named in the daemon log once per
+// reason, not once per try, and again when it gives a box, with how many
+// refusals came before: the job's own why is cleared once it is served, so
+// the log is what names a stall afterwards.
+func TestRefusingBindingIsLoggedOnceAndWhenItGivesABox(t *testing.T) {
+	f := newPoolFixture(t, func(*config.Runners) {}, box("a", "c1m2", "linux", "1", "refuse", "1"))
+	if w := f.link(t, inst, "good"); w.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", w.Code, w.Body)
+	}
+	ctx := context.Background()
+	f.deliver(t, "workflow_job", jobEvent("queued", 8111, 141, "acme/app", true, "pool"))
+	eventually(t, "refused at least twice", func() bool { return len(f.minted()) >= 2 })
+	logs := func() string {
+		f.logs.mu.Lock()
+		defer f.logs.mu.Unlock()
+		return f.logs.buf.String()
+	}
+	if n := strings.Count(logs(), "refused or failed a box"); n != 1 {
+		t.Fatalf("%d refusal lines for %d refusals of one reason, want 1:\n%s", n, len(f.minted()), logs())
+	}
+	if !f.logged("refused or failed a box (refusal 1 since ") {
+		t.Fatalf("the first refusal is not logged as such:\n%s", logs())
+	}
+	b := box("a", "c1m2", "linux", "1")
+	b.Driver, b.Kind, b.Isolation, b.Images = "ref", "box", "ephemeral", []string{refPin}
+	b.Config["remote"] = f.remote
+	if _, err := computeclient.BindRunTarget(ctx, f.owner, computeapi.BindRunTargetRequest{Target: b, Replace: true}); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "served once it takes boxes", func() bool { return f.liveOn(t, "a") == 1 && f.svc.Undone(ctx) == 0 })
+	if !f.logged("gave a box again after ") {
+		t.Fatalf("the end of the refusals is not logged:\n%s", logs())
+	}
+	if strings.Count(logs(), "gave a box again") != 1 {
+		t.Fatalf("want one line for the end of the refusals:\n%s", logs())
+	}
+}
+
 // A low API budget: a waiting serve makes no GitHub call until the reset.
 func TestWaitingServeSparesALowAPIBudget(t *testing.T) {
 	f := newPoolFixture(t, func(*config.Runners) {}, box("a", "c1m2", "linux", "1", "refuse", "1"))

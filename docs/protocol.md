@@ -287,6 +287,7 @@ Capabilities a box driver may list:
 | `root` | the box user has working `sudo` with no password |
 | `root-vm` | the box is a whole VM of its own and its root is the guest's real root (always with `root`; Root and Docker) |
 | `docker` | the box user can `docker run` (always with `root`) |
+| `vm` | every box is a hardware-virtualized VM with a guest kernel of its own (tart, cloud-hypervisor, incus `--vm`), never a container on the host's kernel; an OCI runtime may be gVisor, so the OCI layer does not list it. An acquire's `placement.vm` needs it (`docs/daemon.md`, Exact placement) |
 | `github-jit` | `acquire` takes `jit_config` |
 | `github-jit-guard` | `acquire` takes `jit_guard` |
 | `github-jit-guard-run` | `jit_guard` takes `run`: one run, held for the door's ready marker |

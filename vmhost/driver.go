@@ -355,6 +355,9 @@ func (d *drv) describe() map[string]any {
 			caps = append(caps, "pty") // spawn's pty (pty.go)
 		}
 	}
+	if d.cfg.Kind == "box" && vmLayers[d.cfg.VM] {
+		caps = append(caps, protocol.CapVM) // a guest kernel of each box's own (an OCI runtime may be gVisor: unlisted)
+	}
 	if d.cfg.Kind == "box" && d.cfg.VM == "oci" {
 		caps = append(caps, "net-off") // acquire's net (jobNet): off makes the box with network none
 		if d.cfg.Root {

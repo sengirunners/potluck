@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sengirunners/potluck/agenttasks"
 	"github.com/sengirunners/potluck/boxpush"
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
@@ -56,6 +57,11 @@ type boxJobOptions struct {
 	// deps are the dependency layers the box is acquired with (depscli).
 	deps      []computeapi.BoxDeps
 	depsWaitS *int
+	// placement, when set, is the box's exact placement (agent-task's
+	// --image-digest, --vm): asked of the acquire, and its receipt checked
+	// before anything starts in the box; a box whose receipt fails is
+	// released, --keep or not (agenttasks.VerifyReceipt).
+	placement *computeapi.BoxPlacement
 	// room is how long the acquire waits while every machine that fits has
 	// no room now (--wait; roomwait); 0 fails at once.
 	room time.Duration
@@ -117,7 +123,7 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 	r = in // named: the deferred end of the sandbox below sets Kept and Released on what is returned
 	key := "job-" + strings.ToLower(ids.New())
 	areq := computeapi.AcquireRunTargetRequest{RequestID: key, Database: o.database, Image: o.image, Template: o.want.Template, Net: o.want.Net,
-		Deps: o.deps, DepsWaitS: o.depsWaitS}
+		Deps: o.deps, DepsWaitS: o.depsWaitS, Placement: o.placement}
 	var prepErr error // a refusal before the acquire: nothing was asked of that binding
 	// planned is the lease the job is planned for (the end of the sandbox's
 	// life); it is asked for a short lease of runLeaseTTL that this client
@@ -216,6 +222,12 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		return r, err
 	}
 	r.Handle, r.Deps = h.Handle, h.Deps
+	if o.placement != nil {
+		r.Placement = h.Placement
+		if verr := agenttasks.VerifyReceipt(*o.placement, h.Placement); verr != nil {
+			return r, endUnplaced(ctx, c, o, target, h.Handle, &r, verr)
+		}
+	}
 	depscli.Print(o.errw, o.p.name(), o.deps, h.Deps)
 	sid := sandboxID(h.Handle)
 	_, id, _ := computeclient.SplitBoxHandle(h.Handle)
@@ -243,10 +255,7 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		}
 		// Ended whatever happened, Ctrl-C included: on a context of its own;
 		// once the pool did not answer, a Ctrl-C stops asking again.
-		if rerr := releaseBox(context.WithoutCancel(ctx), c, target, id, func(ctx context.Context) (context.Context, context.CancelFunc) {
-			fmt.Fprintf(o.errw, "%s: the pool did not answer the end of %s; asking again for up to %v (Ctrl-C to stop: it then ends at its lease)\n", o.p.name(), sid, runReleaseFor)
-			return o.untilAgain(ctx)
-		}); rerr != nil {
+		if rerr := o.releaseJobBox(ctx, c, target, id, sid); rerr != nil {
 			fmt.Fprintf(o.errw, "%s: could not end %s (it ends at its lease): %v\n", o.p.name(), sid, rerr)
 			return
 		}
@@ -380,4 +389,23 @@ func drained(c *client.Client, target, id string, o boxJobOptions, req computeap
 		}
 	}
 	return nil, false
+}
+
+func (o boxJobOptions) releaseJobBox(ctx context.Context, c *client.Client, target, id, sid string) error {
+	return releaseBox(context.WithoutCancel(ctx), c, target, id, func(ctx context.Context) (context.Context, context.CancelFunc) {
+		fmt.Fprintf(o.errw, "%s: the pool did not answer the end of %s; asking again for up to %v (Ctrl-C to stop: it then ends at its lease)\n", o.p.name(), sid, runReleaseFor)
+		return o.untilAgain(ctx)
+	})
+}
+
+// endUnplaced ends a box whose placement receipt failed, before anything
+// started in it and whatever --keep says: it is never handed out.
+func endUnplaced(ctx context.Context, c *client.Client, o boxJobOptions, target, handle string, r *jobResult, verr error) error {
+	o.timing.enter("cleanup")
+	_, id, _ := computeclient.SplitBoxHandle(handle)
+	if err := o.releaseJobBox(ctx, c, target, id, sandboxID(handle)); err != nil {
+		return fmt.Errorf("%w; could not end %s (it ends at its lease): %v", verr, sandboxID(handle), err)
+	}
+	r.Released = true
+	return verr
 }

@@ -23,7 +23,7 @@ func TestSpendBookkeeping(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 6, 15, 0, 0, 0, time.UTC) // a Friday
@@ -36,7 +36,7 @@ func TestSpendBookkeeping(t *testing.T) {
 		if k == "old" {
 			created = at(-48 * time.Hour)
 		}
-		if err := insertAcquiring(ctx, db, "vm", k, "{}", "run", "human:ana", "main", "c", "probe.sh", "", created, false); err != nil {
+		if err := insertAcquiring(ctx, db, "vm", k, "{}", "run", "human:ana", "main", "c", "probe.sh", "", created, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -107,7 +107,7 @@ func TestEndedRows(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
@@ -117,7 +117,7 @@ func TestEndedRows(t *testing.T) {
 		if k == "late" {
 			area = "team1"
 		}
-		if err := insertAcquiring(ctx, db, "box", k, "{}", "box", "human:ana", "", "", "", area, at(0), false); err != nil {
+		if err := insertAcquiring(ctx, db, "box", k, "{}", "box", "human:ana", "", "", "", area, at(0), false, false); err != nil {
 			t.Fatal(err)
 		}
 		u := upd{handle: "box:box/" + k, state: stateReady}
@@ -153,12 +153,12 @@ func TestEndedOrderWithinASecond(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
 		t.Fatal(err)
 	}
 	sec := time.Date(2026, 11, 6, 12, 0, 5, 0, time.UTC)
 	for k, frac := range map[string]time.Duration{"a": 120 * time.Millisecond, "b": 500 * time.Millisecond, "c": 100 * time.Millisecond, "z": 0} {
-		if err := insertAcquiring(ctx, db, "box", k, "{}", "box", "human:ana", "", "", "", "", sec.Format(tsLayout), false); err != nil {
+		if err := insertAcquiring(ctx, db, "box", k, "{}", "box", "human:ana", "", "", "", "", sec.Format(tsLayout), false, false); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := update(ctx, db, "box", k, upd{handle: "box:box/" + k, state: stateReady}, sec.Format(tsLayout)); err != nil {
@@ -200,12 +200,12 @@ func TestPublishIsKeptOnceAtTheEnd(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 11, 6, 15, 0, 0, 0, time.UTC).Format(tsLayout)
 	for _, k := range []string{"ended", "released", "twice"} {
-		if err := insertAcquiring(ctx, db, "vm", k, "{}", "run", "human:ana", "main", "c", "probe.sh", "", at, false); err != nil {
+		if err := insertAcquiring(ctx, db, "vm", k, "{}", "run", "human:ana", "main", "c", "probe.sh", "", at, false, false); err != nil {
 			t.Fatal(err)
 		}
 	}

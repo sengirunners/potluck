@@ -267,7 +267,8 @@ func TestPTYHangupKillsTheCommand(t *testing.T) {
 // A command that reads nothing of what is typed at it, a keystroke to a
 // frame, still gets a resize and still ends when the host hangs up.
 func TestPTYTypedAheadHidesNeitherAResizeNorAHangup(t *testing.T) {
-	host, pids := started(t, Request{Op: OpPTY, Argv: []string{"sh", "-c", `trap "" HUP; echo $$; trap 'stty size' WINCH; while :; do sleep 0.05; done`}, Rows: 24, Cols: 80})
+	// started returns on the PID. Install the resize trap before signalling readiness.
+	host, pids := started(t, Request{Op: OpPTY, Argv: []string{"sh", "-c", `trap "" HUP; trap 'stty size' WINCH; echo $$; while :; do sleep 0.05; done`}, Rows: 24, Cols: 80})
 	shown := make(chan string, 1)
 	go func() { // the host reads what the terminal shows
 		var all strings.Builder

@@ -398,6 +398,42 @@ type AcquireRunTargetRequest struct {
 	// holder. A client that dies then lets the handle end at its TTL, though
 	// the session it ran under lives on. Unset keeps the sweep's renewal.
 	SelfRenew bool `json:"self_renew,omitempty"`
+	// Placement (box): what the box must be, checked before anything is
+	// recorded or made (docs/daemon.md, Exact placement). A binding that
+	// cannot meet it refuses with AcquireRefused reason RefusedPlacement.
+	Placement *BoxPlacement `json:"placement,omitempty"`
+}
+
+// BoxPlacement is an acquire's exact requirement of its box. A repeat of
+// the request (the same request_id, a reconnect) must name the same one.
+type BoxPlacement struct {
+	// ImageDigest (sha256:<64 hex>) is the image the box must boot: one of
+	// the binding's pins (a remote binding's: its host's advert), the first
+	// of its name, since a driver boots the first pin of a name. With image
+	// or template, that image's pin must have it; without, it picks the pin.
+	ImageDigest string `json:"image_digest,omitempty"`
+	// VM requires a box that is a VM with a guest kernel of its own: the
+	// binding's driver lists capability vm (protocol.CapVM).
+	VM bool `json:"vm,omitempty"`
+}
+
+// BoxPlacementReceipt is the answer to an acquire that named a placement:
+// what was checked before the box was made, and the digest it booted.
+type BoxPlacementReceipt struct {
+	// ImageDigest is the digest the driver says the box booted; the daemon
+	// released any box whose digest was not the requested one.
+	ImageDigest string `json:"image_digest"`
+	// VM: the binding's driver listed capability vm when the request was
+	// recorded (and on any retry before its driver answered). The driver's
+	// word, a lending host's report: no attestation of the running box.
+	VM bool `json:"vm"`
+	// Host is the machine that serves a remote binding ("" for this one).
+	Host string `json:"host,omitempty"`
+	// Replayed: this answer is to a repeat of the request_id whose first
+	// acquire had its handle (a reconnect): the box first made for it, no
+	// other, with the receipt recorded then. A retry of one cut off before
+	// its driver answered is checked afresh and is not replayed.
+	Replayed bool `json:"replayed,omitempty"`
 }
 
 // BoxBase identifies a repository by the SHA256 of its sorted root commit IDs.
@@ -608,6 +644,9 @@ type RunTargetHandle struct {
 	// SelfRenew is a handle acquired with self_renew: its holder renews it,
 	// the daemon's sweep never does.
 	SelfRenew bool `json:"self_renew,omitempty"`
+	// Placement is a box's placement receipt, in acquire's answer only, when
+	// the acquire named a placement.
+	Placement *BoxPlacementReceipt `json:"placement,omitempty"`
 	// Acquired is when acquire answered (the resource was up).
 	Acquired string `json:"acquired,omitempty"`
 	Created  string `json:"created"`

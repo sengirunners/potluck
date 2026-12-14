@@ -305,17 +305,19 @@ func TestStrictRunnerTakenByForkJob(t *testing.T) {
 			f.gh.status[7601] = "queued"
 			f.gh.mu.Unlock()
 			f.deliver(t, "workflow_job", jobEvent("queued", 7601, 761, "acme/app", true, labels...))
-			eventually(t, "served", func() bool { return f.jobs(t)[7601].State == "serving" && f.svc.Undone(ctx) == 0 })
+			eventuallyBox(t, "served", func() bool { return f.jobs(t)[7601].State == "serving" && f.svc.Undone(ctx) == 0 })
 			if b, _ := os.ReadFile(f.seen); !strings.Contains(string(b), strictGuard) {
 				t.Fatalf("not guarded by the trusted events: %s", b)
 			}
 			f.restart(t, func(c *config.Config) { c.File.Runners.AllowForkPRs = true })
 			if taker == "served" {
 				f.deliver(t, "workflow_job", jobEvent("queued", 7602, 762, "acme/app", true, labels...))
-				eventually(t, "the fork's job served", func() bool { return f.jobs(t)[7602].State == "serving" && f.svc.Undone(ctx) == 0 })
+				eventuallyBox(t, "the fork's job served", func() bool { return f.jobs(t)[7602].State == "serving" && f.svc.Undone(ctx) == 0 })
 			}
 			f.deliver(t, "workflow_job", startEvent(7602, 762, "acme/app", "potluck-7601"))
-			eventually(t, "stopped by the guard; 7601 served again", func() bool {
+			// Releasing 7601's box and serving it on a new one are driver
+			// processes: the wait ends at the test's deadline, not a fixed 10 s.
+			eventuallyBox(t, "stopped by the guard; 7601 served again", func() bool {
 				_, del := f.gh.snapshot()
 				j := f.jobs(t)
 				return slices.Contains(del, "potluck-7601") && slices.Contains(f.minted(), "potluck-7601-2") &&

@@ -317,6 +317,7 @@ type chTest struct {
 	t      *testing.T
 	l      cloudhvCLI
 	netlog string
+	logs   *sync.Map // VM name -> *lockedBuffer: what its monitor said
 }
 
 // cloudhvFixture is a layer whose hypervisor is the fake, with one image,
@@ -351,7 +352,7 @@ func cloudhvFixture(t *testing.T, nap int) chTest {
 		t.Setenv(envCloudHVNoCore, "set")
 	}
 	return chTest{t, cloudhvCLI{c: cloudhvConfig{Bin: self, Firmware: filepath.Join(dir, "fw"), QemuImg: qemu,
-		Images: filepath.Join(dir, "images"), Dir: filepath.Join(dir, "vms"), Net: "10.254.254.0/28", NapIdleS: nap}, state: dir}, netlog}
+		Images: filepath.Join(dir, "images"), Dir: filepath.Join(dir, "vms"), Net: "10.254.254.0/28", NapIdleS: nap}, state: dir}, netlog, new(sync.Map)}
 }
 
 // boot clones and boots vm and waits for its guest to answer. The VM is
@@ -386,8 +387,9 @@ func (c chTest) boot(vm string, kept bool) (*exec.Cmd, io.WriteCloser) {
 
 func (c chTest) start(vm string, boot func(string, bool, io.Writer) (*exec.Cmd, io.WriteCloser, error)) (*exec.Cmd, io.WriteCloser) {
 	c.t.Helper()
-	var log bytes.Buffer
-	cmd, held, err := boot(vm, true, &log)
+	log := new(lockedBuffer)
+	c.logs.Store(vm, log)
+	cmd, held, err := boot(vm, true, log)
 	if err != nil {
 		c.t.Fatal(err)
 	}
@@ -442,12 +444,27 @@ func (c chTest) state(vm string) cloudhvState {
 	return st
 }
 
-// until waits up to 15 s for ok.
+// untilFor is how long until waits. A nap is a squeeze, a settle, a pause, a
+// snapshot, a seal and a shutdown, each a round trip to the guest or the
+// hypervisor, and a failed one is tried again after another idle period; a
+// shard loaded by other packages' tests takes many times what an idle host
+// does. The wait ends as soon as ok does: only a condition that never holds
+// costs the whole of it.
+const untilFor = 60 * time.Second
+
+// until waits up to untilFor for ok. When it never holds, the failure carries
+// what each VM's monitor said and its state, which names a nap that failed
+// and why.
 func (c chTest) until(what string, ok func() bool) {
 	c.t.Helper()
-	for end := time.Now().Add(15 * time.Second); !ok(); time.Sleep(20 * time.Millisecond) {
+	for end := time.Now().Add(untilFor); !ok(); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(end) {
-			c.t.Fatalf("never happened: %s", what)
+			var said strings.Builder
+			c.logs.Range(func(vm, l any) bool {
+				fmt.Fprintf(&said, "\nmonitor of %s said: %s; its state: %+v", vm, l.(*lockedBuffer).String(), c.state(vm.(string)))
+				return true
+			})
+			c.t.Fatalf("never happened: %s%s", what, said.String())
 		}
 	}
 }
@@ -1289,6 +1306,9 @@ func TestCloudHVRootAndDocker(t *testing.T) {
 			continue
 		}
 		listed := anyStrings(d["capabilities"])
+		if !slices.Contains(listed, protocol.CapVM) { // every cloud-hypervisor box is a VM, root or not
+			t.Errorf("%v: describe lists %v, without %s", c.kv, listed, protocol.CapVM)
+		}
 		for _, cp := range []string{protocol.CapRoot, protocol.CapRootVM, protocol.CapDocker} {
 			if slices.Contains(listed, cp) != slices.Contains(c.caps, cp) {
 				t.Errorf("%v: describe lists %v, want %s listed: %v", c.kv, listed, cp, slices.Contains(c.caps, cp))

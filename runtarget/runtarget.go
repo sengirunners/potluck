@@ -681,7 +681,7 @@ func (s *Service) boxPin(ctx context.Context, b computeapi.RunTarget, req comput
 	// A remote binding has no local pins. Only an explicit name or a
 	// layer key needs the advert's digest. Otherwise let the host pick
 	// its default or template as usual, even with an older advert.
-	if b.Host != "" && (req.Image != "" || forDeps) {
+	if b.Host != "" && (req.Image != "" || forDeps || placementDigest(req) != "") {
 		ra, ok := s.advertOf(ctx, b)
 		if !ok {
 			return "", "", notAdvertised(b)
@@ -704,16 +704,33 @@ func (s *Service) boxPin(ctx context.Context, b computeapi.RunTarget, req comput
 					}
 				}
 			}
+			var err *api.Error
 			switch {
 			case pin == "" && req.Template != "":
-				return "", "", api.Errorf(api.CodeBadRequest, "run target %s lends no %s template image (%s)", b.Name, req.Template, tmplImage).
+				err = api.Errorf(api.CodeBadRequest, "run target %s lends no %s template image (%s)", b.Name, req.Template, tmplImage).
 					WithHint("its owner lends it beside the default by running " + config.PotluckCommand("host") + " again")
 			case pin == "":
-				return "", "", api.Errorf(api.CodeBadRequest, "image %q is not one of run target %s's images", req.Image, b.Name)
+				err = api.Errorf(api.CodeBadRequest, "image %q is not one of run target %s's images", req.Image, b.Name)
+			}
+			if err != nil && placementDigest(req) != "" && !forDeps {
+				// placement.go: no pin, so acquire's placementRefused refuses
+				// a new request (marked: a caller passes to the next binding)
+				// and a retry is answered as any retry of its request is.
+				return "", tmplImage, nil
+			}
+			if err != nil {
+				return "", "", err
 			}
 		}
-	} else if req.Image != "" || tmplImage != "" && b.Host == "" {
+	} else if (req.Image != "" || tmplImage != "" && b.Host == "") && !(placementDigest(req) != "" && !forDeps && b.Kind == computeapi.RunTargetKindBox) {
 		return "", "", api.Errorf(api.CodeBadRequest, "run target %s names no images", b.Name)
+	}
+	// placement.go: the digest picks the pin; acquire refuses a pin
+	// without it before anything is made (placementRefused).
+	if want := placementDigest(req); want != "" && b.Kind == computeapi.RunTargetKindBox {
+		if p, _ := placementPin(b.Images, cmp.Or(req.Image, tmplImage), want); p != "" {
+			pin = p
+		}
 	}
 	return pin, tmplImage, nil
 }

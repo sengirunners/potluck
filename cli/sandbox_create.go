@@ -27,7 +27,8 @@ func (a *app) sandboxCreateCmd() *cobra.Command {
 	var vols []string
 	var df depscli.Flags
 	var wait time.Duration
-	cmd := &cobra.Command{Use: "create [--size c2m4] [--os linux] [--on <machine-size>] [--ttl 1h] [--ref HEAD [--dirty]] [--template agent|browser] [--net off] [--persist] [--volume name:path[:rw|ro|cow]]... [--deps npm[:path]]... [--database <recipe>]",
+	var place computeapi.BoxPlacement
+	cmd := &cobra.Command{Use: "create [--size c2m4] [--os linux] [--on <machine-size>] [--ttl 1h] [--ref HEAD [--dirty]] [--template agent|browser] [--image-digest sha256:<hex>] [--vm] [--net off] [--persist] [--volume name:path[:rw|ro|cow]]... [--deps npm[:path]]... [--database <recipe>]",
 		Short: "Start a sandbox on the smallest shared machine size that fits (or --on); prints its id",
 		Long: `With --ref (or --dirty) the sandbox gets that commit of this checkout, sent
 as a git bundle, checked out in ~/checkout (--dir); no credential enters it.
@@ -54,6 +55,14 @@ same machine, for you only, until the machine's keep runs out (30 days by
 default; ` + a.cmd("sandbox ls") + ` shows when). ` + a.cmd("sandbox rm") + ` deletes it.
 Trusted machines whose driver keeps disks only.
 
+--image-digest sha256:<hex> takes only a machine whose image of that exact
+digest it boots (with --image or --template, that image's), and --vm only
+one whose sandboxes are VMs with a kernel of their own. Either is checked
+before anything is made there, a machine that cannot meet it is passed
+over, and the answer's placement says what was checked and booted. --vm
+is the machine's driver's word (a lending host's report), not a check
+of the running sandbox.
+
 --volume name:path[:mode] mounts a named volume of yours at path (relative
 to the sandbox's HOME) that outlives the sandbox: the next one that names it
 on the same machine sees what this one left. rw (the default) is one
@@ -75,6 +84,9 @@ without it); --deps-scripts off builds without running dependencies'
 install scripts. The files come from this directory, not from --ref.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if cmd.Flags().Changed("image-digest") && place.ImageDigest == "" {
+				return fmt.Errorf("--image-digest must be sha256:<64 lowercase hex>")
+			}
 			c, err := a.inPool(cmd.Context())
 			if err != nil {
 				return err
@@ -94,6 +106,9 @@ install scripts. The files come from this directory, not from --ref.`,
 				return err
 			}
 			want.Volumes = len(req.Volumes) > 0 || len(req.Deps) > 0
+			if place != (computeapi.BoxPlacement{}) {
+				req.Placement = &place
+			}
 			if req.RequestID == "" {
 				req.RequestID = "cli-" + strings.ToLower(ids.New())
 			}
@@ -119,6 +134,8 @@ install scripts. The files come from this directory, not from --ref.`,
 	f.StringVar(&req.Ref, "ref", "", "a commit of this checkout to send in (HEAD)")
 	f.StringVar(&req.Image, "image", "", "one of the machine's images, by name (default the first)")
 	f.StringVar(&want.Template, "template", "", "an image template: "+strings.Join(computeapi.BoxTemplates(), ", ")+" (default: the machine's first image)")
+	f.StringVar(&place.ImageDigest, "image-digest", "", "sha256:<hex>: only a machine that boots exactly this image (checked before anything is made)")
+	f.BoolVar(&place.VM, "vm", false, "only a machine whose sandboxes are VMs with a kernel of their own")
 	f.StringVar(&req.RequestID, "request-id", "", "idempotency key: the same key answers the same sandbox")
 	f.StringVar(&netOpt, "net", "on", netUsage)
 	f.BoolVar(&req.Persist, "persist", false, "keep the sandbox's disk when it stops, for "+a.cmd("sandbox start")+" (a trusted machine whose driver keeps disks)")

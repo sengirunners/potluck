@@ -239,7 +239,7 @@ func MadeNothing(err error) bool {
 // AcquireBox places a box (PlaceBox) and acquires it on the first binding
 // that takes it. It passes to the next only on a refusal the daemon marked
 // as made before it recorded the request (computeapi.RefusedBeforeRecord:
-// unavailable, handles_max, budget, lifetime, driver, image, no_room) or on prep's Misfit, so every
+// unavailable, handles_max, budget, lifetime, driver, image, placement, no_room) or on prep's Misfit, so every
 // binding is asked with the same request id and at most one ever makes a
 // box. Any other failure, a timeout or a cancelled ctx among them, ends the
 // walk at that binding: the box may still come up there, and a retry with

@@ -35,6 +35,9 @@ var handleMigrations = []store.Migration{
 	{Kind: store.KindProject, Name: "runtarget/0012_self_renew", Script: selfRenewDDL},
 	// What an ended run published (publish.go).
 	{Kind: store.KindProject, Name: "runtarget/0013_publish", Script: publishDDL},
+	// What an acquire's placement checked of the driver when it was first
+	// asked: its vm capability (placement.go). A reconnect answers from it.
+	{Kind: store.KindProject, Name: "runtarget/0016_placement_vm", Script: placementVMDDL},
 }
 
 // markCancelled records that a cancel of an acquire with no handle yet
@@ -104,6 +107,9 @@ const cancelledDDL = `ALTER TABLE run_handles ADD COLUMN cancelled INTEGER NOT N
 // acquire's self_renew): the sweep never renews such a handle.
 const selfRenewDDL = `ALTER TABLE run_handles ADD COLUMN self_renew INTEGER NOT NULL DEFAULT 0;`
 
+// placementVMDDL adds what a placement's check found (placement.go).
+const placementVMDDL = `ALTER TABLE run_handles ADD COLUMN placement_vm INTEGER NOT NULL DEFAULT 0;`
+
 // publishDDL adds what an ended run published: JSON, "" for none.
 const publishDDL = `ALTER TABLE run_handles ADD COLUMN publish TEXT NOT NULL DEFAULT '';`
 
@@ -164,12 +170,15 @@ func terminal(state string) bool {
 }
 
 const handleCols = `target, request_id, request, COALESCE(handle,''), kind, actor, state, ref, commit_sha, script,
-  exit_code, expires_at, ttl_s, log, spend_unit, spend_amount, created, ended, size, image_digest, acquired, area, persist, started, started_spend, cancelled, self_renew, publish`
+  exit_code, expires_at, ttl_s, log, spend_unit, spend_amount, created, ended, size, image_digest, acquired, area, persist, started, started_spend, cancelled, self_renew, publish, placement_vm`
 
 type row struct {
 	computeapi.RunTargetHandle
 	request   string
 	cancelled bool // a cancel of it stood (setCancelled)
+	// placementVM: a placement's check found the driver's vm capability
+	// when the request was recorded, and every recheck since (placement.go).
+	placementVM bool
 }
 
 func scanRow(sc interface{ Scan(...any) error }) (row, error) {
@@ -179,7 +188,7 @@ func scanRow(sc interface{ Scan(...any) error }) (row, error) {
 	var unit, publish string
 	err := sc.Scan(&r.Target, &r.RequestID, &r.request, &r.Handle, &r.Kind, &r.Actor, &r.State, &r.Ref, &r.Commit,
 		&r.Script, &exit, &r.ExpiresAt, &r.TTLS, &r.Log, &unit, &amount, &r.Created, &r.Ended, &r.Size, &r.ImageDigest, &r.Acquired, &r.Area,
-		&r.Persist, &r.Started, &startedAmount, &r.cancelled, &r.SelfRenew, &publish)
+		&r.Persist, &r.Started, &startedAmount, &r.cancelled, &r.SelfRenew, &publish, &r.placementVM)
 	if err != nil {
 		return r, err
 	}
@@ -322,9 +331,16 @@ func periodSpend(ctx context.Context, db *sql.DB, target, unit string, start tim
 	return sum.Float64, err
 }
 
-func insertAcquiring(ctx context.Context, db *sql.DB, target, requestID, request, kind, actor, ref, commit, script, area, now string, selfRenew bool) error {
-	_, err := db.ExecContext(ctx, `INSERT INTO run_handles (target, request_id, request, kind, actor, state, ref, commit_sha, script, area, created, self_renew)
-VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`, target, requestID, request, kind, actor, stateAcquiring, ref, commit, script, area, now, selfRenew)
+func insertAcquiring(ctx context.Context, db *sql.DB, target, requestID, request, kind, actor, ref, commit, script, area, now string, selfRenew, placementVM bool) error {
+	_, err := db.ExecContext(ctx, `INSERT INTO run_handles (target, request_id, request, kind, actor, state, ref, commit_sha, script, area, created, self_renew, placement_vm)
+VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`, target, requestID, request, kind, actor, stateAcquiring, ref, commit, script, area, now, selfRenew, placementVM)
+	return err
+}
+
+// clearPlacementVM records that a recheck no longer found the vm
+// capability (placement.go): the receipt never says vm again.
+func clearPlacementVM(ctx context.Context, db *sql.DB, target, requestID string) error {
+	_, err := db.ExecContext(ctx, `UPDATE run_handles SET placement_vm=0 WHERE target=? AND request_id=?`, target, requestID)
 	return err
 }
 

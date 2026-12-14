@@ -20,7 +20,7 @@ func TestCancelledAcquiringPages(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 13, 12, 0, 0, 0, time.UTC)
@@ -28,7 +28,7 @@ func TestCancelledAcquiringPages(t *testing.T) {
 	const n = 250
 	for i := range n {
 		rid := fmt.Sprintf("r%03d", i)
-		if err := insertAcquiring(ctx, db, "vm", rid, "{}", "box", "human:ana", "", "", "", "", old, false); err != nil {
+		if err := insertAcquiring(ctx, db, "vm", rid, "{}", "box", "human:ana", "", "", "", "", old, false, false); err != nil {
 			t.Fatal(err)
 		}
 		if err := markCancelled(ctx, db, "vm", rid); err != nil {
@@ -36,10 +36,10 @@ func TestCancelledAcquiringPages(t *testing.T) {
 		}
 	}
 	// Not cancelled, and too new: never listed.
-	if err := insertAcquiring(ctx, db, "vm", "plain", "{}", "box", "human:ana", "", "", "", "", old, false); err != nil {
+	if err := insertAcquiring(ctx, db, "vm", "plain", "{}", "box", "human:ana", "", "", "", "", old, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := insertAcquiring(ctx, db, "vm", "new", "{}", "box", "human:ana", "", "", "", "", now.Format(tsLayout), false); err != nil {
+	if err := insertAcquiring(ctx, db, "vm", "new", "{}", "box", "human:ana", "", "", "", "", now.Format(tsLayout), false, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := markCancelled(ctx, db, "vm", "new"); err != nil {

@@ -215,13 +215,14 @@ type Service struct {
 	wake      [2]chan struct{} // per lane
 	ending    map[int64]bool   // jobs an EndJob is ending now, under flight (embed.go)
 	flight    sync.Mutex
-	taking    [2]map[string]bool  // per lane: deliveries a worker is applying
-	jobsOn    map[int64]bool      // jobs a serve-lane worker is applying a delivery of
-	refused   map[string]refusal  // binding -> last box refusal (cooling)
-	unlisted  map[int64]time.Time // served job -> since when its host does not list its binding
-	renewed   map[int64]time.Time // served job -> when this process last asked to renew its box's lease
-	begun     time.Time           // when this process's broker started: no renewal of an earlier one is later
-	goneAsk   map[int64]time.Time // served job -> when boxGone may ask GitHub about it again
+	taking    [2]map[string]bool    // per lane: deliveries a worker is applying
+	jobsOn    map[int64]bool        // jobs a serve-lane worker is applying a delivery of
+	refused   map[string]refusal    // binding -> last box refusal (cooling)
+	refusing  map[string]refusalRun // binding -> its refusals since it last gave a box (logged)
+	unlisted  map[int64]time.Time   // served job -> since when its host does not list its binding
+	renewed   map[int64]time.Time   // served job -> when this process last asked to renew its box's lease
+	begun     time.Time             // when this process's broker started: no renewal of an earlier one is later
+	goneAsk   map[int64]time.Time   // served job -> when boxGone may ask GitHub about it again
 	app       *ghapp.Client
 	appFor    string          // the config the cached client was built from
 	public    *publicListener // runners.listen as served now
@@ -264,7 +265,7 @@ func New(d *core.Deps) *Service {
 	s := &Service{d: d, Command: DefaultCommand, Now: time.Now, HTTP: &http.Client{Timeout: 15 * time.Second}, Secrets: secrets.Default(),
 		SweepEvery: 5 * time.Minute, Retry: 30 * time.Second, OrphanAge: 10 * time.Minute, WaitMax: 5 * time.Minute,
 		CheckEvery: 15 * time.Minute, WatchEvery: 30 * time.Second, Serves: 3, RefuseCool: 2 * time.Minute, HostGrace: 5 * time.Minute, RepoCheckEvery: time.Hour,
-		refused: map[string]refusal{}, unlisted: map[int64]time.Time{}, renewed: map[int64]time.Time{}, goneAsk: map[int64]time.Time{},
+		refused: map[string]refusal{}, refusing: map[string]refusalRun{}, unlisted: map[int64]time.Time{}, renewed: map[int64]time.Time{}, goneAsk: map[int64]time.Time{},
 		wake:   [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)},
 		taking: [2]map[string]bool{{}, {}}, jobsOn: map[int64]bool{}, lostAsk: map[int64]int{}, busy: map[string]bool{}}
 	if d.Projects != nil {

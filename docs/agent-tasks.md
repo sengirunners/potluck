@@ -125,7 +125,8 @@ shutdown mechanism.
 `potluck agent-task` exits with the agent's exit code. When the agent exited 0 but its commits did not come back,
 it exits 1 and says why. With `--json`, stdout is one object: `potluck run`'s
 fields (`handle`, `target`, `commit`, `pid`, `state`, `exit`, `error`, `kept`, `released`, `seconds`) and `agent`,
-`error_code` (typed API code or `no_target` for placement with no fitting binding), `setup_s` (command
+`error_code` (typed API code, `no_target` for placement with no fitting binding, or `placement` for a receipt
+that did not prove `--image-digest`/`--vm`), `placement` (the receipt, only with those flags), `setup_s` (command
 entry through the spawn response; absent when no agent started), and `phases` (seconds for preparation,
 acquire, push, start, run, collect, cleanup; see `docs/daemon.md`, Jobs). Optional `acquire_details` reports
 base-fill time and the inclusive acquire time with dependencies; these overlap acquire, not extra time.
@@ -148,7 +149,7 @@ written to it. An open failure prevents placement; a write or close failure make
 fail after collecting the commits and releasing the sandbox. Partial output remains on failure.
 
 Flags: `--prompt-file` (required; `-` reads stdin; at most 1 MiB), `--secret-file`, `--secret-name`, `--timeout`
-(default 1h), `--keep`, `--stdout-file`, `--model`, `--effort`, placement's `--on`, `--size`, `--image`, `--wait`, and the push flags above.
+(default 1h), `--keep`, `--stdout-file`, `--model`, `--effort`, placement's `--on`, `--size`, `--image`, `--image-digest`, `--vm`, `--wait`, and the push flags above.
 
 `--wait` is `potluck run`'s wait for room: while every machine that fits has no room now, the task asks
 again at the host's retry time, with the same request id, for up to this long. Unlike `run`, the default
@@ -163,6 +164,26 @@ Recipes are read locally before placement, and a mismatch with the pushed commit
 not support an option, the task is refused before placement. Claude uses its own defaults. Codex requires a model and does not accept an effort flag.
 Claude runs with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in its environment.
+
+## Exact placement
+
+`--image-digest sha256:<hex>` and `--vm` (zm-eakh.12.7.16.11) ask the acquire for the box placement of
+`docs/daemon.md`, Exact placement: a machine that boots exactly that image (with `--image`, that image's pin;
+else the agent template's) and whose sandboxes are VMs with a guest kernel of their own. Each binding checks
+both before it records or makes anything; one that cannot meet them refuses (`placement`) and the task asks the
+next with the same request id. When none can, nothing is made.
+
+The acquire answers a placement receipt, which the client checks before the push, the prompt, the credential or
+the spawn reach the box: the digest booted must be the one asked for and, with `--vm`, the binding's driver must
+have reported a VM. A missing receipt (a daemon older than placement, which checked nothing), another or an empty
+digest, or no VM ends the box at once, `--keep` or not; the task fails with `error_code` `placement` and
+`released` true, and nothing of the task was in the box. With `--json` the receipt is `placement`
+(`image_digest`, `vm`, `host` for a lending host's binding, `replayed`), also when it failed. Without either flag
+the acquire carries no placement and the answer no receipt, as before.
+
+The receipt is the daemon's and its driver's word, not an attestation of the running guest. Neither flag is
+taken with `--database` or `--deps` (their images and layer builders are not the task's), and a malformed
+digest is refused before the prompt or credential is read.
 
 ## The Claude credential
 
@@ -203,6 +224,7 @@ the table; `TestAdapters` checks it. No daemon or driver change is needed.
 - Hosted Codex logins and interactive session reconnect.
 - A GitHub token in the box, so the agent could push or open a pull request itself: you push the ref.
 - Running a task from a daemon, so it goes on while your machine sleeps.
+- Exact placement with `--database` or `--deps`, on `potluck run`, or attested by the guest itself.
 
 Claude Code 2.1.319 supports these descriptor inputs and caches its initial read. This task does not promise
 hot rotation of a running login. Remote mode stays off because Claude can persist descriptor credentials

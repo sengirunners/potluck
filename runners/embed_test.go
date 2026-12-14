@@ -278,10 +278,21 @@ func TestProgramHoldsAJob(t *testing.T) {
 	gate.flip[6203] = true
 	gate.mu.Unlock()
 	f.deliver(t, "workflow_job", jobEvent("queued", 6203, 92, "acme/app", true, "self-hosted", "sengi"))
-	eventually(t, "the acquire refused twice", func() bool { return len(gate.asksFor(6203)) >= 4 })
-	if j, err := prog.broker.Job(ctx, 6203); err != nil || j.State != "waiting" || !strings.Contains(j.Why, "refused when the box was acquired") {
-		t.Fatalf("job refused at its acquire: %+v %v", j, err)
-	}
+	// The gate records an ask before the broker records its answer: the job
+	// is "serving" with no handle from the check that passed until the
+	// acquire's refusal is on its row. Wait for the row, not the ask.
+	eventually(t, "the acquire refused twice and the job waiting with why", func() bool {
+		// The count first: a row read after it is the fourth ask's own (still
+		// serving) or what its refusal left, never the first refusal's.
+		if len(gate.asksFor(6203)) < 4 {
+			return false
+		}
+		j, err := prog.broker.Job(ctx, 6203)
+		if err != nil && !api.IsCode(err, api.CodeNotFound) {
+			t.Fatal(err)
+		}
+		return err == nil && j.State == "waiting" && strings.Contains(j.Why, "refused when the box was acquired")
+	})
 	// Another job is served on the same binding meanwhile: neither no is the
 	// binding's (RefuseCool is an hour here).
 	f.deliver(t, "workflow_job", jobEvent("queued", 6202, 91, "acme/app", true, "self-hosted", "sengi"))

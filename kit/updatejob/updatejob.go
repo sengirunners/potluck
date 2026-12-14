@@ -204,8 +204,8 @@ func plistArgs(b []byte) []string {
 }
 
 // unitCommands are the commands of a unit's ExecStart lines, each split into
-// its arguments as systemd splits them: a line ending in a backslash goes on
-// the next, leading space and space around the = are ignored, quotes and
+// its arguments as systemd splits them: an odd run of trailing backslashes
+// continues the line, leading space and space around the = are ignored, quotes and
 // backslash escapes are undone, a lone ; separates two
 // commands, and %% and $$ are made single (other % specifiers and $VAR are
 // left as written). An empty ExecStart= clears the lines before it. A
@@ -241,29 +241,72 @@ func unitCommands(b []byte) ([][]string, error) {
 	return cmds, errors.Join(errs...)
 }
 
-// unitLines are a unit's logical lines: a line ending in a backslash goes on
-// with the next, and a comment line (# or ;) is skipped before that, as
-// systemd does, so a comment inside a continued line is not part of it and a
-// comment ending in a backslash continues nothing.
+// unitLines are a unit's logical lines, read as systemd's config parser reads
+// them (conf-parser.c, read_line in fileio.c): a line ends at \n, \r, \r\n,
+// \n\r or NUL; a comment line (# or ;) is skipped, even inside a continued
+// line, so a comment ending in a backslash continues nothing; a line ending
+// in an odd run of backslashes goes on with the next, its last backslash
+// read as a space (an even run is escaped backslashes and ends the line);
+// and a continued line still pending at the end of the file is read as it
+// stands.
 func unitLines(text string) []string {
 	var out []string
 	var cur string
 	continued := false
-	for _, line := range strings.Split(text, "\n") {
-		if t := strings.TrimLeft(line, " \t"); strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";") {
+	for _, line := range unitRawLines(text) {
+		if t := strings.TrimLeft(line, " \t\n\r"); strings.HasPrefix(t, "#") || strings.HasPrefix(t, ";") {
 			continue
 		}
 		if continued {
-			line = cur + " " + line
+			line = cur + line
 		}
-		if rest, ok := strings.CutSuffix(line, "\\"); ok {
-			cur, continued = rest, true
+		if n := len(line) - len(strings.TrimRight(line, "\\")); n%2 == 1 {
+			cur, continued = line[:len(line)-1]+" ", true
 			continue
 		}
 		out, continued = append(out, line), false
 	}
 	if continued {
-		out = append(out, cur+"\\") // a backslash at the end of the file: unitSplit reports it
+		out = append(out, cur)
+	}
+	return out
+}
+
+// unitRawLines splits text at line ends as systemd's read_line does: \n, \r
+// and NUL each end a line, and one of each kind in a row (\r\n, \n\r) is a
+// single end; a NUL ends it at once.
+func unitRawLines(text string) []string {
+	kind := func(c byte) int {
+		switch c {
+		case '\n':
+			return 1
+		case '\r':
+			return 2
+		case 0:
+			return 4
+		}
+		return 0
+	}
+	var out []string
+	start := 0
+	for i := 0; i < len(text); {
+		k := kind(text[i])
+		if k == 0 {
+			i++
+			continue
+		}
+		out = append(out, text[start:i])
+		seen := k
+		for i++; i < len(text) && seen&4 == 0; i++ {
+			if k = kind(text[i]); k == 0 || seen&k != 0 {
+				break
+			}
+			seen |= k
+		}
+		start = i
+	}
+	if start < len(text) {
+		out = append(out, text[start:])
 	}
 	return out
 }

@@ -51,6 +51,9 @@ func (s *Service) acquire(r *http.Request) (any, error) {
 	if err := checkBase(req); err != nil {
 		return nil, err
 	}
+	if err := checkPlacementRequest(b, req); err != nil { // placement.go
+		return nil, err
+	}
 	if req.Base != nil && req.Base.Fill {
 		return s.acquireBox(r.Context(), t, b, db, req, daemonVols{})
 	}
@@ -235,16 +238,17 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		Actor, Ref, Commit, Script, Name, Image string
 		Args                                    []string
 		TTLS                                    int
-		JIT                                     string                 `json:",omitempty"`
-		JITGuard                                *computeapi.JITGuard   `json:",omitempty"`
-		Template                                string                 `json:",omitempty"`
-		Net                                     string                 `json:",omitempty"`
-		Persist                                 bool                   `json:",omitempty"`
-		Volumes                                 []computeapi.BoxVolume `json:",omitempty"`
-		Deps                                    string                 `json:",omitempty"`
-		SelfRenew                               bool                   `json:",omitempty"`
-		Base                                    *baseMount             `json:",omitempty"`
-	}{req.Database, x.image, dbRecipe, actor, req.Ref, req.Commit, req.Script, req.Name, req.Image, req.Args, req.TTLS, jitSum, req.JITGuard, req.Template, netKey(req.Net), req.Persist, req.Volumes, x.sum, req.SelfRenew, x.base})
+		JIT                                     string                   `json:",omitempty"`
+		JITGuard                                *computeapi.JITGuard     `json:",omitempty"`
+		Template                                string                   `json:",omitempty"`
+		Net                                     string                   `json:",omitempty"`
+		Persist                                 bool                     `json:",omitempty"`
+		Volumes                                 []computeapi.BoxVolume   `json:",omitempty"`
+		Deps                                    string                   `json:",omitempty"`
+		SelfRenew                               bool                     `json:",omitempty"`
+		Base                                    *baseMount               `json:",omitempty"`
+		Placement                               *computeapi.BoxPlacement `json:",omitempty"`
+	}{req.Database, x.image, dbRecipe, actor, req.Ref, req.Commit, req.Script, req.Name, req.Image, req.Args, req.TTLS, jitSum, req.JITGuard, req.Template, netKey(req.Net), req.Persist, req.Volumes, x.sum, req.SelfRenew, x.base, req.Placement})
 	if seen && prev.request != string(reqJSON) {
 		return nil, api.Errorf(api.CodeConflict, "request_id %s was used for a different acquire", req.RequestID)
 	}
@@ -302,7 +306,26 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	if !d.Available && prev.Handle == "" { // a request still being made here: retried here, never elsewhere
 		return nil, api.Errorf(api.CodeUnavailable, "run target %s is not available: %s", b.Name, oneLine(d.Why))
 	}
+	if seen && prev.Handle == "" && req.Placement != nil {
+		// placement.go: an acquire cut off before its driver answered is
+		// no reconnect: the driver may make its box only now, so the
+		// binding must still meet the placement.
+		if err := placementRefused(b, d, req, pin); err != nil {
+			return s.placementLapsed(ctx, t.Project.ID, db, b, req.RequestID, err)
+		}
+		if prev.placementVM && !whole(d) {
+			if err := clearPlacementVM(ctx, db, b.Name, req.RequestID); err != nil {
+				return nil, err
+			}
+		}
+	}
 	if !seen {
+		// placement.go: refused with nothing recorded or made. A repeat
+		// with a handle (a reconnect) is answered from the check its first
+		// acquire recorded (placement_vm, image_digest).
+		if err := placementRefused(b, d, req, pin); err != nil {
+			return nil, err
+		}
 		if dbRecipe != nil && !s.lendsDatabaseImage(ctx, b, dbRecipe.Image) {
 			return nil, markRefused(api.Errorf(api.CodeBadRequest, "run target %s does not lend database %s's image %s", b.Name, dbRecipe.Name, dbRecipe.Image).
 				WithHint("its owner pins that image on the binding"), computeapi.RefusedImage)
@@ -337,7 +360,7 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	}
 	now := s.now().UTC().Format(tsLayout)
 	if !seen {
-		if err := insertAcquiring(ctx, db, b.Name, req.RequestID, string(reqJSON), b.Kind, actor, req.Ref, commit, req.Script, t.Area, now, req.SelfRenew); err != nil {
+		if err := insertAcquiring(ctx, db, b.Name, req.RequestID, string(reqJSON), b.Kind, actor, req.Ref, commit, req.Script, t.Area, now, req.SelfRenew, req.Placement != nil && whole(d)); err != nil {
 			return nil, err
 		}
 	}
@@ -373,6 +396,8 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 			args["image"] = rt.ImageName(pin)
 		case tmplImage != "": // a remote binding: its host's driver holds the images and refuses one it lacks
 			args["image"] = tmplImage
+		case req.Image != "": // only a placement's retry: boxPin found no pin of it now (placement.go)
+			args["image"] = req.Image
 		}
 		if req.Ref != "" {
 			args["ref"], args["commit"] = req.Ref, commit
@@ -445,7 +470,7 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 			return nil, err
 		}
 		why := databaseAnswer(dbRecipe, ans.Database)
-		if want := cmp.Or(pinDigest(pin), x.digest); want != "" && ans.ImageDigest != want {
+		if want := cmp.Or(placementDigest(req), pinDigest(pin), x.digest); want != "" && ans.ImageDigest != want {
 			why = fmt.Sprintf("booted image %s, not the pinned %s", ans.ImageDigest, want) // something other than the owner's pin
 		} else if net == computeapi.NetOff && ans.Net != computeapi.NetOff {
 			why = netNotHeld(ans.Net) // the renter turned the network off: unconfirmed is not off
@@ -455,9 +480,10 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		}
 		if why != "" { // end it
 			rejected := stateReady
-			if b.Host != "" && req.Image != "" {
+			if b.Host != "" && req.Image != "" || req.Placement != nil {
 				// Keep the handle for release retries without ever marking
-				// it ready. The remote binding stores no pins (offPin).
+				// it ready. The remote binding stores no pins (offPin), and
+				// a local box off its placement may still be on a pin.
 				rejected = stateAcquiring
 			}
 			_ = s.record(actx, t.Project.ID, db, b.Name, req.RequestID, upd{handle: ans.Handle, state: rejected, acquired: now,
@@ -487,6 +513,7 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	}
 	if b.Kind == computeapi.RunTargetKindBox {
 		h.Volumes = ans.Volumes // only here: which are new
+		h.Placement = placementReceipt(b, row, req, seen && prev.Handle != "")
 	}
 	return h, nil
 }

@@ -318,12 +318,46 @@ type refusal struct {
 	why string
 }
 
+// refusalRun is a binding's refusals since it last gave a box: when the
+// first came, how many, and the latest reason.
+type refusalRun struct {
+	since time.Time
+	n     int
+	why   string
+}
+
 // refusedBy notes that target refused a box, or that a box it gave failed
-// before its job started (boxGone): placement skips it for RefuseCool.
+// before its job started (boxGone): placement skips it for RefuseCool. The
+// daemon log gets the first refusal of a run and each change of reason, so
+// a stall can be named after its jobs were served (a job's why is cleared
+// when it gets a box).
 func (s *Service) refusedBy(target, why string) {
+	why = oneLine(why)
 	s.flight.Lock()
-	s.refused[target] = refusal{at: s.now(), why: oneLine(why)}
+	s.refused[target] = refusal{at: s.now(), why: why}
+	r, ok := s.refusing[target]
+	if !ok {
+		r.since = s.now()
+	}
+	changed := !ok || r.why != why
+	r.n++
+	r.why = why
+	s.refusing[target] = r
 	s.flight.Unlock()
+	if changed {
+		s.logf("runners: binding %s refused or failed a box (refusal %d since %s): %s", target, r.n, r.since.UTC().Format(time.RFC3339), why)
+	}
+}
+
+// gaveBox ends target's run of refusals, if any, and logs how long it was.
+func (s *Service) gaveBox(target string) {
+	s.flight.Lock()
+	r, ok := s.refusing[target]
+	delete(s.refusing, target)
+	s.flight.Unlock()
+	if ok {
+		s.logf("runners: binding %s gave a box again after %d refusals since %s (the last: %s)", target, r.n, r.since.UTC().Format(time.RFC3339), r.why)
+	}
 }
 
 // cooling is the bindings that refused or failed a box within RefuseCool:

@@ -97,6 +97,11 @@ var layers = map[string]func(c config) vmLayer{
 	},
 }
 
+// vmLayers are the layers whose every box is a VM with a guest kernel of
+// its own (describe lists protocol.CapVM). oci is not: its runtime may be
+// gVisor, a sandboxed kernel in a host process.
+var vmLayers = map[string]bool{"tart": true, "cloudhv": true, "incus": true}
+
 func layerNames() string {
 	ns := make([]string, 0, len(layers))
 	for n := range layers {

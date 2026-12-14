@@ -70,10 +70,11 @@ func (a *app) agentTaskCmd() *cobra.Command {
 	var (
 		o                                                 agentTaskOptions
 		secretFile, secretName, promptFile, localProvider string
+		place                                             computeapi.BoxPlacement
 	)
 	def := agenttasks.Default()
 	cmd := &cobra.Command{
-		Use:   "agent-task [" + strings.Join(agenttasks.Names(), "|") + "] --prompt-file <file|-> [--secret-file <file>] [--on <machine-size>] [--database <recipe>] [--ref HEAD] [--dirty] [--timeout 1h] [--wait 0] [--keep]",
+		Use:   "agent-task [" + strings.Join(agenttasks.Names(), "|") + "] --prompt-file <file|-> [--secret-file <file>] [--on <machine-size>] [--image-digest sha256:<hex>] [--vm] [--database <recipe>] [--ref HEAD] [--dirty] [--timeout 1h] [--wait 0] [--keep]",
 		Short: "Run a coding agent once in a fresh sandbox on this checkout's commit; its commits come back as a local ref",
 		Long: `Places a sandbox from the agent template (network on; with --database, the
 project's database recipe image instead) as ` + a.cmd("run") + ` does,
@@ -100,6 +101,16 @@ A sandbox-scope secret grant is required. With no credential, nothing is placed:
 ` + "`" + def.Login + "`" + ` on your machine. The machine that runs the sandbox
 can read everything in it, the credential included (docs/agent-tasks.md).
 
+--image-digest sha256:<hex> takes only a machine that boots exactly that
+image (with --image, that image's; else the agent template's), and --vm
+only one whose sandboxes are VMs with a kernel of their own. Both are
+checked before anything is made, and the sandbox's placement receipt is
+checked here before the push, the prompt or any credential goes in: a
+receipt that is missing (an older daemon) or names anything else ends
+the sandbox, --keep or not, with nothing of the task in it. --json
+carries the receipt as placement. Neither is taken with --database or
+--deps. --vm is the machine driver's word, not an attestation.
+
 Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `). The image must ship the agent's command.`,
 		Example: "  " + a.cmd("agent-task --prompt-file task.md --secret-file ~/.config/claude-token") + "\n" +
 			"  echo 'Fix the failing test in ./placement and commit.' | " + a.cmd("agent-task claude --prompt-file - --on mini-c2m8@mini") + "\n" +
@@ -116,6 +127,9 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 				o.adapter = ad
 			}
 			var err error
+			if err = o.checkPlacement(cmd, place); err != nil {
+				return err
+			}
 			if err = o.checkProvider(cmd, localProvider); err != nil {
 				return err
 			}
@@ -186,6 +200,8 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 	f.StringVar(&o.want.On, "on", "", "a shared machine size, as "+a.cmd("status")+" lists it (default: the smallest that fits)")
 	f.StringVar(&o.want.Size, "size", "", "a size the machine states")
 	f.StringVar(&o.image, "image", "", "one of the machine's images, by name, that ships the agent's command (default: the agent's template's, "+def.Name+": "+def.Template+"; with --database, the recipe's image)")
+	f.StringVar(&place.ImageDigest, "image-digest", "", "sha256:<hex>: only a machine that boots exactly this image; its receipt is checked before the task goes in")
+	f.BoolVar(&place.VM, "vm", false, "only a machine whose sandboxes are VMs with a kernel of their own (receipt checked)")
 	f.StringVar(&o.ref, "ref", "", "the commit the agent starts from, in this checkout (default HEAD)")
 	f.DurationVar(&o.timeout, "timeout", time.Hour, "kill the agent after this long (exit 124)")
 	f.BoolVar(&o.keep, "keep", false, "leave the sandbox up afterwards, for "+a.cmd("sandbox exec")+" (it ends at its lease)")
