@@ -53,7 +53,6 @@ var settingsMigrations = []store.Migration{
 // started, and whom it warned.
 type sealState struct {
 	mu     sync.Mutex
-	since  time.Time
 	peers  map[string]map[string]computeapi.SealingPeer // project -> machine -> peer
 	warned map[string]bool                              // project + "\n" + machine
 	// sealed: machines heard naming a seal key since the start. One of them
@@ -285,7 +284,7 @@ func (s *Service) callerSealed(ctx context.Context, what string) error {
 func (s *Service) sealingView(ctx context.Context, p api.ProjectRef) computeapi.Sealing {
 	v := computeapi.Sealing{Project: p.Slug, Mode: s.sealingMode(ctx, p.ID), Peers: []computeapi.SealingPeer{}, CannotSeal: []string{}}
 	s.seal.mu.Lock()
-	v.Since = s.seal.since
+	v.Since = s.startedAt
 	for _, x := range s.seal.peers[p.ID] {
 		v.Peers = append(v.Peers, x)
 		if !x.Seals {

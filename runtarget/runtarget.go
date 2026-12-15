@@ -37,7 +37,8 @@ import (
 
 // Service is the run targets module.
 type Service struct {
-	d *core.Deps
+	startedAt time.Time
+	d         *core.Deps
 	// streams counts each sandbox's open port streams (stream.go).
 	streams portStreams
 	// lookPath finds a driver in DriverDirs (tests point it at the
@@ -119,7 +120,7 @@ func New(d *core.Deps) *Service {
 	d.AddMigrations(Migrations...)
 	s := &Service{d: d, now: time.Now}
 	grants.OnReserve(d, refuseReserved) // a holder's value never stays under a name an issuer's grant takes
-	s.seal.since = time.Now().UTC()
+	s.startedAt = time.Now().UTC()
 	dirs := DriverDirs(d.Config.Home)
 	s.lookPath = func(driver string) (string, error) { return FindDriver(dirs, driver) }
 	var log func(string, ...any)
@@ -631,10 +632,11 @@ func sizeName(raw json.RawMessage) string {
 	return obj.Name
 }
 
-// A normal acquiring row has no handle. A rejected remote box keeps
-// its handle in that state only so the sweep or its holder can release it.
+// A normal acquiring row has no handle. A rejected box keeps its handle in
+// that state only so the sweep or its holder can release it; a recovered
+// one (found by list after a cut-off) until a retry checks it.
 func (rw row) pendingRelease() bool {
-	return rw.State == stateAcquiring && rw.Handle != "" && rw.Kind == computeapi.RunTargetKindBox
+	return rw.State == stateAcquiring && rw.Handle != "" && rw.Kind == computeapi.RunTargetKindBox && !rw.recovered
 }
 
 // offPin reports a box whose booted digest is none of its binding's pins
@@ -1023,6 +1025,9 @@ func (s *Service) refresh(ctx context.Context, pid string, b computeapi.RunTarge
 	if ans.State != stateEnded && ans.State != stateExpired {
 		ans.Exit = nil // only an ended (or expired, 124) run reports an exit
 	}
+	if rw.recovered && !terminal(ans.State) {
+		ans.State = "" // the driver's ready is not a check of what it booted: acquiring until a retry checks it
+	}
 	var d *computeapi.RunTargetDescribe
 	if ans.Spend != nil {
 		d, _ = s.describeOf(ctx, b)
@@ -1158,7 +1163,7 @@ func (s *Service) renew(r *http.Request) (any, error) {
 	if req.TTLS <= 0 {
 		return nil, api.Errorf(api.CodeBadRequest, "ttl_s must be positive")
 	}
-	if terminal(rw.State) || rw.pendingRelease() || rw.State == stateStopped { // a stopped box gets a lease by start
+	if terminal(rw.State) || rw.recovered || rw.pendingRelease() || rw.State == stateStopped { // a stopped box gets a lease by start
 		return nil, api.Errorf(api.CodeConflict, "handle %s is %s", rw.Handle, rw.State)
 	}
 	d, err := s.describeOf(ctx, b)

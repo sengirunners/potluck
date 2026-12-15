@@ -132,7 +132,7 @@ const renewEvery = time.Minute
 // client renews it, so a client that dies lets it end at its TTL though the
 // holder's session lives on.
 func (s *Service) renewHeld(ctx context.Context, db *sql.DB, b computeapi.RunTarget, rw row, exp, now time.Time) error {
-	if rw.SelfRenew || rw.TTLS <= 0 || rw.State == stateStopped || exp.Sub(now) > time.Duration(rw.TTLS)*time.Second/3 {
+	if rw.recovered || rw.SelfRenew || rw.TTLS <= 0 || rw.State == stateStopped || exp.Sub(now) > time.Duration(rw.TTLS)*time.Second/3 {
 		return nil
 	}
 	a, err := api.ParseAddress(rw.Actor)

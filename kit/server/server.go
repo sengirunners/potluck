@@ -518,9 +518,7 @@ func ListenUnix(path string) (net.Listener, error) {
 		}
 		_ = os.Remove(path)
 	}
-	old := umask(0o177)
-	ln, err := net.Listen("unix", path)
-	umask(old)
+	ln, err := listenPrivate(path)
 	if err != nil {
 		return nil, err
 	}

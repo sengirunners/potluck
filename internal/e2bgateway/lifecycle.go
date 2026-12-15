@@ -105,7 +105,8 @@ type lifeRecord struct {
 	// its timeout or its retention's end, by a kill whose record stayed, or by
 	// a create that failed. It takes no request, and its box is released as
 	// soon as the daemon does it.
-	EndedAt string `json:"ended_at,omitempty"`
+	EndedAt      string `json:"ended_at,omitempty"`
+	ReclaimOwner string `json:"reclaim_owner,omitempty"` // full key and client fingerprint for lost creates
 	// Owed are the sandbox's journal lines that are not written.
 	Owed []lifeEvent `json:"owed,omitempty"`
 }
@@ -1024,13 +1025,20 @@ func (g *gateway) release(ctx context.Context, id string, rec lifeRecord) {
 	if k == nil || err != nil {
 		return
 	}
-	if _, err := computeclient.ReleaseRunTarget(ctx, k.c, target, hid); err != nil {
-		// A box that ended by itself is as good as released.
-		h, serr := computeclient.RunTargetStatus(ctx, k.c, target, hid)
-		if !api.IsCode(serr, api.CodeNotFound) && (serr != nil || h.State == "ready") {
-			g.complain(id, "not killed when it was due: "+err.Error())
+	if rec.ReclaimOwner != "" {
+		if rec.ReclaimOwner != g.fingerprint(k, k.key) || !k.releasing.TryLock() {
 			return
 		}
+		defer k.releasing.Unlock()
+	}
+	// A box that ended by itself is as good as released; one acquiring
+	// with a handle still runs (recovered, unchecked).
+	if err := g.releaseEnded(ctx, k.c, target, hid); err != nil {
+		g.complain(id, "not killed when it was due: "+err.Error())
+		return
+	}
+	if rec.ReclaimOwner != "" {
+		k.released.Add(1)
 	}
 	g.drop(id)
 }
@@ -1097,6 +1105,8 @@ func (g *gateway) sweep(ctx context.Context, check bool) (wait func()) {
 			}
 		}()
 	}
+	// Give already recorded releases first use of their sandbox locks.
+	g.resumeReclaims()
 	return wg.Wait
 }
 

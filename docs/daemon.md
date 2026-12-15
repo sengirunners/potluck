@@ -297,9 +297,13 @@ is a requirement, checked before the request is recorded or any driver asked:
 - `image_digest` must be the digest of one of the binding's pins (a remote binding's: its host's current advert),
   and that pin must be the first of its name, since a driver boots the first pin of a name. With `image` or
   `template` it is that name's first pin; without, it picks the pin. `vm` needs the driver's `vm` capability.
-- A binding that cannot meet it, a binding without the image or template named among them, refuses with
-  `bad_request` marked `refused: placement` (`computeapi.RefusedPlacement`): nothing is made, the request id stays
-  free, and `AcquireBox` passes to the next binding.
+- A binding that cannot meet it refuses with `bad_request` marked `refused: placement`
+  (`computeapi.RefusedPlacement`): nothing is made, the request id stays free, and `AcquireBox` passes to the next
+  binding. With `image_digest`, that includes a binding that lends no image or template of the name asked for.
+  A `vm`-only placement names no digest, so a missing image or template is not a placement refusal: it is the
+  ordinary unmarked `bad_request` (this machine's "lends no template image", or a lending host's refusal of an
+  image it does not lend), nothing is kept, and `AcquireBox` stops at that binding rather than passing on. A
+  direct API caller that wants to pass on names the digest too.
 - A box whose booted digest is not `image_digest` (a host whose pins moved after its advert) is released at once
   and never handed out, as an off-pin box is; a failed release leaves it `acquiring` for cleanup only.
 - The answer carries `placement`: `image_digest` (the booted, checked digest), `vm`, `host` (a remote binding's
@@ -325,6 +329,20 @@ only now: the placement is checked again before the driver is asked. If the bind
 driver's list decides: nothing made frees the request id (the marked refusal), a box made is released and never
 handed out (`conflict`), and an unanswered list keeps the request for a later retry. A repeat with another
 `placement` is a `conflict`. To run the work again, acquire with a new `request_id`; that one is checked afresh.
+
+When an acquire loses its answer but the driver lists the box, the daemon records it as `acquiring`
+(zm-eakh.12.7.16.12). This applies with or without `placement`. The list cannot confirm the booted digest,
+network or base. Until checked, the box counts against `handles_max` and refuses exec, secrets and renewal.
+Its holder may release it. A failed release leaves it held. The sweep records expiry once the driver confirms it.
+
+Retry with the same `request_id` to check the driver's answer for that box. A match returns `ready` with
+`replayed: false`. A mismatch triggers release. If release fails, the box stays `acquiring` for cleanup.
+Later retries of a checked box are reconnects (`replayed: true`). Losing a reconnect reply preserves the
+earlier check.
+
+If cancellation succeeded but cleanup failed, the acquire can return the held handle as `acquiring` without
+a placement receipt. For progress and cancel, `ready` with a handle means the handle is known. Retry the
+acquire for a checked answer or release the handle.
 
 ## Roles
 
@@ -373,7 +391,9 @@ handed out (`conflict`), and an unanswered list keeps the request for a later re
   `cancel` answer `cancelled`. The daemon looks in the driver's `list` for what the acquire made whenever its
   driver call failed after the cancel was sent (a crash too), and when no acquire it serves is with the driver (it
   restarted); an acquire whose `list` failed too is left to the sweep, which ends what it finds once no acquire
-  could still be with the driver. A driver without the capability is `not_implemented`.
+  could still be with the driver. For a recorded box whose driver cannot cancel, the daemon looks for the
+  handle in the driver's list when the binding is free. It returns a recovered handle for release. Otherwise it
+  answers `not_implemented`. An empty list frees the place only once no acquire can still be with the driver.
   The daemon answers a repeat of a cancel that stood itself, without the driver, for an acquire it serves or has a
   row for (a repeat of a key it never received goes to the driver again, and counts again). The driver keeps a cancel of a
   key it never received for at least 24 hours, so a caller may send at most 64 cancels of keys no driver was sent
@@ -1452,6 +1472,12 @@ its own) that lets the unmodified E2B SDKs run on boxes.
   create. A create with an `Idempotency-Key` that fails once its box is made leaves the box to its repeat: until then
   the sandbox is listed and counts toward the key's limits. It ends at its timeout, unless the gateway had begun its
   record: an `autoPause` create that failed while its box's lease was raised can be paused there instead.
+  - Without an `Idempotency-Key`, the gateway saves the request ID, binding, key tag and a fingerprint of the
+    key and client in `<state>/reclaims.json` before it sends the acquire. A lost answer leaves cleanup to one
+    worker per key. It looks up that exact request, cancels it or releases its box, and never acquires again.
+    The sweep resumes unfinished work after each two-minute round and after a restart with the same key and
+    client settings. A cancel quota delays further cancels for that client while lookups continue. For a driver
+    without cancel the gateway checks for a queued request before retiring an empty lookup.
   - The gateway keeps a record of each sandbox that was made with `autoPause` or `pausedRetentionSeconds`, was given a
     paused retention, or was paused once (a pause that fails at raising the box's lease leaves the record too), in
     `<state>/lifecycle.json`, and runs it by its own clock. It raises the box's lease to 5 seconds short of the lifetime
@@ -1465,7 +1491,7 @@ its own) that lets the unmodified E2B SDKs run on boxes.
     short. Each sandbox is seen to by itself, for 30 seconds at most, so one the daemon is slow about holds up no other.
     Every other sandbox ends by its box's lease, as without the flag. The gateway does not start over a `lifecycle.json`
     that does not read or holds a record no gateway writes, or a `pauses.jsonl` it cannot read, nor without the flag
-    while the file keeps a sandbox of a key in its keys file: run it with the flag until they have ended. The records of
+    while the file keeps a sandbox that has not ended for a key in its keys file: run it with the flag until they have ended. The records of
     a key that has left the keys file hold no gateway back. One that runs without the flag pauses or ends them when they
     are due, as their records say, and writes no `pause` line: that line waits for a gateway that runs with the flag,
     and a sandbox whose retention ends before one does has its `end` line only.

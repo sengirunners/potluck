@@ -77,6 +77,17 @@ type gateway struct {
 
 	mu        sync.Mutex
 	sandboxes map[string]*sandbox // by sandbox id
+
+	// acquire places and acquires a create's box (computeclient's; tests
+	// stand in, as for calls).
+	acquire func(ctx context.Context, c *client.Client, w computeclient.BoxWant, req computeapi.AcquireRunTargetRequest,
+		prep func(ctx context.Context, target string, req *computeapi.AcquireRunTargetRequest) error) (string, computeapi.RunTargetHandle, error)
+	calls daemonCalls
+	// reclaimWithin and reclaimPause are reclaim's bound and first pause
+	// (reclaimFor and reclaimPause when 0); bg runs the reclaims.
+	reclaimWithin, reclaimPause time.Duration
+	bg                          background
+	pending                     pendingAcquires
 }
 
 // sandbox is what the gateway knows of a box beyond its handle. Metadata
@@ -127,14 +138,18 @@ func newGateway(cfg gatewayConfig, base *client.Client) (*gateway, error) {
 	if err != nil {
 		return nil, err
 	}
-	g := &gateway{cfg: cfg, keys: keys, secret: secret, now: time.Now, life: life, sandboxes: map[string]*sandbox{}}
+	g := &gateway{cfg: cfg, keys: keys, secret: secret, now: time.Now, life: life, sandboxes: map[string]*sandbox{},
+		acquire: computeclient.AcquireBox}
+	if err := g.pending.load(cfg.StateDir); err != nil {
+		return nil, err
+	}
 	// Without --pause-nap the gateway has no nap time to count a pause by, and
 	// does not start over the records of sandboxes it would have to. A record
 	// whose key has left the keys file is nobody's to resume, and holds no
 	// gateway back.
 	n := 0
 	for _, id := range life.ids() {
-		if rec, _ := life.get(id); g.keyNamed(rec.Key) != nil {
+		if rec, _ := life.get(id); rec.EndedAt == "" && g.keyNamed(rec.Key) != nil {
 			n++
 		}
 	}
@@ -320,7 +335,13 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, k *apiKey) {
 	defer done()
 	want := g.cfg.Want
 	want.Root = g.cfg.Envd // envd's file calls act as root: only where the box's user has root already
-	target, h, err := computeclient.AcquireBox(ctx, k.c, want, req, nil)
+	var target string
+	var h computeapi.RunTargetHandle
+	if repeat {
+		target, h, err = g.acquire(ctx, k.c, want, req, nil)
+	} else {
+		target, h, err = g.acquireOnce(ctx, k, want, req)
+	}
 	if err != nil {
 		writeZm(w, err)
 		return
@@ -394,6 +415,19 @@ func (g *gateway) create(w http.ResponseWriter, r *http.Request, k *apiKey) {
 		}
 	}
 	writeJSON(w, http.StatusCreated, g.sandboxView(s))
+}
+
+// mayHaveMade says whether a create's acquire on target that failed with
+// err may have made a box all the same: it reached a binding, and the
+// daemon did not mark it as made nothing (computeclient.MadeNothing), and it
+// was cut off (ctx) or failed as unavailable or internal (an answer lost,
+// the daemon restarting). The same test as zm run's.
+func mayHaveMade(ctx context.Context, target string, err error) bool {
+	if target == "" || computeclient.MadeNothing(err) {
+		return false
+	}
+	var e *api.Error
+	return ctx.Err() != nil || errors.As(err, &e) && (e.Code == api.CodeUnavailable || e.Code == api.CodeInternal)
 }
 
 // errKeyMax refuses a create or a resume past --key-sandboxes, errKeyKept a

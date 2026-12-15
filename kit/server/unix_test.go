@@ -6,8 +6,12 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -108,5 +112,46 @@ func TestMarkUnixMarksOnlyUnix(t *testing.T) {
 	defer b.Close()
 	if ctx := MarkUnix(context.Background(), a); ctx != context.Background() {
 		t.Fatal("a non-Unix connection was marked local")
+	}
+}
+
+// Daemons start side by side in one process (zm's team tests run dozens): a
+// listen leaves the process umask as it found it, and on Linux never narrows
+// it for a directory another goroutine makes meanwhile (zm-ckww: a stuck 0177
+// made every later temp home unreadable, "permission denied").
+func TestListenUnixLeavesTheUmask(t *testing.T) {
+	defer syscall.Umask(syscall.Umask(0o022))
+	dir := t.TempDir()
+	var wg sync.WaitGroup
+	for i := range 64 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			p := filepath.Join(dir, strconv.Itoa(i)+".sock")
+			ln, err := ListenUnix(p)
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer ln.Close()
+			if fi, err := os.Stat(p); err != nil || fi.Mode().Perm() != 0o600 {
+				t.Errorf("socket %s: %v %v, want 0600", p, fi.Mode().Perm(), err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			d := filepath.Join(dir, "d"+strconv.Itoa(i))
+			if err := os.Mkdir(d, 0o755); err != nil {
+				t.Error(err)
+				return
+			}
+			if fi, err := os.Stat(d); runtime.GOOS == "linux" && (err != nil || fi.Mode().Perm() != 0o755) {
+				t.Errorf("a directory made during listens: %v %v, want 0755", fi.Mode().Perm(), err)
+			}
+		}()
+	}
+	wg.Wait()
+	if got := syscall.Umask(0o022); got != 0o022 {
+		t.Fatalf("umask after concurrent listens: %#o, want 022", got)
 	}
 }

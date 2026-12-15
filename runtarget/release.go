@@ -42,7 +42,8 @@ func (s *Service) release(r *http.Request) (any, error) {
 		if sp := s.unitSpend(d, st.Spend); sp != nil && (u.spend == nil || sp.Amount > u.spend.Amount) {
 			u.spend = sp
 		}
-		if !ans.Released {
+		// A failed release cannot verify an unchecked or rejected box.
+		if !ans.Released && (rw.State != stateAcquiring || terminal(st.State)) {
 			u.state, u.publish = st.State, st.publishOf()
 		}
 	}

@@ -389,7 +389,8 @@ func (s *Service) cancelAcquire(r *http.Request) (any, error) {
 		return nil, err
 	}
 	if !capable {
-		return nil, api.Errorf(api.CodeNotImplemented, "potluck-driver-%s cannot cancel an acquire (no %s capability)", ref.b.Driver, protocol.CapAcquireProgress)
+		err := api.Errorf(api.CodeNotImplemented, "potluck-driver-%s cannot cancel an acquire (no %s capability)", ref.b.Driver, protocol.CapAcquireProgress)
+		return s.lateCancel(r.Context(), ref, protocol.AcquireReady, err)
 	}
 	// A repeat of a cancel that stood is answered here, without the driver.
 	if s.inflight.stopped(fk) || (ref.seen && ref.rw.cancelled) {
@@ -412,7 +413,10 @@ func (s *Service) cancelAcquire(r *http.Request) (any, error) {
 	err = s.call(r.Context(), ref.b, protocol.VerbCancel, "", map[string]string{"request_id": ref.key}, &c)
 	switch {
 	case oldHost(ref.b, err):
-		return nil, api.Errorf(api.CodeNotImplemented, "%s's daemon cannot relay cancel", ref.b.Host)
+		err := api.Errorf(api.CodeNotImplemented, "%s's daemon cannot relay cancel", ref.b.Host)
+		return s.lateCancel(r.Context(), ref, protocol.AcquireReady, err)
+	case api.IsCode(err, api.CodeNotImplemented):
+		return s.lateCancel(r.Context(), ref, protocol.AcquireReady, withheld(protocol.VerbCancel, err))
 	case err != nil:
 		return nil, withheld(protocol.VerbCancel, err)
 	case !protocol.AcquireState(c.State):
@@ -439,7 +443,7 @@ func (s *Service) cancelAcquire(r *http.Request) (any, error) {
 			// what an earlier call made under the key, if anything, is found
 			// by list.
 			if h, found, lerr := s.reconcile(r.Context(), ref.b, ref.key); lerr == nil && found {
-				_ = s.record(r.Context(), ref.project, ref.db, ref.b.Name, ref.key, upd{handle: h.Handle, state: h.State, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish})
+				_ = s.recordFound(r.Context(), ref.project, ref.db, ref.b, ref.key, h)
 				rw, _, _ = byRequest(r.Context(), ref.db, ref.b.Name, ref.key)
 			}
 		}
@@ -453,14 +457,59 @@ func (s *Service) cancelAcquire(r *http.Request) (any, error) {
 		}
 	}
 	if !c.Cancelled {
-		// Too late: made. The acquire may have recorded the handle while
-		// this cancel was with the driver and answered its caller an error
-		// (cutOff): this answer hands it over, to be released.
-		if rw, seen, err := byRequest(r.Context(), ref.db, ref.b.Name, ref.key); err == nil && seen && rw.Handle != "" {
-			out.Handle = rw.Handle
-		}
+		return s.lateCancel(r.Context(), ref, c.State, nil)
 	}
 	out.Cancelled, out.State = c.Cancelled, c.State
+	return out, nil
+}
+
+// lateCancel finds the handle of a box the driver already made, even
+// when the driver cannot cancel. Never wait behind an active acquire or
+// overwrite a checked answer that won the binding lock. Without a handle,
+// keep the driver's answer (including an unsupported cancel's refusal).
+func (s *Service) lateCancel(ctx context.Context, ref acquireRef, state string, unsupported error) (any, error) {
+	canRecover := ref.seen && state == protocol.AcquireReady && ref.b.Kind == computeapi.RunTargetKindBox
+	if canRecover {
+		unlock, ok := s.tryLock(ref.project, ref.b.Name)
+		canRecover = ok
+		if ok {
+			defer unlock()
+		}
+	}
+	if !canRecover && unsupported != nil {
+		return nil, unsupported
+	}
+	rw, seen, err := byRequest(ctx, ref.db, ref.b.Name, ref.key)
+	if err != nil {
+		return nil, err
+	}
+	out := computeapi.RunTargetAcquireCancel{RequestID: ref.rid, State: state}
+	if seen && rw.Handle != "" {
+		out.Handle = rw.Handle
+	} else if canRecover && seen && rw.State == stateAcquiring {
+		h, found, err := s.reconcile(ctx, ref.b, ref.key)
+		if err != nil {
+			return nil, err
+		}
+		if found {
+			if err := s.recordFound(ctx, ref.project, ref.db, ref.b, ref.key, h); err != nil {
+				return nil, err
+			}
+			out.Handle = h.Handle
+		} else if unsupported != nil && max(rw.Created, s.startedAt.Format(tsLayout)) < s.settleBefore() {
+			// Only an empty list after the last possible driver call
+			// frees this place. A repeat just before restart keeps the
+			// original creation time. No cancellation stood at the driver.
+			if held, _, _, _ := s.inflight.peek(flightKey(ref.project, ref.b.Name, ref.key)); !held {
+				if err := deleteAcquiring(ctx, ref.db, ref.b.Name, ref.key); err != nil {
+					return nil, err
+				}
+			}
+		}
+	}
+	if out.Handle == "" && unsupported != nil {
+		return nil, unsupported
+	}
 	return out, nil
 }
 
@@ -514,19 +563,23 @@ func (s *Service) cancelStood(ctx context.Context, project string, db *sql.DB, b
 	return nil
 }
 
+// settleBefore is the cutoff for trusting an empty list after a restart.
+// Allow for the acquire, its retry and the list it reconciles with.
+func (s *Service) settleBefore() string {
+	limit := acquireLimit
+	if s.acquireWithin > 0 {
+		limit = s.acquireWithin
+	}
+	return s.now().Add(-3*limit - verbLimit).UTC().Format(tsLayout)
+}
+
 // settleCancelled follows up the acquires of project whose cancel stood
 // while they had no handle and whose driver call ended without zm learning
 // what it made (cut off, or crashed, and then the list failed): one no
 // acquire here holds is found by list and ended, or, when the driver lists
 // nothing for it, forgotten. A driver that fails waits for the next pass.
 func (s *Service) settleCancelled(ctx context.Context, project string, db *sql.DB, bindings map[string]computeapi.RunTarget) {
-	// Older than an acquire, its retry and the list it reconciles with can
-	// take, so none is still with a driver started before a restart.
-	limit := acquireLimit
-	if s.acquireWithin > 0 {
-		limit = s.acquireWithin
-	}
-	before := s.now().Add(-3*limit - verbLimit).UTC().Format(tsLayout)
+	before := s.settleBefore()
 	failed := map[string]bool{}
 	calls := 0
 	eachCancelledAcquiring(ctx, db, before, cancelledPage, func(rw row) bool {
@@ -586,7 +639,7 @@ func (s *Service) settleOne(ctx context.Context, project string, db *sql.DB, bin
 		_ = deleteAcquiring(ctx, db, rw.Target, rw.RequestID) // nothing was made, and the driver keeps the cancel
 		return true
 	}
-	if err := s.record(ctx, project, db, rw.Target, rw.RequestID, upd{handle: h.Handle, state: h.State, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish}); err != nil {
+	if err := s.recordFound(ctx, project, db, b, rw.RequestID, h); err != nil {
 		return true
 	}
 	if now, ok, err := byRequest(ctx, db, rw.Target, rw.RequestID); err == nil && ok && now.Handle != "" {
@@ -601,7 +654,7 @@ func (s *Service) settleOne(ctx context.Context, project string, db *sql.DB, bin
 // or refused; or a cancel stood, and the driver failed in any way (it may
 // have crashed after making the box). The answer says nothing of what was
 // made: zm reconciles from list before the key is forgotten, keeps what it
-// finds, and ends it if a cancel stood. A list that fails leaves the row
+// finds (a box held unchecked: recordFound), and ends it if a cancel stood. A list that fails leaves the row
 // acquiring: a retry learns the rest, and with a cancel that stood the
 // sweep does (settleCancelled).
 func (s *Service) cutOff(ctx context.Context, project string, db *sql.DB, b computeapi.RunTarget, requestID, fk string, seen bool, err error) (any, error) {
@@ -623,7 +676,7 @@ func (s *Service) cutOff(ctx context.Context, project string, db *sql.DB, b comp
 		}
 		return nil, retry
 	}
-	if err := s.record(ctx, project, db, b.Name, requestID, upd{handle: h.Handle, state: h.State, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish}); err != nil {
+	if err := s.recordFound(ctx, project, db, b, requestID, h); err != nil {
 		return nil, err
 	}
 	rw, ok, rerr := byRequest(ctx, db, b.Name, requestID)
@@ -637,6 +690,31 @@ func (s *Service) cutOff(ctx context.Context, project string, db *sql.DB, b comp
 		return rw.RunTargetHandle, nil // cancelled, but it could not be ended: held, and answered
 	}
 	return nil, retry
+}
+
+// recordFound records what a driver's list found under requestID
+// (reconcile) for an acquire whose answer zm never had. A box not yet
+// checked is recorded acquiring and recovered, never with the list's
+// ready: what it booted (its image digest, network, base) is only in the
+// acquire's answer, so it takes no exec, secrets or ready receipt until a
+// retry with the same request_id gets that answer and checks it
+// (acquire.go), which releases a box off its placement or pin. Its holder
+// may release it, and the sweep ends it at its deadline. A box an earlier
+// answer already checked, and a run or db, keep the listed state.
+func (s *Service) recordFound(ctx context.Context, project string, db *sql.DB, b computeapi.RunTarget, requestID string, h computeapi.RunTargetHandle) error {
+	state := h.State
+	recovered := false
+	if b.Kind == computeapi.RunTargetKindBox && !terminal(h.State) {
+		rw, ok, err := byRequest(ctx, db, b.Name, requestID)
+		if err != nil {
+			return err
+		}
+		if ok && (rw.Handle == "" || rw.recovered || rw.pendingRelease()) {
+			state = stateAcquiring
+			recovered = !rw.pendingRelease()
+		}
+	}
+	return s.record(ctx, project, db, b.Name, requestID, upd{handle: h.Handle, recovered: recovered, state: state, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish})
 }
 
 // notRelayed ends HostCall's refusal of a verb it does not relay; daemons

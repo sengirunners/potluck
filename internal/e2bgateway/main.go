@@ -150,6 +150,7 @@ func serve(args []string, dial dialer) int {
 	if err != nil {
 		return fail(err)
 	}
+	defer g.close() // a reclaim still running stops: its record, if any, is the next sweep's
 	tc, err := g.tlsConfig(*tlsCert, *tlsKey)
 	if err != nil {
 		return fail(err)

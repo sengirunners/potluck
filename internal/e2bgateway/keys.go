@@ -14,6 +14,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/sengirunners/potluck/kit/client"
 )
@@ -25,8 +26,10 @@ type apiKey struct {
 	name string // a short, non-secret tag for logs and access tokens
 	c    *client.Client
 
-	admit  sync.Mutex     // one create of this key is counted at a time (--key-sandboxes)
-	making map[string]int // request ids of its creates in flight; under admit
+	released  atomic.Uint64  // invalidates lookups that raced the sweep
+	releasing sync.Mutex     // a reclaim and the lifecycle sweep can both see an ended box
+	admit     sync.Mutex     // one create of this key is counted at a time (--key-sandboxes)
+	making    map[string]int // request ids of its creates in flight; under admit
 }
 
 // readSecretFile reads a file that must be a regular 0600 file, trimmed.

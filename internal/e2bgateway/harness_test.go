@@ -121,6 +121,7 @@ func newHarnessBug(t *testing.T, bug string) *harness {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(g.close) // before the daemon closes: no reclaim outlives the test
 	bind := func(t *testing.T, name, driver, bug string) {
 		t.Helper()
 		dir, _ := filepath.EvalSymlinks(t.TempDir())

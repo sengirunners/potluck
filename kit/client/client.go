@@ -159,6 +159,14 @@ func HostURL(h string) string {
 // DialTimeout bounds connecting to the Unix socket.
 var DialTimeout = time.Second
 
+// Endpoint identifies the configured daemon for state scoped to one client.
+func (c *Client) Endpoint() string {
+	if c.Socket != "" {
+		return c.Socket
+	}
+	return c.base
+}
+
 // NewUnix returns a client for a daemon's Unix socket.
 func NewUnix(socket string) *Client {
 	tr := &http.Transport{

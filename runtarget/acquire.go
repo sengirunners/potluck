@@ -480,9 +480,10 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		}
 		if why != "" { // end it
 			rejected := stateReady
-			if b.Host != "" && req.Image != "" || req.Placement != nil {
+			if prev.recovered || b.Host != "" && req.Image != "" || req.Placement != nil {
 				// Keep the handle for release retries without ever marking
-				// it ready. The remote binding stores no pins (offPin), and
+				// it ready. A rejected recovery has never passed its first
+				// check. The remote binding stores no pins (offPin), and
 				// a local box off its placement may still be on a pin.
 				rejected = stateAcquiring
 			}
@@ -513,7 +514,9 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	}
 	if b.Kind == computeapi.RunTargetKindBox {
 		h.Volumes = ans.Volumes // only here: which are new
-		h.Placement = placementReceipt(b, row, req, seen && prev.Handle != "")
+		// A recovered box (found by list after a cut-off) is checked for
+		// the first time by this answer: no reconnect.
+		h.Placement = placementReceipt(b, row, req, seen && prev.Handle != "" && !prev.recovered)
 	}
 	return h, nil
 }

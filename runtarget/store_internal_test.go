@@ -23,7 +23,7 @@ func TestSpendBookkeeping(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 6, 15, 0, 0, 0, time.UTC) // a Friday
@@ -107,7 +107,7 @@ func TestEndedRows(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
@@ -153,7 +153,7 @@ func TestEndedOrderWithinASecond(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
 		t.Fatal(err)
 	}
 	sec := time.Date(2026, 11, 6, 12, 0, 5, 0, time.UTC)
@@ -200,7 +200,7 @@ func TestPublishIsKeptOnceAtTheEnd(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 11, 6, 15, 0, 0, 0, time.UTC).Format(tsLayout)
@@ -228,6 +228,43 @@ func TestPublishIsKeptOnceAtTheEnd(t *testing.T) {
 		r, _, err := byRequest(ctx, db, "vm", k)
 		if err != nil || string(r.Publish) != want {
 			t.Errorf("%s: publish %q (%v), want %q", k, r.Publish, err, want)
+		}
+	}
+}
+
+// A refresh that started before a rejected reconnect may report ready after
+// the acquire has already put the handle aside for release.
+func TestRecoveredStaleStatus(t *testing.T) {
+	ctx := context.Background()
+	db, err := sql.Open("sqlite", filepath.Join(t.TempDir(), "p.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC().Format(tsLayout)
+	if err := insertAcquiring(ctx, db, "vm", "k", "{}", "box", "human:ana", "", "", "", "", now, false, false); err != nil {
+		t.Fatal(err)
+	}
+	const handle = "box:vm/b"
+	for _, step := range []struct {
+		write upd
+		want  string
+	}{
+		{upd{handle: handle, state: stateAcquiring, recovered: true}, stateAcquiring},
+		{upd{state: stateReady}, stateAcquiring},
+		{upd{handle: handle, state: stateReady}, stateReady},
+		{upd{handle: handle, state: stateAcquiring}, stateAcquiring},
+		{upd{state: stateReady}, stateAcquiring},
+		{upd{state: stateReleased}, stateReleased},
+	} {
+		if _, err := update(ctx, db, "vm", "k", step.write, now); err != nil {
+			t.Fatal(err)
+		}
+		if rw, ok, err := byRequest(ctx, db, "vm", "k"); err != nil || !ok || rw.State != step.want {
+			t.Fatalf("after %+v: %s, want %s, err %v", step.write, rw.State, step.want, err)
 		}
 	}
 }

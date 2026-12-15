@@ -38,6 +38,9 @@ var handleMigrations = []store.Migration{
 	// What an acquire's placement checked of the driver when it was first
 	// asked: its vm capability (placement.go). A reconnect answers from it.
 	{Kind: store.KindProject, Name: "runtarget/0016_placement_vm", Script: placementVMDDL},
+	// A box a driver's list found after its acquire was cut off: held,
+	// never ready, until a retry's answer is checked (acquires.go recordFound).
+	{Kind: store.KindProject, Name: "runtarget/0017_recovered", Script: recoveredDDL},
 }
 
 // markCancelled records that a cancel of an acquire with no handle yet
@@ -110,6 +113,9 @@ const selfRenewDDL = `ALTER TABLE run_handles ADD COLUMN self_renew INTEGER NOT 
 // placementVMDDL adds what a placement's check found (placement.go).
 const placementVMDDL = `ALTER TABLE run_handles ADD COLUMN placement_vm INTEGER NOT NULL DEFAULT 0;`
 
+// recoveredDDL marks a box found by list, its making unchecked (acquires.go).
+const recoveredDDL = `ALTER TABLE run_handles ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0;`
+
 // publishDDL adds what an ended run published: JSON, "" for none.
 const publishDDL = `ALTER TABLE run_handles ADD COLUMN publish TEXT NOT NULL DEFAULT '';`
 
@@ -170,7 +176,7 @@ func terminal(state string) bool {
 }
 
 const handleCols = `target, request_id, request, COALESCE(handle,''), kind, actor, state, ref, commit_sha, script,
-  exit_code, expires_at, ttl_s, log, spend_unit, spend_amount, created, ended, size, image_digest, acquired, area, persist, started, started_spend, cancelled, self_renew, publish, placement_vm`
+  exit_code, expires_at, ttl_s, log, spend_unit, spend_amount, created, ended, size, image_digest, acquired, area, persist, started, started_spend, cancelled, self_renew, publish, placement_vm, recovered`
 
 type row struct {
 	computeapi.RunTargetHandle
@@ -179,6 +185,10 @@ type row struct {
 	// placementVM: a placement's check found the driver's vm capability
 	// when the request was recorded, and every recheck since (placement.go).
 	placementVM bool
+	// recovered: a box a driver's list found after its acquire was cut
+	// off, recorded acquiring: what it booted is unchecked until a retry
+	// gets the driver's answer (acquires.go recordFound).
+	recovered bool
 }
 
 func scanRow(sc interface{ Scan(...any) error }) (row, error) {
@@ -188,7 +198,7 @@ func scanRow(sc interface{ Scan(...any) error }) (row, error) {
 	var unit, publish string
 	err := sc.Scan(&r.Target, &r.RequestID, &r.request, &r.Handle, &r.Kind, &r.Actor, &r.State, &r.Ref, &r.Commit,
 		&r.Script, &exit, &r.ExpiresAt, &r.TTLS, &r.Log, &unit, &amount, &r.Created, &r.Ended, &r.Size, &r.ImageDigest, &r.Acquired, &r.Area,
-		&r.Persist, &r.Started, &startedAmount, &r.cancelled, &r.SelfRenew, &publish, &r.placementVM)
+		&r.Persist, &r.Started, &startedAmount, &r.cancelled, &r.SelfRenew, &publish, &r.placementVM, &r.recovered)
 	if err != nil {
 		return r, err
 	}
@@ -318,7 +328,8 @@ ORDER BY ended, rowid LIMIT ?`, since, only.Area, only.Area, only.Kind, only.Kin
 
 func liveCount(ctx context.Context, db *sql.DB, target, actor string) (int, error) {
 	var n int
-	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM run_handles WHERE target=? AND actor=? AND ended='' AND state<>?`,
+	// Count any box with a handle, including those awaiting verification or cleanup.
+	err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM run_handles WHERE target=? AND actor=? AND ended='' AND (state<>? OR handle<>'')`,
 		target, actor, stateAcquiring).Scan(&n)
 	return n, err
 }
@@ -355,12 +366,17 @@ func update(ctx context.Context, db *sql.DB, target, requestID string, u upd, no
 	}
 	defer func() { _ = tx.Rollback() }()
 	var before string
-	if err := tx.QueryRowContext(ctx, `SELECT ended FROM run_handles WHERE target=? AND request_id=?`, target, requestID).Scan(&before); err != nil {
+	var held bool
+	if err := tx.QueryRowContext(ctx, `SELECT ended, state=? AND COALESCE(handle,'')<>'' FROM run_handles WHERE target=? AND request_id=?`, stateAcquiring, target, requestID).Scan(&before, &held); err != nil {
 		return false, err
 	}
 	ended := ""
 	if terminal(u.state) {
 		ended = now
+	} else if held && u.handle == "" {
+		// Status or release may have started before a rejected reconnect.
+		// Only an acquire answer carrying the handle can promote a held box.
+		u.state = ""
 	}
 	var exit any
 	if u.exit != nil {
@@ -376,6 +392,7 @@ func update(ctx context.Context, db *sql.DB, target, requestID string, u upd, no
 		billed = 0
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE run_handles SET
+  recovered = CASE WHEN ?<>'' AND ended='' THEN ? ELSE recovered END,
   handle = COALESCE(NULLIF(?,''), handle),
   acquired = CASE WHEN ?<>'' AND acquired='' THEN ? ELSE acquired END,
   state = CASE WHEN ended<>'' AND state<>? THEN state WHEN ?='' THEN state ELSE ? END,
@@ -390,7 +407,7 @@ func update(ctx context.Context, db *sql.DB, target, requestID string, u upd, no
   publish = CASE WHEN ?<>'' AND publish='' AND ended='' AND ?=? THEN ? ELSE publish END,
   ended = CASE WHEN ended='' THEN ? ELSE ended END
 WHERE target=? AND request_id=?`,
-		u.handle, u.acquired, u.acquired, stateAcquiring, u.state, u.state,
+		u.handle, u.recovered, u.handle, u.acquired, u.acquired, stateAcquiring, u.state, u.state,
 		u.commit, u.commit,
 		exit,
 		u.expiresAt, u.expiresAt,
@@ -412,6 +429,8 @@ WHERE target=? AND request_id=?`,
 }
 
 type upd struct {
+	// A handle and its recovery flag change together. Status-only updates preserve both.
+	recovered                             bool
 	handle, state, commit, expiresAt, log string
 	acquired                              string
 	ttl                                   int
@@ -421,7 +440,8 @@ type upd struct {
 	publish json.RawMessage
 }
 
-// setBox records a box's size, booted image digest and whether it keeps its disk.
+// setBox records a box's size, booted image digest and whether it keeps
+// its disk. Only the subsequent record of the checked answer clears recovery.
 func setBox(ctx context.Context, db *sql.DB, target, requestID, size, digest string, persist bool) error {
 	_, err := db.ExecContext(ctx, `UPDATE run_handles SET size=?, image_digest=?, persist=? WHERE target=? AND request_id=?`, size, digest, persist, target, requestID)
 	return err
