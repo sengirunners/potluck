@@ -210,7 +210,8 @@ type Service struct {
 	selfCheck doctorState   // the self-check's rotation (doctor_watch.go)
 	capacity  capacityStore // hosts' capacity reports (capacity.go)
 	mu        sync.Mutex
-	cfgMu     sync.RWMutex // guards d.Config.File.Runners against appCreated's write
+	cfgMu     sync.RWMutex // guards d.Config.File.Runners against updateConf's swap; held for nothing slower
+	saveMu    sync.Mutex   // one updateConf at a time: config.json's read, change and save
 	linkMu    sync.Mutex   // serializes link changes (doLink)
 	ctx       context.Context
 	cancel    context.CancelFunc

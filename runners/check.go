@@ -152,10 +152,14 @@ type instCheck struct {
 	tokens float64
 	filled time.Time
 	// start is the repository the next round begins with (lower case; "" the
-	// first): a cut round's next goes on from there, and the next after an
-	// installation refusal from the repository after the refused one, though
-	// repositories were connected or disconnected meanwhile.
+	// first): a cut round's next goes on from where it stopped, or from the
+	// repository after when the one it stopped at began the round (it has had
+	// its turn), and the next after an installation refusal from the first
+	// repository after the refused one that was not itself refused or failing
+	// last time, though repositories were connected or disconnected meanwhile.
 	start string
+	// cut is that the last round's lists stopped for the budget.
+	cut   bool
 	repo  map[string]*repoCheck
 	noted noted // what runners_checks last got
 	// back is the installation failing as a whole (GitHub has no such
@@ -176,9 +180,11 @@ type noted struct {
 }
 
 type repoCheck struct {
-	runs map[string]ghapp.List[ghapp.Run] // run status -> its list as last answered
-	seen map[int64]*runCheck              // runs active at the last round
-	back backoff                          // its run lists failing
+	runs    map[string]ghapp.List[ghapp.Run] // run status -> its list as last answered
+	seen    map[int64]*runCheck              // runs active at the last round
+	back    backoff                          // its run lists failing
+	jobsAt  time.Time                        // when its jobs last had a round's turn
+	refused bool                             // its token refused before anything else of the round answered (the installation's back-off, not back)
 }
 
 type runCheck struct {
@@ -574,21 +580,45 @@ func (s *Service) checkInstallation(ctx context.Context, cl *ghapp.Client, inst 
 	if i := slices.IndexFunc(repos, func(r string) bool { return strings.ToLower(r) >= ic.start }); i >= 0 {
 		begin = i
 	}
+	order := slices.Concat(repos[begin:], repos[:begin])
+	// A repository refused or failing last time goes after the first one that
+	// was not: until GitHub answers in a round a refused token counts as the
+	// installation's and stops the round, so refused repositories at the
+	// front would each stop one. Not after a round the budget cut, which goes
+	// on where it stopped: else a healthy repository put first could spend
+	// every round's budget, and the cut stop at the same refused one each time.
+	if !ic.cut {
+		bad := func(r string) bool {
+			rc := ic.repo[strings.ToLower(r)]
+			return rc != nil && (rc.refused || rc.back.fails > 0)
+		}
+		if i := slices.IndexFunc(order, func(r string) bool { return !bad(r) }); i > 0 {
+			order = slices.Concat(order[i:i+1], order[:i], order[i+1:])
+		}
+	}
+	ic.cut = false // set again if the budget cuts this round's lists: the jobs of what was listed are still listed
 	type ran struct {
 		name string
+		at   int // its place in order
 		repo *repoCheck
 	}
 	var listed []ran
 	lists := runLists{ic, s.jobsReserve()}
 	heard := false // GitHub answered a list or minted a token in this round: the installation is there and accepts the App
-	cut := false   // the lists stopped for the budget: ic.start is where, and the jobs of what was listed are still listed
+	// A repository that begins a round with about a round's refill to spend
+	// on lists (the interval's jitter allowed for) has its turn: stopped for
+	// the budget there, the next round begins with the one after it. Else one
+	// repository whose lists cost more than that would begin every round and
+	// spend it, and no other would be listed. One that began with less goes
+	// first again: two busy repositories would otherwise fall in step, the
+	// same one always cut short and passed over.
+	full := min(s.pollBucket(), s.jobsReserve()+0.9*s.every().Hours()*s.pollBudget())
+	began, turn := false, false
 lists:
-	for i := range n {
+	for i, name := range order {
 		if ctx.Err() != nil {
 			return
 		}
-		at := (begin + i) % n
-		name := repos[at]
 		rc := ic.repo[strings.ToLower(name)]
 		if rc == nil {
 			rc = &repoCheck{runs: map[string]ghapp.List[ghapp.Run]{}, seen: map[int64]*runCheck{}}
@@ -598,6 +628,7 @@ lists:
 			r.errs = append(r.errs, rc.back.why(most))
 			continue
 		}
+		turn, began = !began && before >= full && lists.Afford(), true
 		failed := false
 		for _, st := range runStatuses {
 			minted := cl.Minted(inst)
@@ -608,8 +639,11 @@ lists:
 			}
 			if errors.Is(err, ghapp.ErrBudget) {
 				ic.start = strings.ToLower(name)
+				if turn {
+					ic.start = strings.ToLower(order[(i+1)%n])
+				}
 				r.stop(budgetSpent)
-				cut = true
+				ic.cut = true
 				break lists
 			}
 			if errors.Is(err, ghapp.ErrRateLow) {
@@ -632,7 +666,8 @@ lists:
 			if ghapp.WholeInstallation(err) {
 				// The next round begins with the following repository, so
 				// one whose token alone is refused cannot hold up the rest.
-				ic.start = strings.ToLower(repos[(at+1)%n])
+				ic.start = strings.ToLower(order[(i+1)%n])
+				rc.refused = true
 				r.short = true
 				s.fail(&r, &ic.back, inst, "the App's installation: "+oneLine(err.Error()))
 				return
@@ -654,17 +689,27 @@ lists:
 			}
 		}
 		if !failed {
-			rc.back = backoff{}
-			listed = append(listed, ran{name, rc})
+			rc.back, rc.refused = backoff{}, false
+			listed = append(listed, ran{name, i, rc})
 		}
 	}
-	if !cut {
+	if !ic.cut {
 		ic.start = ""
 	}
-	for _, x := range listed {
-		if s.checkRuns(ctx, cl, inst, ic, x.name, x.repo, &r) {
-			if !cut {
+	// The repository whose jobs had a turn longest ago first: else those of
+	// busy ones ahead of it could spend the jobs' share round after round.
+	slices.SortStableFunc(listed, func(a, b ran) int { return a.repo.jobsAt.Compare(b.repo.jobsAt) })
+	for j, x := range listed {
+		stopped := s.checkRuns(ctx, cl, inst, ic, x.name, x.repo, &r)
+		if !stopped || j == 0 {
+			x.repo.jobsAt = now
+		}
+		if stopped {
+			if !ic.cut {
 				ic.start = strings.ToLower(x.name)
+				if j == 0 { // its jobs had the round's turn
+					ic.start = strings.ToLower(order[(x.at+1)%n])
+				}
 			}
 			break
 		}

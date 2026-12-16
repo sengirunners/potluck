@@ -41,6 +41,10 @@ type fakeActions struct {
 	refuse func(w http.ResponseWriter, r *http.Request) bool
 	// listed, when set, runs after a counted answer for path.
 	listed func(path string)
+	// changing is the lists, "runs <repo>" (its run lists) or "jobs <repo>"
+	// (its runs' job lists), whose every answer differs from the last: churn
+	// for them alone.
+	changing map[string]bool
 }
 
 type fakeRun struct {
@@ -99,10 +103,11 @@ func (a *fakeActions) serve(g *fakeGitHub, w http.ResponseWriter, r *http.Reques
 		return false
 	}
 	var body map[string]any
-	repo := ""
+	repo, list := "", "" // list: which list it is, as changing names it
 	switch {
 	case runsListRe.MatchString(p):
 		repo = runsListRe.FindStringSubmatch(p)[1]
+		list = "runs " + repo
 		st := r.URL.Query().Get("status")
 		runs := []map[string]any{}
 		for _, run := range a.runs[repo] {
@@ -115,7 +120,7 @@ func (a *fakeActions) serve(g *fakeGitHub, w http.ResponseWriter, r *http.Reques
 		body = map[string]any{"total_count": len(runs), "workflow_runs": page(r, runs)}
 	case runJobsRe.MatchString(p):
 		m := runJobsRe.FindStringSubmatch(p)
-		repo = ""
+		repo, list = "", "jobs "+m[1]
 		jobs := []map[string]any{}
 		for _, run := range a.runs[m[1]] {
 			if fmt.Sprint(run.id) == m[2] {
@@ -140,7 +145,8 @@ func (a *fakeActions) serve(g *fakeGitHub, w http.ResponseWriter, r *http.Reques
 	default:
 		return false
 	}
-	if a.churn {
+	churn := a.churn || a.changing[list]
+	if churn {
 		a.n++
 		body["n"] = a.n
 	}
@@ -156,7 +162,7 @@ func (a *fakeActions) serve(g *fakeGitHub, w http.ResponseWriter, r *http.Reques
 	if repo != "" {
 		a.asked[repo]++
 	}
-	if a.churn { // a busy run changes between lists: its jobs are asked for again
+	if churn { // a busy run changes between lists: its jobs are asked for again
 		for _, run := range a.runs[repo] {
 			run.updated++
 		}

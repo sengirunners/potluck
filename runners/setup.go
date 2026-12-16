@@ -29,9 +29,15 @@ import (
 // write it, and a person may have edited it since the daemon started) and
 // saves it; the daemon then serves the runners block that was saved. Nothing
 // changes in memory when the save fails.
+//
+// saveMu makes the read, fn and save one step; cfgMu is held only to swap the
+// saved block in. fn and the retire below write registry.db, and a removal
+// hook (refuseRemove) reads conf inside its registry.db transaction: holding
+// cfgMu across those writes would make each wait for the other until
+// SQLite's busy limit fails one.
 func (s *Service) updateConf(fn func(*config.File) error) error {
-	s.cfgMu.Lock()
-	defer s.cfgMu.Unlock()
+	s.saveMu.Lock()
+	defer s.saveMu.Unlock()
 	fresh, err := config.LoadFrom(s.d.Config.Home)
 	if err != nil {
 		return err
@@ -43,8 +49,10 @@ func (s *Service) updateConf(fn func(*config.File) error) error {
 		return err
 	}
 	// The cached App client is keyed by its config: a new App rebuilds it.
+	s.cfgMu.Lock()
 	was := s.d.Config.File.Runners.AllowForkPRs
 	s.d.Config.File.Runners = fresh.File.Runners
+	s.cfgMu.Unlock()
 	if was && !fresh.File.Runners.AllowForkPRs { // switched off by hand, served from this save on
 		s.retireOpen(context.Background(), "", retireOff)
 	}
@@ -212,6 +220,14 @@ func (s *Service) setup(r *http.Request) (any, error) {
 			// States minted for the old pool's areas never land in this one.
 			if _, err := s.db().ExecContext(ctx, `DELETE FROM runners_pending`); err != nil {
 				return err
+			}
+			// That write may have waited for a removal of this very pool.
+			var n int
+			if err := s.db().QueryRowContext(ctx, `SELECT count(*) FROM projects WHERE id = ?`, p.ID).Scan(&n); err != nil {
+				return err
+			}
+			if n == 0 {
+				return api.NotFound("project", p.Slug)
 			}
 		}
 		rc.Pool.Project = p.Slug

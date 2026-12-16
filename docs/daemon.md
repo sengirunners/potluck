@@ -1781,14 +1781,17 @@ Deliveries:
   start with a full one. A round stops for an installation (between the pages of a list too) while GitHub says its budget is low, or after GitHub
   refuses for a rate limit (403 or 429) until its `Retry-After` or reset (a minute when it names neither), as
   waiting serves do. A round the cap cuts short is recorded and the next goes on from there (from that repository by name, though
-  others were connected or disconnected meanwhile).
+  others were connected or disconnected meanwhile), unless the round began with that repository and about a round's
+  refill to spend: then it has had its turn and the next begins with the one after it, so one repository whose lists
+  or jobs cost more than a round's refill does not keep the others waiting.
 - A list that fails (one repository's runs, one run's jobs, or storing what a run's jobs say) is recorded and
   skipped; the round goes on with the rest. It is asked again after 30 s, then twice as
   long each time it fails again, up to 5 minutes, and stays in the record while it fails. A repository the App can
   no longer act for (taken out of the installation) backs off the same way, so it is asked again up to 5 minutes after
   the App gets it back. A refused token counts as that repository's once GitHub answered anything earlier in the
   round; before that it counts as the installation's (uninstalled: its tokens refused with a 404), which backs off once
-  for all its repositories: the round stops there, and the next begins at the following repository. A run's jobs list keeps its ETags only once every delivery made from
+  for all its repositories: the round stops there, and the next begins at the following repository, or, when that
+  one was refused or failing last time, at the first after it that was not. A run's jobs list keeps its ETags only once every delivery made from
   it is stored, so one that failed to store is listed and stored again.
 - `GET /v0/runners/setup` shows it as `check`: `mode` (`check` with no `public_url`, else `webhook`), `every_s`,
   `error`/`error_at` when a round could not begin (no App client, the links unreadable), and per linked
