@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -164,11 +165,36 @@ func (s *Service) handle(f func(*http.Request) (any, error)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		v, err := f(r)
 		if err != nil {
-			api.WriteError(w, err)
+			api.WriteError(w, s.daemonFault(r, err))
 			return
 		}
 		api.WriteJSON(w, http.StatusOK, v)
 	}
+}
+
+// daemonFault is err as a run-target route answers it. An error that is no
+// *api.Error is this daemon's own failure (a database call, the relay's
+// queue), which api.WriteError answers only as "internal error": it is
+// logged with its text here, and the machine's owner on the socket, whose
+// log that is, is answered the text too. Any other caller gets "internal
+// error" alone: the text may name this machine's paths or other projects.
+// A caller that went away is no daemon fault worth an error line: Debug.
+func (s *Service) daemonFault(r *http.Request, err error) error {
+	var e *api.Error
+	if errors.As(err, &e) {
+		return err
+	}
+	if log := s.d.Log; log != nil {
+		level := slog.LevelError
+		if r.Context().Err() != nil {
+			level = slog.LevelDebug
+		}
+		log.Log(r.Context(), level, "run targets: internal error", "method", r.Method, "path", r.URL.Path, "err", err)
+	}
+	if owner(r.Context()) {
+		return api.Errorf(api.CodeInternal, "internal error: %v", err)
+	}
+	return err
 }
 
 // owner is the machine's owner on the socket without a token.
@@ -247,6 +273,9 @@ func (s *Service) bindingNamed(ctx context.Context, project, name string) (compu
 		if b, ok := s.remoteByName(ctx, project, name, db); ok {
 			return b, db, nil
 		}
+		if s.filling(ctx, project) {
+			return computeapi.RunTarget{}, nil, computeapi.NotListedYet(name)
+		}
 	}
 	return computeapi.RunTarget{}, nil, api.NotFound("run target", name)
 }
@@ -292,6 +321,7 @@ func (s *Service) list(r *http.Request) (any, error) {
 		out.Targets = append(out.Targets, v)
 	}
 	out.Targets = append(out.Targets, s.remoteViews(r.Context(), t.Project.ID, ask)...)
+	out.Filling = s.filling(r.Context(), t.Project.ID)
 	return out, nil
 }
 

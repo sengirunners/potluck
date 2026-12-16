@@ -14,12 +14,12 @@ import (
 // listener in the probe, that nothing holds now and that no earlier call in
 // this process answered.
 //
-// The default (47123) will not do there: it is in Linux's ephemeral range,
-// so on a busy machine an outbound connection can hold one of the span, nc
-// then cannot bind it and exits at once, and the probe answers 66, failing
-// "the net probe sees a port open in the guest" as "cannot listen"
-// (zm-4dm4, zm-e6v8). So the span is below the default ephemeral ranges
-// (Linux 32768-60999, macOS 49152-65535), and each port must bind on all
+// DefaultPeerPort is a fixed span, which another process here may hold; this
+// pick is free now. Both spans are below the default ephemeral ranges (Linux 32768-60999, macOS 49152-65535):
+// on a busy machine an outbound connection could hold a port of a span in
+// them, nc then cannot bind it and exits at once, and the probe answers 66,
+// failing "the net probe sees a port open in the guest" as "cannot listen"
+// (zm-4dm4, zm-e6v8, zm-hj75). Each port must bind on all
 // addresses as nc's listener does. Another process can still take a port
 // after this answers; the random pick over some 12000 ports makes that rare.
 func LocalPeerPort() (int, error) {

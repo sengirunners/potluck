@@ -868,10 +868,18 @@ func serveFIFO(t *testing.T, path string, first, later []byte) *atomic.Int32 {
 	}()
 	t.Cleanup(func() {
 		stop.Store(true)
-		if r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil { // unblocks the writer
-			r.Close()
+		// A reader that comes and goes unblocks the writer's open or write, and
+		// again until it has ended: it may open once more after the first.
+		for {
+			if r, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0); err == nil {
+				r.Close()
+			}
+			select {
+			case <-done:
+				return
+			case <-time.After(10 * time.Millisecond):
+			}
 		}
-		<-done
 	})
 	return &n
 }

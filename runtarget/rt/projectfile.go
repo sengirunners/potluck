@@ -311,7 +311,14 @@ func (section) Encode(v any) string {
 
 // ProjectTargets answers project id's bindings (a copy).
 func ProjectTargets(r *project.Registry, id string) []computeapi.RunTarget {
-	ts, _ := r.Section(id, "run_targets").([]computeapi.RunTarget)
+	return RunTargetsIn(r.Section(id, "run_targets"))
+}
+
+// RunTargetsIn answers the bindings in a "run_targets" section as a Section
+// returned it (a copy; none for nil), for a caller that holds the section
+// already (a RemoveTarget's).
+func RunTargetsIn(section any) []computeapi.RunTarget {
+	ts, _ := section.([]computeapi.RunTarget)
 	return append([]computeapi.RunTarget(nil), ts...)
 }
 

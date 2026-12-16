@@ -31,6 +31,27 @@ func (s *Service) FakeHost(project, machine string, ads []computeapi.RunTargetAd
 	}
 }
 
+// Restarted makes this daemon project's (its id) authority as a restart
+// ago left it: a team project, started ago, no host's adverts heard since.
+func (s *Service) Restarted(ctx context.Context, project string, ago time.Duration) error {
+	s.startedAt = time.Now().Add(-ago)
+	s.adverts.mu.Lock()
+	delete(s.adverts.by, project)
+	s.adverts.mu.Unlock()
+	return s.d.Store.SetTeam(ctx, project, true)
+}
+
+// JoinReplica records machine as a replica joined to project (its id): a
+// live node-bound token, as a join leaves.
+func (s *Service) JoinReplica(ctx context.Context, project, machine string) error {
+	_, err := s.d.Store.Registry().ExecContext(ctx, `INSERT INTO tokens (id, hash, identity, project, role, created, node, machine)
+		SELECT 'tok-'||?2, 'hash-'||?2, id, ?1, 'member', 0, 'node-'||?2, ?2 FROM identities LIMIT 1`, project, machine)
+	return err
+}
+
+// AdvertStale is how long a host's last beat keeps it listed.
+func AdvertStale() time.Duration { return advertStale }
+
 // enroll makes machine an enrolled host, as well as any enrolled before.
 func (s *Service) enroll(machine string) {
 	prev := s.enrolled
@@ -98,6 +119,15 @@ func (s *Service) JoinStateForTest(id, slug, state string) {
 	s.link.Add(&teamlink.Remote{R: api.Remote{Project: api.ProjectRef{ID: id, Slug: slug}, State: state}})
 }
 
+// BindKeyForTest binds project id to an authority's key in teamlink's
+// table, as a join that worked does, with no join recorded (as after a
+// leave: the binding outlives it).
+func (s *Service) BindKeyForTest(id string) error {
+	_, err := s.d.Store.Registry().Exec(`INSERT INTO team_project_keys (project, via, fingerprint, authority, bound) VALUES (?, ?, ?, ?, ?)`,
+		id, api.ViaTailnet, "sha256:k", "mini", 0)
+	return err
+}
+
 // LeaveForTest forgets the join of project id.
 func (s *Service) LeaveForTest(id string) { s.link.Forget(id) }
 
@@ -163,6 +193,10 @@ func (s *Service) SetDatabaseRecipesForTest(ctx context.Context, project string,
 // StartingOn counts an acquire on a host binding in, as HostCall does, until
 // the func it returns is called (hostimages.go).
 func (s *Service) StartingOn(binding string) func() { return s.images.enter(binding) }
+
+// HoldBinding takes binding name's lock in project as an acquire, bind or
+// unbind does, without the binding having to exist; the answer releases it.
+func (s *Service) HoldBinding(project, name string) func() { return s.lock(project, name) }
 
 // StartingOnProject is StartingOn for a binding of project (its id).
 func (s *Service) StartingOnProject(project, binding string) func() {

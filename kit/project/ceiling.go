@@ -22,7 +22,9 @@ package project
 //
 // An admin sees every ceiling on objects it administers (Ceilings, in the
 // grants list; AccountCeilings, on each GitHub user grant). Listing lifts
-// nothing (zm-eakh.12.23.28, zm-eakh.12.23.23).
+// nothing (zm-eakh.12.23.23), and no GitHub grant does (zm-eakh.12.23.28):
+// the GitHub grant's answer says what holds it back and that an owner
+// lifts it by a grant to the identity.
 
 import (
 	"context"
@@ -95,36 +97,37 @@ func RememberAccount(ctx context.Context, tx *sql.Tx, subject, account string) e
 // rel; otherwise (a raise back, or a first grant) no ceiling. An act that
 // lowers the grant itself (rel below prev) also removes the subject's
 // unredeemed invites in project that would raise past it (cancelInvites):
-// those were made before it. A raise that keeps a ceiling leaves invites
-// alone, since any still there were made after the lowering. Grant, Revoke and a redeemed invite call it; a GitHub
-// join never does.
-func setCeiling(ctx context.Context, tx *sql.Tx, subject, project, area string, prev, rel authz.Relation, by string, now time.Time) error {
+// those were made before it, and it answers them for the admin to see
+// (zm-eakh.12.23.29). A raise that keeps a ceiling leaves invites alone,
+// since any still there were made after the lowering. Grant, Revoke and a
+// redeemed invite call it; a GitHub join never does.
+func setCeiling(ctx context.Context, tx *sql.Tx, subject, project, area string, prev, rel authz.Relation, by string, now time.Time) ([]api.CancelledInvite, error) {
 	obj := authz.AreaObject(project, area)
 	from := prev
 	var was string
 	switch err := tx.QueryRowContext(ctx, `SELECT lowered_from FROM grant_ceilings WHERE subject = ? AND object = ?`, subject, obj).Scan(&was); {
 	case errors.Is(err, sql.ErrNoRows):
 	case err != nil:
-		return err
+		return nil, err
 	default:
 		w, err := authz.ParseRelation(was)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		from = authz.Max(from, w)
 	}
 	if authz.Max(from, rel) == rel {
 		_, err := tx.ExecContext(ctx, `DELETE FROM grant_ceilings WHERE subject = ? AND object = ?`, subject, obj)
-		return err
+		return nil, err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO grant_ceilings (subject, object, project, area, relation, lowered_from, set_by, set_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT (subject, object) DO UPDATE SET relation = excluded.relation,
 		lowered_from = excluded.lowered_from, set_by = excluded.set_by, set_at = excluded.set_at`,
 		subject, obj, project, area, string(rel), string(from), by, store.Millis(now)); err != nil {
-		return err
+		return nil, err
 	}
 	if authz.Max(prev, rel) == rel {
-		return nil
+		return nil, nil
 	}
 	return cancelInvites(ctx, tx, subject, project, area, rel)
 }
@@ -144,33 +147,35 @@ func setCeiling(ctx context.Context, tx *sql.Tx, subject, project, area string, 
 // Their unredeemed invites past rel go, as subject's do. It answers the
 // names of the identities it lowered. The identities in except are never
 // touched: the machine owner's own, and the actor's (an owner tidying up
-// their own second identity keeps their own grant).
-func lowerSameAccount(ctx context.Context, tx *sql.Tx, subject string, except []string, project, area string, rel authz.Relation, by string, now time.Time) ([]string, error) {
+// their own second identity keeps their own grant). It also answers the
+// invites it removed.
+func lowerSameAccount(ctx context.Context, tx *sql.Tx, subject string, except []string, project, area string, rel authz.Relation, by string, now time.Time) ([]string, []api.CancelledInvite, error) {
 	skip, err := json.Marshal(except)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT i.id, i.name FROM ceiling_accounts mine
 		JOIN ceiling_accounts other ON other.account = mine.account AND other.subject != mine.subject
 		JOIN identities i ON i.id = other.subject
 		WHERE mine.subject = ? AND i.id NOT IN (SELECT value FROM json_each(?)) ORDER BY i.name`, subject, string(skip))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var same []capSubject
 	for rows.Next() {
 		var s capSubject
 		if err := rows.Scan(&s.id, &s.name); err != nil {
 			rows.Close()
-			return nil, err
+			return nil, nil, err
 		}
 		same = append(same, s)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var lowered []string
+	var cancelled []api.CancelledInvite
 	for _, s := range same {
 		type held struct {
 			area string
@@ -180,18 +185,18 @@ func lowerSameAccount(ctx context.Context, tx *sql.Tx, subject string, except []
 		rows, err := tx.QueryContext(ctx, `SELECT area, relation FROM grants WHERE subject = ? AND project = ? AND (? = '' OR area = ?)`,
 			s.id, project, area, area)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for rows.Next() {
 			var h held
 			var r string
 			if err := rows.Scan(&h.area, &r); err != nil {
 				rows.Close()
-				return nil, err
+				return nil, nil, err
 			}
 			if h.rel, err = authz.ParseRelation(r); err != nil {
 				rows.Close()
-				return nil, err
+				return nil, nil, err
 			}
 			if authz.Max(h.rel, rel) != rel {
 				take = append(take, h)
@@ -199,7 +204,7 @@ func lowerSameAccount(ctx context.Context, tx *sql.Tx, subject string, except []
 		}
 		rows.Close()
 		if err := rows.Err(); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		for _, h := range take {
 			obj := authz.AreaObject(project, h.area)
@@ -209,66 +214,85 @@ func lowerSameAccount(ctx context.Context, tx *sql.Tx, subject string, except []
 				_, err = tx.ExecContext(ctx, `UPDATE grants SET relation = ?, inviter = 0 WHERE subject = ? AND object = ?`, string(rel), s.id, obj)
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if err := endInviterInvites(ctx, tx, s.id, project); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			if err := setCeiling(ctx, tx, s.id, project, h.area, h.rel, rel, by, now); err != nil {
-				return nil, err
+			gone, err := setCeiling(ctx, tx, s.id, project, h.area, h.rel, rel, by, now)
+			if err != nil {
+				return nil, nil, err
 			}
+			cancelled = append(cancelled, gone...)
 		}
 		// Invites made before this act must not give back what it took,
 		// whether or not a grant came down.
-		if err := cancelInvites(ctx, tx, s.id, project, area, rel); err != nil {
-			return nil, err
+		gone, err := cancelInvites(ctx, tx, s.id, project, area, rel)
+		if err != nil {
+			return nil, nil, err
 		}
+		cancelled = append(cancelled, gone...)
 		if len(take) > 0 {
 			if err := bumpScope(ctx, tx, s.id); err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			lowered = append(lowered, s.name)
 		}
 	}
-	return lowered, nil
+	return lowered, cancelled, nil
 }
 
 // cancelInvites removes subject's unredeemed invites in project that a
 // ceiling of rel on area would not allow: above rel on that object, on the
 // whole project (which covers the area), or, for a whole-project ceiling,
-// on any area.
-func cancelInvites(ctx context.Context, tx *sql.Tx, subject, project, area string, rel authz.Relation) error {
-	rows, err := tx.QueryContext(ctx, `SELECT id, area, role FROM invites WHERE project = ? AND redeemed IS NULL AND node = ''
-		AND identity = (SELECT name FROM identities WHERE id = ?)`, project, subject)
+// on any area. One the grant subject holds already covers goes too (when
+// that grant goes, redeeming it would lift the ceiling); it answers every
+// invite it removed, so the admin is told rather than finding out later.
+func cancelInvites(ctx context.Context, tx *sql.Tx, subject, project, area string, rel authz.Relation) ([]api.CancelledInvite, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT v.id, v.identity, v.area, v.role FROM invites v WHERE v.project = ? AND v.redeemed IS NULL AND v.node = ''
+		AND v.identity = (SELECT name FROM identities WHERE id = ?) ORDER BY v.area, v.id`, project, subject)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	var gone []string
+	var gone []api.CancelledInvite
 	for rows.Next() {
-		var id, ia, role string
-		if err := rows.Scan(&id, &ia, &role); err != nil {
+		var c api.CancelledInvite
+		if err := rows.Scan(&c.ID, &c.As, &c.Area, &c.Role); err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
-		ir, err := authz.ParseRelation(role)
+		ir, err := authz.ParseRelation(c.Role)
 		if err != nil {
 			rows.Close()
-			return err
+			return nil, err
 		}
-		if (area == "" || ia == "" || ia == area) && authz.Max(rel, ir) != rel {
-			gone = append(gone, id)
+		if (area == "" || c.Area == "" || c.Area == area) && authz.Max(rel, ir) != rel {
+			gone = append(gone, c)
 		}
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return err
+		return nil, err
 	}
-	for _, id := range gone {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM invites WHERE id = ?`, id); err != nil {
-			return err
+	for _, c := range gone {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM invites WHERE id = ?`, c.ID); err != nil {
+			return nil, err
 		}
 	}
-	return nil
+	return gone, nil
+}
+
+// visibleInvites is the part of cancelled (invites an act in project pid
+// removed) on objects sub administers: an area's admin is not shown the
+// whole project's invites, as it is not shown its ceilings.
+func visibleInvites(sub *authz.Subject, pid string, cancelled []api.CancelledInvite) []api.CancelledInvite {
+	var out []api.CancelledInvite
+	for _, c := range cancelled {
+		if sub.Can(authz.Admin, authz.Object{Project: pid, Area: c.Area}) {
+			out = append(out, c)
+		}
+	}
+	return out
 }
 
 // ownerCap is the most a join that is not an owner's own act (Admit: the
@@ -277,8 +301,10 @@ func cancelInvites(ctx context.Context, tx *sql.Tx, subject, project, area strin
 // joining; empty for none) is or was linked to (ceiling_accounts). The
 // account is the person: an owner's removal or lowering of any identity it
 // was caps its joins under any other, until an owner raises that identity
-// again. by names the identity whose ceiling set the answer (identity when
-// none capped it). None means the join is refused (errOwnerRemoved).
+// again. No GitHub grant, user or org, lifts it (zm-eakh.12.23.28: the
+// GitHub grant only says so, JoinCap). by names the identity whose
+// ceiling set the answer (identity when none capped it). None means the
+// join is refused (errOwnerRemoved).
 func ownerCap(ctx context.Context, tx *sql.Tx, identity, account, project, area string, role authz.Relation) (capped authz.Relation, by string, err error) {
 	subjects, err := capSubjects(ctx, tx, identity, account)
 	if err != nil {
@@ -321,74 +347,55 @@ func capSubjects(ctx context.Context, tx *sql.Tx, identity, account string) ([]c
 }
 
 // identityCap is the most a join gives role on project/area under the
-// ceilings of identity subject (an id). A ceiling on the area caps a join
-// to it; a whole-project ceiling caps an area's join too, but never below
-// the area's own grant (a grant never demotes); an area ceiling caps a
-// whole-project join, which would cover it, but never below the
-// whole-project grant itself.
+// ceilings of identity subject (an id). Every ceiling over what the join
+// covers caps it: the area's own and the whole project's for an area join
+// (a whole-project removal holds an area whose own ceiling an earlier
+// lowering left above it), every one in the project for a whole-project
+// join (it covers every area). The join is never capped below the grant
+// subject holds on the join's own object (a grant never demotes, and a
+// token there counts for no more than that grant). A grant on another
+// object is no floor: a whole-project grant does not open an area an owner
+// removed (an owner grants the area itself).
 func identityCap(ctx context.Context, tx *sql.Tx, subject, project, area string, role authz.Relation) (authz.Relation, error) {
-	ceiling := func(area string) (rel authz.Relation, ok bool, err error) {
-		var r string
-		switch err := tx.QueryRowContext(ctx, `SELECT relation FROM grant_ceilings WHERE subject = ? AND object = ?`,
-			subject, authz.AreaObject(project, area)).Scan(&r); {
-		case errors.Is(err, sql.ErrNoRows):
-			return authz.None, false, nil
-		case err != nil:
-			return authz.None, false, err
-		}
-		rel, err = ceilingRelation(r)
-		return rel, err == nil, err
-	}
-	own, lowered, err := ceiling(area)
+	rows, err := tx.QueryContext(ctx, `SELECT relation FROM grant_ceilings WHERE subject = ? AND project = ?
+		AND (? = '' OR area = '' OR area = ?)`, subject, project, area, area)
 	if err != nil {
 		return authz.None, err
 	}
-	if lowered {
-		return authz.Min(role, own), nil
+	capped, found := role, false
+	for rows.Next() {
+		var r string
+		if err := rows.Scan(&r); err != nil {
+			rows.Close()
+			return authz.None, err
+		}
+		rel, err := ceilingRelation(r)
+		if err != nil {
+			rows.Close()
+			return authz.None, err
+		}
+		capped, found = authz.Min(capped, rel), true
 	}
-	// A cap from another object never takes the join below the grant on
-	// its own object: that grant has no ceiling, and a grant never demotes.
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return authz.None, err
+	}
+	if !found {
+		return role, nil
+	}
 	var held string
 	switch err := tx.QueryRowContext(ctx, `SELECT relation FROM grants WHERE subject = ? AND object = ?`,
 		subject, authz.AreaObject(project, area)).Scan(&held); {
 	case errors.Is(err, sql.ErrNoRows):
+		return capped, nil
 	case err != nil:
 		return authz.None, err
 	}
-	floor := func(capped authz.Relation) authz.Relation {
-		return authz.Max(capped, authz.Min(role, authz.Relation(held)))
-	}
-	if area == "" {
-		rows, err := tx.QueryContext(ctx, `SELECT relation FROM grant_ceilings WHERE subject = ? AND project = ? AND area != ''`, subject, project)
-		if err != nil {
-			return authz.None, err
-		}
-		defer rows.Close()
-		capped := role
-		for rows.Next() {
-			var r string
-			if err := rows.Scan(&r); err != nil {
-				return authz.None, err
-			}
-			rel, err := ceilingRelation(r)
-			if err != nil {
-				return authz.None, err
-			}
-			capped = authz.Min(capped, rel)
-		}
-		if err := rows.Err(); err != nil {
-			return authz.None, err
-		}
-		return floor(capped), nil
-	}
-	whole, wholeLowered, err := ceiling("")
+	h, err := authz.ParseRelation(held)
 	if err != nil {
 		return authz.None, err
 	}
-	if !wholeLowered {
-		return role, nil
-	}
-	return floor(authz.Min(role, whole)), nil
+	return authz.Max(capped, authz.Min(role, h)), nil
 }
 
 // ceilingRelation reads a stored ceiling: empty is a removal, anything else a
@@ -407,6 +414,26 @@ func errOwnerRemoved(identity, slug string) error {
 		WithHint("an owner sees this in the grants list's ceilings and can add you back with a new invite (a grant to identity " + identity + " also lifts this, and counts again for its machines' live tokens)")
 }
 
+// CeilingIdentities names, sorted, the identities an owner's removal or
+// lowering holds back anywhere in project pid (grant_ceilings).
+func (r *Registry) CeilingIdentities(ctx context.Context, pid string) ([]string, error) {
+	rows, err := r.st.Registry().QueryContext(ctx, `SELECT DISTINCT i.name FROM grant_ceilings c JOIN identities i ON i.id = c.subject
+		WHERE c.project = ? ORDER BY i.name`, pid)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var n string
+		if err := rows.Scan(&n); err != nil {
+			return nil, err
+		}
+		out = append(out, n)
+	}
+	return out, rows.Err()
+}
+
 // Ceilings lists the owners' ceilings on objects where sub has admin (one
 // project, or all), as Grants lists grants.
 func (r *Registry) Ceilings(ctx context.Context, sub *authz.Subject, project string) ([]api.Ceiling, error) {
@@ -415,6 +442,19 @@ func (r *Registry) Ceilings(ctx context.Context, sub *authz.Subject, project str
 		return nil, err
 	}
 	return r.ceilings(ctx, sub, pid, "")
+}
+
+// JoinCap is the most a GitHub join of account as identity ("" when the
+// account has none yet) gets through a grant of role on project pid/area
+// under the owners' ceilings (ownerCap): None is refused. It joins nothing.
+func (r *Registry) JoinCap(ctx context.Context, identity, account, pid, area string, role authz.Relation) (authz.Relation, error) {
+	out := authz.None
+	err := store.Tx(ctx, r.st.Registry(), func(tx *sql.Tx) error {
+		c, _, err := ownerCap(ctx, tx, identity, account, pid, area, role)
+		out = c
+		return err
+	})
+	return out, err
 }
 
 // AccountCeilings lists the ceilings in project pid on the identities

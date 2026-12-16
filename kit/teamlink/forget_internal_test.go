@@ -50,7 +50,7 @@ func TestForgetRefusals(t *testing.T) {
 		return err
 	}
 	bound := func() bool {
-		_, err := s.projectKey(ctx, id)
+		_, err := s.ProjectKey(ctx, id)
 		return err == nil
 	}
 

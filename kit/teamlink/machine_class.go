@@ -66,11 +66,18 @@ func (s *Service) classRoutes(r *core.Router) {
 // classCaller is the caller of a class route: this machine's owner on its
 // socket, or (at the authority) a replica's node-bound token.
 func classCaller(r *http.Request) (*authz.Subject, bool, error) {
-	sub := core.SubjectOf(r.Context())
-	replica := sub != nil && sub.Node != "" && sub.Machine != ""
+	return OwnerOrReplica(r, api.Errorf(api.CodeForbidden, "only the project's owner, on their machine's socket, sets operator classes").
+		WithHint("run it there: "+config.Command("machine-class", "-P <project>")))
+}
+
+// OwnerOrReplica is the caller of a route for this machine's owner on its
+// socket, or (at the authority) a replica's node-bound token, which replica
+// reports. Anyone else gets refusal.
+func OwnerOrReplica(r *http.Request, refusal *api.Error) (sub *authz.Subject, replica bool, err error) {
+	sub = core.SubjectOf(r.Context())
+	replica = sub != nil && sub.Node != "" && sub.Machine != ""
 	if !replica && (sub == nil || sub.Via != authz.ViaLocal) {
-		return nil, false, api.Errorf(api.CodeForbidden, "only the project's owner, on their machine's socket, sets operator classes").
-			WithHint("run it there: " + config.Command("machine-class", "-P <project>"))
+		return nil, false, refusal
 	}
 	return sub, replica, nil
 }
@@ -333,7 +340,8 @@ func (s *Service) OwnerProject(ctx context.Context, sub *authz.Subject, project,
 func OlderFor(err error, x *Remote, feature string) error {
 	if err != nil && OlderAuthority(err) {
 		var e *api.Error
-		if errors.As(err, &e) && e.Code != api.CodeNotFound {
+		// A not_found from a route it has (no such machine) is its answer.
+		if errors.As(err, &e) && (e.Code != api.CodeNotFound || api.IsNoRoute(e)) {
 			return api.Errorf(api.CodeUnavailable, "the authority %s is older than %s", x.Snapshot().Authority, feature).
 				WithHint("its owner upgrades its " + config.Program + " daemon")
 		}

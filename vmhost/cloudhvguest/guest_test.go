@@ -140,6 +140,13 @@ func started(t *testing.T, req Request) (net.Conn, []int) {
 		t.Fatal(err)
 	}
 	typ, p, err := ReadFrame(host)
+	if err == nil && typ == FrameExit {
+		// The command ended, or never started, before printing its pid: the
+		// Result says which, and why.
+		var res Result
+		jerr := json.Unmarshal(p, &res)
+		t.Fatalf("the command ended before printing its pid: result %+v (%v), frame %q", res, jerr, p)
+	}
 	if err != nil || typ != FrameStdout {
 		t.Fatalf("frame %q, %v", typ, err)
 	}

@@ -265,7 +265,7 @@ func TestRepoint(t *testing.T) {
 	if h := x.Home(); h.Epoch != 1 || h.Successor != nil {
 		t.Fatalf("its home after a repoint: %+v", h)
 	}
-	if k, err := s.projectKey(ctx, succProject); err != nil || k.Fingerprint != "sha256:new" || k.Authority != "mini" {
+	if k, err := s.ProjectKey(ctx, succProject); err != nil || k.Fingerprint != "sha256:new" || k.Authority != "mini" {
 		t.Fatalf("the project key after a repoint: %+v %v", k, err)
 	}
 	if !strings.Contains(log.String(), "project key is rebound") || !strings.Contains(log.String(), "from_fingerprint=sha256:old") {
@@ -333,7 +333,7 @@ func TestFollow(t *testing.T) {
 	if len(tokens) == 0 || tokens[len(tokens)-1] != "Bearer tok" {
 		t.Fatalf("the successor was asked with %q, want this machine's token", tokens)
 	}
-	if k, err := s.projectKey(ctx, succProject); err != nil || k.Fingerprint != "sha256:new" {
+	if k, err := s.ProjectKey(ctx, succProject); err != nil || k.Fingerprint != "sha256:new" {
 		t.Fatalf("the project key after a follow: %+v %v", k, err)
 	}
 	// A left join is not repointed.

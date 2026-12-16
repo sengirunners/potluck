@@ -194,7 +194,7 @@ func (o ociCLI) namedVolume(m mount) error {
 // a state directory, and only that CLI can say whether they are in use.
 func (o ociCLI) noteCOW(vm string, vols []string) error {
 	p := o.cowFile(vm)
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	if err := mkdirUnder(o.stateDir, filepath.Dir(p), 0o700); err != nil {
 		return err
 	}
 	return os.WriteFile(p, []byte(cowCLIPrefix+o.bin+"\n"+strings.Join(vols, "\n")+"\n"), 0o600)

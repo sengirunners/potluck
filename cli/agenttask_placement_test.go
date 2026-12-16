@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -323,5 +324,77 @@ func TestAgentTaskPlacementReleaseRefused(t *testing.T) {
 	res, out, err := p.run(t, "--vm", "--keep")
 	if err == nil || res.ErrorCode != "placement" || res.Released || res.Kept || !strings.Contains(out, "it ends at its lease") || len(p.inBox) != 0 || len(p.released) != 1 {
 		t.Fatalf("err %v result %+v in box %v releases %v\n%s", err, res, p.inBox, p.released, out)
+	}
+}
+
+// A task that never started leaves no --stdout-file behind, with or without
+// a box, so the same path can be used again.
+// A task that waits for room says first that the secret grant is checked
+// only after the wait.
+func TestAgentTaskNotStartedLeavesNoStdoutFile(t *testing.T) {
+	fakeRoomClock(t)
+	full := &placementPool{acquire: func(string, computeapi.AcquireRunTargetRequest) (computeapi.RunTargetHandle, *api.Error) {
+		return computeapi.RunTargetHandle{}, noRoomOn("vm-a")
+	}}
+	path := filepath.Join(t.TempDir(), "stdout")
+	_, out, err := full.run(t, "--wait", "1m", "--stdout-file", path)
+	if err == nil {
+		t.Fatalf("a full pool ended well\n%s", out)
+	}
+	if _, serr := os.Stat(path); !os.IsNotExist(serr) {
+		t.Fatalf("--stdout-file after no box: %v\n%s", serr, out)
+	}
+	note := strings.Index(out, "secret grant is checked only once a sandbox is made")
+	if first := strings.Index(out, "has no room"); note < 0 || first < 0 || note > first {
+		t.Fatalf("the grant note is not said before the wait's first line:\n%s", out)
+	}
+
+	got := &placementPool{acquire: func(target string, _ computeapi.AcquireRunTargetRequest) (computeapi.RunTargetHandle, *api.Error) {
+		return computeapi.RunTargetHandle{Handle: "box:" + target + "/sb1", Target: target, State: "ready"}, nil
+	}}
+	path = filepath.Join(t.TempDir(), "stdout")
+	if _, out, _ = got.run(t, "--stdout-file", path); len(got.inBox) == 0 {
+		t.Fatalf("the task never reached the box\n%s", out)
+	}
+	if _, serr := os.Stat(path); !os.IsNotExist(serr) {
+		t.Fatalf("--stdout-file of a task its box refused: %v", serr)
+	}
+	if strings.Contains(out, "secret grant is checked") {
+		t.Fatalf("the grant note is said without a wait:\n%s", out)
+	}
+}
+
+// Giving up removes the empty file this run made, and nothing else: not
+// what it wrote, and not a file that took its path during the wait.
+func TestTaskOutputDiscard(t *testing.T) {
+	open := func() (*taskOutput, string) {
+		path := filepath.Join(t.TempDir(), "stdout")
+		w, err := openTaskOutput(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return w, path
+	}
+	w, path := open()
+	w.discard()
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("its own empty file: %v", err)
+	}
+	w, path = open()
+	_, _ = w.Write([]byte("kept"))
+	w.discard()
+	if b, _ := os.ReadFile(path); string(b) != "kept" {
+		t.Fatalf("what it wrote: %q", b)
+	}
+	w, path = open()
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	w.discard()
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("another file at its path: %v", err)
 	}
 }

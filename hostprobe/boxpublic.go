@@ -2,8 +2,10 @@ package hostprobe
 
 import (
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/base64"
+	"encoding/hex"
 	"fmt"
 	"os"
 	"regexp"
@@ -38,6 +40,27 @@ import (
 
 //go:embed boxpublic.sh
 var boxPublicScript string
+
+// boxPublicOlder are the sha256 of the scripts earlier Potluck releases
+// installed. While their table is in place they keep a box from the router
+// as the current one does, but not after a firewall reset: one puts a
+// flushed table back only within 15 s, the other keeps its stamp while the
+// set is empty, so in that gap the driver can start a box unblocked. Doctor
+// says a unit running one blocks now and should be updated, with the root
+// line that does it, not that nothing blocks. When boxpublic.sh changes, add
+// the previous script's hash here if it still blocks the address, and keep
+// its text in testdata/boxpublic-older (TestBoxPublicOlderScripts checks
+// each file against this list).
+var boxPublicOlder = map[string]bool{
+	"a6aefdd228c5bcced3cbf3cb2a57f5fb30be52e7581fe93a63da37228c88325f": true, // testdata/boxpublic-older/2026-12-10.sh
+	"9fa021f4e31fccf593da4dffd352d15b434ea20cbfc40f1726344ea7959eb383": true, // testdata/boxpublic-older/2026-12-16.sh
+}
+
+// olderPublicScript is whether script is one of boxPublicOlder.
+func olderPublicScript(script string) bool {
+	sum := sha256.Sum256([]byte(script))
+	return boxPublicOlder[hex.EncodeToString(sum[:])]
+}
 
 // BoxPublicBin is the public unit's script, root's own file.
 const BoxPublicBin = "/usr/local/libexec/potluck-box-public"
@@ -122,11 +145,12 @@ var (
 
 // detectBoxPublic sets l.PublicBlock when the public unit of the layer's
 // network runs as Potluck installs it for this user (its script and unit
-// file exactly these, the unit active), else PublicProblem and, where root
-// can fix it, PublicSteps; with the network in use (l.Network), it warns
-// that a box there reaches the router at this machine's public address, and
-// gives the root line. Call it after detectBoxNet, which says whose names the
-// network goes by, on a docker host with systemd.
+// file exactly these, the unit active; or an earlier release's script, with
+// PublicSteps that update it), else PublicProblem and, where root can fix
+// it, PublicSteps; with the network in use (l.Network), it warns that a box
+// there reaches the router at this machine's public address, or that the
+// script is older, and gives the root line. Call it after detectBoxNet,
+// which says whose names the network goes by, on a docker host with systemd.
 func detectBoxPublic(ctx context.Context, run Runner, l *Layer) {
 	n := boxNetOf(*l)
 	unit := n.publicUnit()
@@ -165,6 +189,17 @@ func detectBoxPublic(ctx context.Context, run Runner, l *Layer) {
 	switch {
 	case state == "active" && script == boxPublicScript && text == want:
 		l.PublicBlock = true
+		return
+	case state == "active" && text == want && olderPublicScript(script):
+		// The unit is this user's and runs an earlier release's script:
+		// it blocks now, but a firewall reset can leave a gap
+		// (boxPublicOlder), so its steps update it, and share runs them.
+		l.PublicBlock = true
+		l.PublicSteps = n.publicSteps(kept)
+		if l.Network != "" {
+			l.Warnings = append(l.Warnings, "the public unit of "+n.Net+" runs an older version of its script: it keeps a box from the router in front of this machine at its public address now, "+
+				"but after a firewall reset it can leave boxes unprotected for a while; update it, as root, once:\n  "+RootCommand(l.PublicSteps))
+		}
 		return
 	case text == "":
 		why = unit + " is not installed (the network was set up before it)"

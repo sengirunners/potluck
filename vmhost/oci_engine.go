@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -35,6 +36,11 @@ type dockerIdentity struct {
 }
 
 var verifyDockerPeer = localDockerPeer
+
+// engineCheckWait is how long the engine's info and the runtime's --version
+// may take. A cold runsc or a busy engine on a slow disk, right after image
+// pulls, needs more than a few seconds (zm-aumm); a stuck one still ends.
+const engineCheckWait = 15 * time.Second
 
 // Resolve the CLI's selected endpoint, then query that exact socket directly.
 // A Unix pathname alone is insufficient: the peer must be this host's root
@@ -77,9 +83,13 @@ func inspectPinnedDockerRuntime(bin, runtime, endpoint string) (dockerIdentity, 
 		return c, nil
 	}}
 	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: 2 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: tr, Timeout: engineCheckWait, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Get("http://docker/info")
 	if err != nil {
+		var slow interface{ Timeout() bool }
+		if errors.As(err, &slow) && slow.Timeout() {
+			return id, fmt.Errorf("verify local Docker engine: timed out after %v: %w", engineCheckWait, err)
+		}
 		return id, fmt.Errorf("verify local Docker engine: %w", err)
 	}
 	defer resp.Body.Close()
@@ -121,7 +131,7 @@ func inspectPinnedDockerRuntime(bin, runtime, endpoint string) (dockerIdentity, 
 	if !filepath.IsAbs(executable) {
 		return id, fmt.Errorf("live Docker runtime registration omits an absolute executable/type or its options; this engine cannot establish native runtime identity")
 	}
-	version, err := boundedHostCommand(2*time.Second, executable, "--version")
+	version, err := boundedHostCommand(engineCheckWait, executable, "--version")
 	if err != nil {
 		return id, fmt.Errorf("verify active runtime executable: %w", err)
 	}

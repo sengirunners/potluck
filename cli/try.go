@@ -34,6 +34,8 @@ const trialPool = "trial"
 // ends it if try is stopped before then.
 const tryTTL = 10 * time.Minute
 
+const tryListedPoll = 2 * time.Second
+
 // tryArgv is what try runs in its sandbox.
 var tryArgv = []string{"uname", "-a"}
 
@@ -88,7 +90,7 @@ func (a *app) try(ctx context.Context, images []string) error {
 	// Placement's own answer decides whether to share: no machine in the
 	// pool shares sandboxes yet.
 	lentSmall := false // this run shared the machine with the small Linux image
-	if _, err := computeclient.PlaceBox(ctx, cp, computeclient.BoxWant{}); api.IsCode(err, api.CodeNotFound) {
+	if err := a.placeOnceListed(ctx, cp); api.IsCode(err, api.CodeNotFound) {
 		if err := a.tryHost(ctx, pool, images, first, chose); err != nil {
 			return err
 		}
@@ -102,6 +104,30 @@ func (a *app) try(ctx context.Context, images []string) error {
 	}
 	a.tryNext(pool, first, lentSmall)
 	return nil
+}
+
+// placeOnceListed is placement's answer, asked again while the pool's
+// authority has just started and its machines may not have listed their
+// boxes yet (computeapi.RunTargetList.Filling, a minute at most).
+func (a *app) placeOnceListed(ctx context.Context, cp *client.Client) error {
+	for said := false; ; {
+		l, err := computeclient.RunTargets(ctx, cp, false) // before placement: not filling here makes its answer final
+		if err != nil {
+			return err
+		}
+		if _, err = computeclient.PlaceBox(ctx, cp, computeclient.BoxWant{}); !l.Filling || !api.IsCode(err, api.CodeUnavailable) {
+			return err
+		}
+		if !said {
+			said = true
+			a.say("waiting up to a minute for the pool's machines to list what they share")
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(tryListedPoll):
+		}
+	}
 }
 
 // trySandbox makes a sandbox, runs tryArgv in it and removes it: removed

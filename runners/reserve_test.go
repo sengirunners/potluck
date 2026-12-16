@@ -120,6 +120,52 @@ func TestSecondLostJobOfASettledRerunIsClosed(t *testing.T) {
 	}
 }
 
+// The same, but the second job ends while a try of the first's re-run item
+// is being applied, past its read of the run's lost jobs: that try closes the
+// first and succeeds, and the item is applied again for the second, which is
+// closed too, never left ended, and nothing is re-run.
+func TestLostJobEndedWhileItsRerunAppliesIsClosed(t *testing.T) {
+	f := pinned(t, "a", "b")
+	ctx := context.Background()
+	f.gh.mu.Lock()
+	f.gh.attempt[860] = 3
+	f.gh.mu.Unlock()
+	f.serveOn(t, 9861, 860, "a")
+	f.serveOn(t, 9862, 860, "b")
+	f.started(t, 9861, 860, "acme/app", "potluck-9861")
+	f.started(t, 9862, 860, "acme/app", "potluck-9862")
+	eventually(t, "the starts applied", func() bool { return f.svc.Undone(ctx) == 0 })
+	f.takeBack(t, 9861)
+	f.takeBack(t, 9862)
+	eventually(t, "both losses recorded", func() bool {
+		f.svc.Watch(ctx)
+		jobs := f.jobs(t)
+		return jobs[9861].State == "lost" && jobs[9862].State == "lost"
+	})
+	f.runIs(860, "completed")
+	// The re-run's read of run 860 waits at a gate: the try has read the
+	// run's lost jobs (9861 ended, 9862 running) when 9862 ends.
+	gate := make(chan struct{})
+	f.gh.mu.Lock()
+	f.gh.gate, f.gh.gateOn, f.gh.waiting = gate, "/actions/runs/860", 0
+	f.gh.mu.Unlock()
+	f.deliver(t, "workflow_job", endEvent(9861, 860, "acme/app", "failure", 3, "pool:sa"))
+	eventually(t, "a try of the re-run at its run read", func() bool { f.gh.mu.Lock(); defer f.gh.mu.Unlock(); return f.gh.waiting == 1 })
+	f.deliver(t, "workflow_job", endEvent(9862, 860, "acme/app", "failure", 3, "pool:sb"))
+	eventually(t, "9862 ended", func() bool { return strings.Contains(f.jobs(t)[9862].Why, "GitHub failed it") })
+	f.gh.mu.Lock()
+	f.gh.gate = nil
+	f.gh.mu.Unlock()
+	close(gate)
+	eventually(t, "both closed", func() bool {
+		jobs := f.jobs(t)
+		return strings.Contains(jobs[9861].Why, "attempt 3 of 3") && strings.Contains(jobs[9862].Why, "attempt 3 of 3") && f.svc.Undone(ctx) == 0
+	})
+	if got := f.reruns(); len(got) != 0 {
+		t.Errorf("re-runs past the last attempt: %v", got)
+	}
+}
+
 // A re-run is of one attempt's lost jobs. A job lost on attempt 1 whose re-run
 // item is still backing off (GitHub did not answer) is not part of attempt
 // 2's: attempt 2's one lost job is re-run alone, not with the run's failed

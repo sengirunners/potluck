@@ -1,6 +1,7 @@
 package vmhost
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -76,6 +77,8 @@ type record struct {
 	Warm                    bool        // a warm box no acquire has taken yet (warm.go): no handle on the wire
 	Seal                    bool        // released with seal while ready: its build volumes are that release's to seal (volume_seal.go)
 	Keep                    []string    // that release's keep: all its build volumes keep when sealed (volume_keep.go)
+	Rules                   string      // a Tart box: why it may reach an address this Mac gained since it booted ("": it may not; softnetwatch.go)
+	Answered                bool        // its acquire answered its handle but could not write progress ready (progress.go)
 
 	asOf time.Time // never stored: the instant a spend is counted to while no End says (stamp)
 }
@@ -186,6 +189,26 @@ func (s store) scan(bad func(path string)) []record {
 	return out
 }
 
+// withKey is the records whose Key is key. A file that does not name the key is
+// not parsed: a reader that wants one key's records (progress) must not pay
+// for parsing every kept record.
+func (s store) withKey(key string) []record {
+	want, err := json.Marshal(key)
+	if err != nil {
+		return nil
+	}
+	needle := append([]byte(`"Key":`), want...) // save writes compact JSON, so a record of key holds this
+	ps, _ := filepath.Glob(filepath.Join(s.dir, "runs", "*.json"))
+	var out []record
+	for _, p := range ps {
+		var r record
+		if b, err := os.ReadFile(p); err == nil && bytes.Contains(b, needle) && json.Unmarshal(b, &r) == nil && r.Key == key {
+			out = append(out, r)
+		}
+	}
+	return out
+}
+
 // setAsideTorn renames a file that is no record to <name>.torn when it was
 // written before this host last started: an unclean shutdown can leave a
 // record just saved empty, and the VM it named ended with the host. A count
@@ -285,6 +308,17 @@ func (s store) locked(f func() error) error {
 // create makes the state directory, for the driver's entry point: the one
 // place a missing directory is a first run, not a removal.
 func (s store) create() error { return os.MkdirAll(s.dir, 0o700) }
+
+// mkdirUnder makes dir and its parents below the state directory stateDir,
+// never the state directory itself (create makes that): a supervisor still
+// running after the owner removed the directory must find it gone, not
+// recreate it. Where locked cannot be used, this is its rule.
+func mkdirUnder(stateDir, dir string, perm os.FileMode) error {
+	if _, err := os.Stat(stateDir); err != nil {
+		return fmt.Errorf("state directory: %w", err)
+	}
+	return os.MkdirAll(dir, perm)
+}
 
 func flocked(path string, f func() error) error {
 	l, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)

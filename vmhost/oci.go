@@ -293,6 +293,11 @@ func (o ociCLI) cacheArgs(image string) ([]string, error) {
 // on 127.0.0.53) is unreachable from a box by design.
 var ociDefaultDNS = []string{"1.1.1.1", "8.8.8.8"}
 
+// OCIDefaultDNS is ociDefaultDNS for a short box made outside the driver
+// (hostprobe's check that a box on the filtered network gets out), so it
+// resolves as a box does.
+func OCIDefaultDNS() []string { return append([]string(nil), ociDefaultDNS...) }
+
 // ociDNSMax is how many nameservers a resolver reads (glibc's and musl's MAXNS).
 const ociDNSMax = 3
 
@@ -397,7 +402,7 @@ func (o ociCLI) resolvConf(vm string) (string, error) {
 	if !filepath.IsAbs(p) || strings.ContainsAny(p, ",=\"\n") || filepath.Base(p) != vm+".conf" {
 		return "", fmt.Errorf("state_dir %q, vm %q: a --mount source must be an absolute path without , = or \"", o.stateDir, vm)
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	if err := mkdirUnder(o.stateDir, dir, 0o700); err != nil {
 		return "", err
 	}
 	tmp, err := os.CreateTemp(dir, ".tmp-*")

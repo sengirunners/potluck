@@ -596,6 +596,9 @@ func Check(ctx context.Context, run Runner, o ShareOptions) (ShareResult, error)
 	var pull func(image string) []string
 	// held: the engine already holds this exact pin, so share takes it without a pull.
 	var held func(image string) bool
+	// reach: a short box of the image on Potluck's filtered network gets
+	// out (boxreach.go); only boxes on that network have it.
+	var reach func(image string) string
 	if o.NetMbitSet && layer.Name != "oci" { // never accepted and ignored (zm-eakh.12.53)
 		return res, &hostsetup.OptionError{Flag: "net-mbit", Err: fmt.Errorf("--net-mbit is for the oci layer: it caps downloads on Potluck's own network %s, which a %s box is not on (a %s box is a full VM on its layer's own network: shape that yourself)",
 			BoxNet, layer.Name, layer.Name)}
@@ -674,6 +677,13 @@ func Check(ctx context.Context, run Runner, o ShareOptions) (ShareResult, error)
 			base["oci_network"] = network
 		}
 		res.Network = network
+		if IsBoxNet(network) {
+			names := currentBoxNet
+			if network == LegacyBoxNet {
+				names = legacyBoxNet
+			}
+			reach = func(im string) string { return boxReach(ctx, run, cli, rt, im, names) }
+		}
 		if err := kataDockerGuard(layer, res.Docker, rt, network); err != nil {
 			return res, err
 		}
@@ -984,6 +994,11 @@ func Check(ctx context.Context, run Runner, o ShareOptions) (ShareResult, error)
 			}
 		}
 		res.Images = pulled
+	}
+	if reach != nil && len(res.Images) > 0 { // reported, never a refusal: conformance decides
+		if p := reach(res.Images[0]); p != "" {
+			res.Notes = append(res.Notes, p)
+		}
 	}
 	// A named OCI network's filter is unreadable: it binds only once a mail
 	// check really passed, not when every one was a SKIP.

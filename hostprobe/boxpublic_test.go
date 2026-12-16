@@ -149,6 +149,59 @@ func TestDetectBoxPublic(t *testing.T) {
 	}
 }
 
+// The scripts earlier releases installed block while their table is in
+// place: a host that has not run the root line since an update is told its
+// unit is an older version that blocks now and can leave boxes unprotected
+// after a firewall reset, with the root line that updates it, never that
+// boxes are not kept from the router; share's root line updates it too.
+// Each earlier script is kept in testdata and is in the list doctor knows
+// them by, and the current one is not.
+func TestBoxPublicOlderScripts(t *testing.T) {
+	files, err := filepath.Glob("testdata/boxpublic-older/*.sh")
+	if err != nil || len(files) != len(boxPublicOlder) {
+		t.Fatalf("%d older scripts kept for %d known: %v", len(files), len(boxPublicOlder), err)
+	}
+	if olderPublicScript(boxPublicScript) {
+		t.Fatal("the current script is listed as an older one")
+	}
+	for _, f := range files {
+		b, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !olderPublicScript(string(b)) || string(b) == boxPublicScript {
+			t.Errorf("%s is not an older script doctor knows", f)
+			continue
+		}
+		for _, n := range []boxNetNames{currentBoxNet, legacyBoxNet} {
+			t.Run(n.Net+"/"+filepath.Base(f), func(t *testing.T) {
+				f2, run := publicHost(n, "active", string(b), publicUnitText(n))
+				l, _ := Detect(context.Background(), run, f2, "").Layer("oci")
+				warn := strings.Join(l.Warnings, "\n")
+				if !l.PublicBlock || l.PublicProblem != "" || !slices.Equal(l.PublicSteps, n.publicSteps(testPublicKept)) ||
+					!strings.Contains(warn, "runs an older version of its script: it keeps a box from the router in front of this machine at its public address now, but after a firewall reset it can leave boxes unprotected") ||
+					!strings.Contains(warn, RootCommand(n.publicSteps(testPublicKept))) || strings.Contains(warn, "is not kept") {
+					t.Fatalf("block %v problem %q steps %d warnings %q", l.PublicBlock, l.PublicProblem, len(l.PublicSteps), l.Warnings)
+				}
+				r := Detect(context.Background(), run, f2, "")
+				if steps := (ShareOptions{Report: r, Layer: "oci", RunnerDir: "/home/runner"}).RootSteps(); !slices.Contains(steps, "systemctl restart "+n.publicUnit()) {
+					t.Errorf("share of runner boxes leaves the older script as it is: root line\n%s", strings.Join(steps, "\n"))
+				}
+			})
+		}
+	}
+	// An older script that is not stopped or not under this unit file blocks
+	// nothing doctor can vouch for.
+	b, _ := os.ReadFile(files[0])
+	for name, tc := range map[string]struct{ state, unit string }{"stopped": {"inactive", publicUnitText(currentBoxNet)}, "another unit file": {"active", "[Unit]\n"}} {
+		f2, run := publicHost(currentBoxNet, tc.state, string(b), tc.unit)
+		l, _ := Detect(context.Background(), run, f2, "").Layer("oci")
+		if l.PublicBlock || l.PublicProblem == "" {
+			t.Errorf("%s: block %v problem %q", name, l.PublicBlock, l.PublicProblem)
+		}
+	}
+}
+
 // A machine with no network yet gets the public unit in the same root line
 // that makes it; share's root line adds it to a network made before it,
 // when its boxes use the network, and doctor's does not (its warning has it).
@@ -377,6 +430,95 @@ func TestBoxPublicScriptFollowsTheKeptFile(t *testing.T) {
 	write([]byte("not the driver's"))
 	time.Sleep(2500 * time.Millisecond)
 	wait("198.51.100.9\n203.0.113.7\n")
+}
+
+// An "nft flush ruleset" takes the table and its addresses while the stamp
+// still lists them (zm-e4u3.27.1): the running script puts both back within
+// a second or two, not at its next 15 s reload. When the kept file does not
+// check at that moment, the stamp goes, so the driver starts no box, until
+// the file checks again.
+func TestBoxPublicScriptReloadsAFlushedTableAtOnce(t *testing.T) {
+	for _, b := range []string{"sh", "awk", "head", "paste", "mktemp", "sleep"} {
+		if _, err := exec.LookPath(b); err != nil {
+			t.Skipf("no %s here", b)
+		}
+	}
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "bin")
+	if err := os.Mkdir(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// nft keeps one fact, whether the table is there (NFT_TABLE), and logs
+	// each load and each set of addresses.
+	nft := `#!/bin/sh
+case $1 in
+-f)
+	in=$(cat)
+	case $in in *"add table"*) : >"$NFT_TABLE"; echo load >>"$NFT_LOG" ;; esac
+	case $in in *"add element"*) [ -e "$NFT_TABLE" ] || exit 1; echo addrs >>"$NFT_LOG" ;; esac
+	;;
+list) [ -e "$NFT_TABLE" ] ;;
+esac
+`
+	for name, body := range map[string]string{"nft": nft, "timeout": "#!/bin/sh\nshift\nexec \"$@\"\n", "setpriv": fakeSetpriv} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file, st, table, log := filepath.Join(dir, "kept.json"), filepath.Join(dir, "run", BoxNet), filepath.Join(dir, "table"), filepath.Join(dir, "nft.log")
+	if err := os.WriteFile(file, keptFile("203.0.113.7"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	script := filepath.Join(dir, "potluck-box-public")
+	if err := os.WriteFile(script, []byte(boxPublicScript), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", script, BoxNet, BoxNetBridge, currentBoxNet.publicTable(), file, st, "1000:1000")
+	cmd.Env = []string{"PATH=" + bin + ":/usr/bin:/bin", "TMPDIR=" + dir, "NFT_TABLE=" + table, "NFT_LOG=" + log}
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _ = cmd.Wait() })
+	// wait: within the time, nft has been given want and the stamp is stamp
+	// ("": none).
+	wait := func(want, stamp string, within time.Duration) {
+		t.Helper()
+		for end := time.Now().Add(within); time.Now().Before(end); time.Sleep(100 * time.Millisecond) {
+			b, _ := os.ReadFile(log)
+			s, _ := os.ReadFile(st)
+			if string(b) == want && string(s) == stamp {
+				return
+			}
+		}
+		b, _ := os.ReadFile(log)
+		s, _ := os.ReadFile(st)
+		t.Fatalf("nft given %q and stamp %q within %s, want %q and %q", b, s, within, want, stamp)
+	}
+	wait("load\naddrs\n", "203.0.113.7\n", 5*time.Second)
+	time.Sleep(1500 * time.Millisecond) // a pass or two with the table there: nothing again
+	wait("load\naddrs\n", "203.0.113.7\n", time.Millisecond)
+	if err := os.Remove(table); err != nil { // the flush
+		t.Fatal(err)
+	}
+	wait("load\naddrs\nload\naddrs\n", "203.0.113.7\n", 3*time.Second)
+	// Flushed while the kept file does not check: the table, no addresses,
+	// no stamp; then the same address once the file checks again.
+	if err := os.WriteFile(file, []byte("not the driver's"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(1500 * time.Millisecond)
+	if err := os.Remove(table); err != nil {
+		t.Fatal(err)
+	}
+	wait("load\naddrs\nload\naddrs\nload\n", "", 3*time.Second)
+	tmp := file + ".new"
+	if err := os.WriteFile(tmp, keptFile("203.0.113.7"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, file); err != nil {
+		t.Fatal(err)
+	}
+	wait("load\naddrs\nload\naddrs\nload\naddrs\n", "203.0.113.7\n", 3*time.Second)
 }
 
 // The script reads the kept file as a uid:gid it is given, never root's,

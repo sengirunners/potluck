@@ -235,7 +235,7 @@ func onePerStateDir(ts []computeapi.RunTarget, keep func(computeapi.RunTarget) b
 	var out []computeapi.RunTarget
 	seen := map[string]bool{}
 	for _, t := range ts {
-		if t.Kind != "box" || t.Host != "" || t.Config["vm"] != "oci" || !keep(t) || seen[t.Config["state_dir"]] {
+		if t.Kind != "box" || t.Elsewhere() || t.Config["vm"] != "oci" || !keep(t) || seen[t.Config["state_dir"]] {
 			continue
 		}
 		seen[t.Config["state_dir"]] = true

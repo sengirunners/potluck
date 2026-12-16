@@ -40,7 +40,7 @@ const ociKeptDeadman = `vm=$1; bin=$2; shift 2; exec 3<&0
 wait $p; s=$?; kill $g 2>/dev/null; exit $s`
 
 // CloneKept creates the container with HOME on its own volume, the image's
-// HOME (its HOME variable, else /root for root, else /home/<user>).
+// HOME (imageHome: oci_home.go).
 func (o ociCLI) CloneKept(image, vm string, cpu, memory int) error {
 	var err error
 	o, err = o.outerVolumeEngine()
@@ -122,29 +122,6 @@ func imageEnv(env []string, key string) (v string, ok bool) {
 		}
 	}
 	return v, ok
-}
-
-// imageHome reads the image's HOME from its config.
-func (o ociCLI) imageHome(image string) (string, error) {
-	u, env, err := o.imageConfig(image)
-	if err != nil {
-		return "", err
-	}
-	user, _, _ := strings.Cut(u, ":")
-	home, _ := imageEnv(env, "HOME")
-	switch {
-	case home != "":
-	case user == "" || user == "root" || user == "0":
-		home = "/root"
-	case strings.Trim(user, "0123456789") == "":
-		return "", fmt.Errorf("image %s runs as uid %s with no HOME: %s cannot tell where to keep its home", image, user, kitconfig.Program)
-	default:
-		home = "/home/" + user
-	}
-	if !path.IsAbs(home) || path.Clean(home) != home || home == "/" || strings.ContainsAny(home, ",=\"\n") {
-		return "", fmt.Errorf("image %s's HOME %q is not a plain absolute path", image, home)
-	}
-	return home, nil
 }
 
 var (

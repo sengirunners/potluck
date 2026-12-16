@@ -38,7 +38,7 @@ func TestLend(t *testing.T) {
 	failed := box("down", "", "linux", 4, 2, []string{"x"}, nil)
 	failed.Error = "driver did not answer"
 	remote := box("far", "", "linux", 8, 2, []string{"y"}, nil)
-	remote.RunTarget.Host = "other"
+	remote.Host, remote.HostBinding = "other", "far" // another machine's, as a list off the wire has it
 	run := box("ci", "", "linux", 8, 2, nil, nil)
 	run.Kind = "run"
 	got = Lend([]computeapi.RunTargetView{

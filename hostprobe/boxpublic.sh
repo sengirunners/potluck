@@ -119,9 +119,17 @@ i=0
 while :; do
 	sleep 1
 	i=$((i + 1))
-	# The table again every 15 s (a flushed ruleset comes back), the
-	# addresses each second they change.
-	if [ $((i % 15)) = 0 ]; then
+	# The table at once when its set is gone: an "nft flush ruleset" (as
+	# Debian's nftables unit does on restart) takes the table and the
+	# addresses with it, so STAMP goes first, and the driver starts no box
+	# until the addresses are back, even when FILE does not check now. Again
+	# every 15 s (a chain's rule removed); the addresses each second they
+	# change.
+	if ! nft list set ip "$tbl" public >/dev/null 2>&1; then
+		last=
+		rm -f "$stamp"
+		load && apply again
+	elif [ $((i % 15)) = 0 ]; then
 		load && apply again
 	else
 		apply

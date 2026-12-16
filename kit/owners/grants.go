@@ -9,12 +9,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/authz"
+	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/core"
 	"github.com/sengirunners/potluck/kit/store"
 )
@@ -89,7 +91,81 @@ func (s *Service) Grant(ctx context.Context, sub *authz.Subject, req api.GitHubG
 	// The newer ask wins over one still queued: drop that first, so a worker
 	// holding it cannot make it over this one (makeQueued claims the row).
 	s.dequeueGrant(ctx, p.ID, area, loginArg(req.Owner))
-	return s.putGrant(ctx, s.d.Store.Registry(), api.ProjectRef{ID: p.ID, Slug: p.Slug}, area, rel, acc, sub.Address)
+	g, err := s.putGrant(ctx, s.d.Store.Registry(), api.ProjectRef{ID: p.ID, Slug: p.Slug}, area, rel, acc, sub.Address)
+	if err != nil {
+		return g, err
+	}
+	// The answer says when an owner's removal or lowering still holds the
+	// person back: this grant does not undo it (zm-eakh.12.23.28).
+	return g, s.addCeilings(ctx, sub, p.ID, &g)
+}
+
+// addCeilings fills a user grant's Ceilings (the owners' ceilings on the
+// identities its account is or was, on objects sub administers) and its
+// Note. An org's grant names nobody: it gets none.
+func (s *Service) addCeilings(ctx context.Context, sub *authz.Subject, pid string, g *api.GitHubGrant) error {
+	if g.Kind != KindUser {
+		return nil
+	}
+	var err error
+	if g.Ceilings, err = s.d.Projects.AccountCeilings(ctx, sub, g.Account, pid); err != nil || len(g.Ceilings) == 0 {
+		return err
+	}
+	rel, err := authz.ParseRelation(g.Role)
+	if err != nil {
+		return err
+	}
+	linked, err := s.joinsAs(ctx, g.Account)
+	if err != nil {
+		return err
+	}
+	var who string // the identity name its joins use ("" for a new one)
+	if linked != "" {
+		id, err := s.d.Projects.Identity(ctx, linked)
+		if err != nil {
+			return err
+		}
+		who = id.Name
+	}
+	got, err := s.d.Projects.JoinCap(ctx, who, g.Account, pid, g.Area, rel)
+	if err != nil || got == rel {
+		return err
+	}
+	g.Note = ceilingNote(*g, rel)
+	return nil
+}
+
+// ceilingNote is GitHubGrant.Note for user grant g of rel, whose joins an
+// owner's ceiling holds below rel (JoinCap): each ceiling sub was shown
+// (g.Ceilings) that does so, that g does not undo it, and that an owner
+// can by a grant to the identity itself. The command names no role: the
+// owner picks it. "" when none of the ceilings shown holds g's joins
+// below rel (what does is on an object sub does not administer, and is
+// not named to it).
+func ceilingNote(g api.GitHubGrant, rel authz.Relation) string {
+	var held []string
+	for _, c := range g.Ceilings {
+		cr := authz.None
+		if c.Role != "" {
+			cr = authz.Relation(c.Role)
+		}
+		// A ceiling caps a join it covers: one on the join's area or on
+		// the whole project, and every one for a whole-project join.
+		if authz.Max(cr, rel) == cr || (c.Area != "" && g.Area != "" && c.Area != g.Area) {
+			continue
+		}
+		if c.Role == "" {
+			held = append(held, fmt.Sprintf("an owner removed %s from %s", c.Identity, c.Project+areaSuffix(c.Area)))
+		} else {
+			held = append(held, fmt.Sprintf("an owner lowered %s to %s in %s", c.Identity, c.Role, c.Project+areaSuffix(c.Area)))
+		}
+	}
+	if len(held) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("@%s's joins through this grant get less than %s: %s. This GitHub grant does not undo that. "+
+		"A project owner can, by granting that identity itself a role (not @%s): %s",
+		g.Login, rel, strings.Join(held, "; "), g.Login, config.Command("grant", "<identity>", "<role>", "<project[/area]>"))
 }
 
 // grantable is the account a grant to login goes to: the owner cache's if
@@ -254,11 +330,8 @@ func (s *Service) handleGrants(r *http.Request) (any, error) {
 		return nil, err
 	}
 	rows.Close()
-	for i, g := range out.Grants {
-		if g.Kind != KindUser {
-			continue
-		}
-		if out.Grants[i].Ceilings, err = s.d.Projects.AccountCeilings(r.Context(), sub, g.Account, p.ID); err != nil {
+	for i := range out.Grants {
+		if err := s.addCeilings(r.Context(), sub, p.ID, &out.Grants[i]); err != nil {
 			return nil, err
 		}
 	}

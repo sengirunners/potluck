@@ -136,7 +136,9 @@ on this Mac stops it that nothing here fixes, which comes first, with no button
 testing for this Mac's macOS does not come first: the steps before it that do not need it (installing Potluck and
 Tart) are offered, and it stops only the steps after it. `view.invite_later` is that a step still to come takes an
 invite: an invite from a `potluck://` link is kept for it while the field is hidden. A blocked check with nothing to
-run shows its words and no button of its own. A `do` with `url` opens that page in the
+run shows its words and no button of its own. When no driver answers for anything this Mac shares, the window says
+Potluck can't reach it, never that the Mac is lending; while a person has paused or is winding down lending, the
+heading stays theirs. A `do` with `url` opens that page in the
 browser (only an `https` page, or the `file://` URL of an installed app). A `do` with `args` runs potluck with them;
 when it has `invite_args`, an invite field shows above the button, and with something pasted there the app runs those
 arguments instead (they end in `--invite-stdin`, [hosts.md](hosts.md#stages-and-the-setup-checklist)) and writes what was pasted and a newline to

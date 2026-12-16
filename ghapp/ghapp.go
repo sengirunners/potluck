@@ -62,7 +62,8 @@ type Client struct {
 	tokens map[string]*tokEntry // installation|repo|permissions
 	// pruneAt is the size of tokens at which a new entry sweeps it again.
 	pruneAt int
-	rates   map[int64]rate // installation -> its last known API budget
+	rates   map[int64]rate   // installation -> its last known API budget
+	minted  map[int64]uint64 // installation -> how many tokens GitHub has minted for it
 
 	sleepFn func(context.Context, time.Duration) error
 }
@@ -474,7 +475,22 @@ func (c *Client) cachedToken(ctx context.Context, installation int64, repo strin
 		return "", fmt.Errorf("github POST %s: response has no token", path)
 	}
 	e.tok, e.exp = r.Token, r.ExpiresAt
+	c.mu.Lock()
+	if c.minted == nil {
+		c.minted = map[int64]uint64{}
+	}
+	c.minted[installation]++
+	c.mu.Unlock()
 	return e.tok, nil
+}
+
+// Minted is how many tokens GitHub has minted for installation so far: a
+// call that raised it got GitHub's word that the installation is there and
+// accepts the App, which a cached token does not say.
+func (c *Client) Minted(installation int64) uint64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.minted[installation]
 }
 
 // minPruneAt is how many cached entries the token map holds before a new one

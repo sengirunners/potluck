@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/kit/api"
@@ -19,17 +20,18 @@ import (
 // command's plan, or a direct call to the API, meets it too. A forced
 // removal leaves those sandboxes to run until their lease ends, out of their
 // members' reach (their size, bound in the pool's project.toml, goes with it).
-func (s *Service) refuseLive(ctx context.Context, _ *sql.Tx, id string, opts project.RemoveOptions) error {
+func (s *Service) refuseLive(ctx context.Context, _ *sql.Tx, target project.RemoveTarget, opts project.RemoveOptions) error {
+	id := target.ID
 	// An acquire in progress has no row yet, and a box it makes after the
 	// removal has none to be found by: hold each binding's lock while counting,
 	// and refuse when one is taken.
-	for _, name := range s.bindingNames(id) {
+	for _, name := range s.bindingNames(id, rt.RunTargetsIn(target.Section("run_targets"))) {
 		unlock, ok := s.tryLock(id, name)
 		if !ok {
 			if opts.Force {
 				continue // the caller chose to leave what is running
 			}
-			return api.Errorf(api.CodeConflict, "a sandbox is being made in pool %s (size %s)", s.d.Projects.Slug(id), name).
+			return api.Errorf(api.CodeConflict, "a sandbox is being made in pool %s (size %s)", target.Slug, name).
 				WithHint("try again in a moment")
 		}
 		defer unlock()
@@ -48,17 +50,27 @@ func (s *Service) refuseLive(ctx context.Context, _ *sql.Tx, id string, opts pro
 	if l.stopped > 0 {
 		what += fmt.Sprintf(" (%d stopped, with its disk kept)", l.stopped)
 	}
-	return api.Errorf(api.CodeConflict, "%s still in pool %s", what, s.d.Projects.Slug(id)).
+	return api.Errorf(api.CodeConflict, "%s still in pool %s", what, target.Slug).
 		WithHint("end them first (the member who made each uses sandbox rm), or remove the pool with force: they then run until their lease ends, out of their members' reach")
 }
 
 // bindingNames are the names of the bindings project id's sandboxes run on:
-// its own and this machine's machine-level ones shared with it.
-func (s *Service) bindingNames(id string) []string {
+// its own (own, read from its project.toml) and this machine's machine-level
+// ones shared with it, and every binding of id whose lock was ever taken. own
+// was read before Registry.Remove's transaction (refuseLive runs in it and
+// never asks the registry), so a size bound since is missing from it; an
+// acquire on that size has taken its lock, and the lock's name is here.
+func (s *Service) bindingNames(id string, own []computeapi.RunTarget) []string {
 	var names []string
-	for _, b := range rt.ProjectTargets(s.d.Projects, id) {
+	for _, b := range own {
 		names = append(names, b.Name)
 	}
+	s.acquireMu.Range(func(k, _ any) bool {
+		if name, ok := strings.CutPrefix(k.(string), id+"/"); ok {
+			names = append(names, name)
+		}
+		return true
+	})
 	s.host.mu.Lock()
 	ts, err := s.hostBindings()
 	s.host.mu.Unlock()

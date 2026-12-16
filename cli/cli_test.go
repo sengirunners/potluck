@@ -193,11 +193,11 @@ var hostCodeRe = regexp.MustCompile(`potluck host '([^']+)'`)
 // runs commands in the foreground and in the background, lists it and
 // removes it; B stops sharing and leaves.
 func TestQuickStartAcrossTwoMachines(t *testing.T) {
-	oldBeat, oldRunner, oldDetect, oldDriver := teamlink.BeatEvery, shareRunner, detectHost, shareDriver
+	oldRunner, oldDetect, oldDriver := shareRunner, detectHost, shareDriver
 	t.Cleanup(func() {
-		teamlink.BeatEvery, shareRunner, detectHost, shareDriver = oldBeat, oldRunner, oldDetect, oldDriver
+		shareRunner, detectHost, shareDriver = oldRunner, oldDetect, oldDriver
 	})
-	teamlink.BeatEvery = time.Hour // B beats by hand, below
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // B beats by hand, below
 	var ran []string
 	shareRunner = runnerFunc(func(_ context.Context, name string, args ...string) (hostprobe.Result, error) {
 		ran = append(ran, name+" "+strings.Join(args, " "))

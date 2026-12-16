@@ -42,6 +42,7 @@ func TestMemberFollowsTheSuccessorItsHomeNamed(t *testing.T) {
 	silent := teamlink.HomeSilentAfter
 	teamlink.HomeSilentAfter = 0 // a stopped home is followed at its first silent beat
 	t.Cleanup(func() { teamlink.HomeSilentAfter = silent })
+	t.Setenv(config.MachineEnv, "shell-name") // the shell's name for this machine reaches none of the homes (startHome)
 	ctx := context.Background()
 	tn := tailnettest.New()
 	miniID := tailnettest.Identity{NodeID: "nMINI", NodeKey: "nodekey:mini", Login: "judy@example.com", Host: "mini"}
@@ -255,9 +256,12 @@ type homeDaemon struct {
 
 // startHome serves a daemon wired with tailnet and teamlink alone on home,
 // its node on tn as id and up; setup runs on its teamlink before it starts.
-// stop stops it (and is the test's cleanup too).
+// stop stops it (and is the test's cleanup too). The home is named as on a
+// machine whose environment names none: a set MachineEnv wins over the name a
+// restored home last ran as, and so over its node's name and address.
 func startHome(t *testing.T, tn *tailnettest.Net, home, machine, human string, id tailnettest.Identity, setup func(*teamlink.Service)) homeDaemon {
 	t.Helper()
+	t.Setenv(config.MachineEnv, "")
 	cfg, err := config.LoadFrom(home)
 	if err != nil {
 		t.Fatal(err)

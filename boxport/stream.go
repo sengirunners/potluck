@@ -100,21 +100,28 @@ func Stream(port int, sock *os.File, command Command) error {
 }
 
 // streamScript is the relay inside the box: its input and output are the
-// stream, argument 1 the port. It gives the port 20 s to take its
-// connection and writes the ready byte once it has, and then carries each
-// direction in a process of its own, so one that stands still does not hold
-// the other. When the stream's input ends, what it carried is the port's,
-// the port is told no more comes, and the port's peer has 10 s to end its
-// side. When the peer ends, the relay does. The process that carries the
-// input ends too once the other is gone. A peer that stopped reading while
-// the caller's bytes wait for it holds the relay until it reads again, ends
-// its side or the box ends: the end of the input is behind those bytes.
+// stream, argument 1 the port. It gives the port 20 s to take its connection
+// and writes the ready byte once it has (Perl's timed connect says yes on
+// macOS to one that timed out, so it asks for the peer). A peer that sent
+// bytes and reset the connection at once is gone by then, but its bytes can
+// still be read: those make the port ready too, and follow the ready byte.
+// That read never waits, as a connection that timed out has none. The relay
+// then carries each direction in a process of its own, so one that stands
+// still does not hold the other. When the stream's input ends, what it carried
+// is the port's, the port is told no more comes, and the port's peer has 10 s
+// to end its side. When the peer ends, the relay does. The process that
+// carries the input ends too once the other is gone. A peer that stopped
+// reading while the caller's bytes wait for it holds the relay until it reads
+// again, ends its side or the box ends: the end of the input is behind those
+// bytes.
 const streamScript = `
 use strict; use warnings; use IO::Socket::INET; use IO::Select;
 my $s = IO::Socket::INET->new(PeerAddr=>'127.0.0.1', PeerPort=>$ARGV[0], Proto=>'tcp', Timeout=>20) or exit 1;
+my $first = "";
+if (!defined getpeername($s)) { $s->blocking(0); sysread($s,$first,65536) or exit 1; $s->blocking(1) }
 binmode(STDIN); binmode(STDOUT);
 sub put { my($fh,$b)=@_; my $o=0; my $n=length $b; while($o<$n){ my $w=syswrite($fh,$b,$n-$o,$o); if(!defined $w){ next if $!{EINTR}; return 0 } $o+=$w } 1 }
-put(\*STDOUT,"1") or exit 1;
+put(\*STDOUT,"1$first") or exit 1;
 my $me = $$;
 $SIG{CHLD} = sub { alarm 10 };
 my $pid = fork(); exit 1 unless defined $pid;

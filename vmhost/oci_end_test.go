@@ -186,11 +186,28 @@ func TestOCIExecInReleasedBoxIsNotOOM(t *testing.T) {
 	fakeInspect(t, dir, vm, false, false, 137, 512<<20) // what a SIGKILLed container shows
 	st := store{m["state_dir"]}
 	id := h[strings.LastIndex(h, "/")+1:]
+	started, gate := filepath.Join(t.TempDir(), "started"), filepath.Join(t.TempDir(), "gate")
+	recorded := make(chan error, 1)
 	go func() { // released while the command runs, as release records it before it ends the container
-		time.Sleep(300 * time.Millisecond)
-		_, _ = st.update(id, func(r *record) error { r.State, r.End = stReleased, time.Now().UTC(); return nil })
+		deadline := time.Now().Add(30 * time.Second)
+		for _, serr := os.Stat(started); serr != nil; _, serr = os.Stat(started) {
+			if time.Now().After(deadline) {
+				recorded <- errors.New("the command never started")
+				return
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		_, err := st.update(id, func(r *record) error { r.State, r.End = stReleased, time.Now().UTC(); return nil })
+		if err == nil {
+			err = os.WriteFile(gate, nil, 0o600) // only now may the command end
+		}
+		recorded <- err
 	}()
-	_, err := call(t, m, "exec", h, map[string]any{"argv": []string{"sh", "-c", "sleep 1; exit 137"}})
+	script := fmt.Sprintf("touch %q; while [ ! -e %q ]; do sleep 0.02; done; exit 137", started, gate)
+	_, err := call(t, m, "exec", h, map[string]any{"argv": []string{"sh", "-c", script}})
+	if rerr := <-recorded; rerr != nil {
+		t.Fatalf("recording the release: %v", rerr)
+	}
 	if code(err) != "conflict" || strings.Contains(err.Error(), "memory") || !strings.Contains(err.Error(), "released") {
 		t.Errorf("exec cut by a release: %v", err)
 	}

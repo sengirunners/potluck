@@ -409,7 +409,7 @@ func TestUninstallWindowKeepsAskingForTart(t *testing.T) {
 				t.Fatalf("%s: %d %+v %+v", asked, code, p.Remove, p.View)
 			}
 			a, code := l.uninstallJSON(p.Remove.Args[2:]...)
-			if code == 0 || len(a.Done) != 0 || !l.exists(m.home) || !strings.Contains(a.View.Lead, "deselect the Tart option") || !strings.Contains(a.Error, "run potluck uninstall "+asked+" --no-sudo again") || len(f.deleted) != 0 {
+			if code == 0 || len(a.Done) != 0 || !l.exists(m.home) || !strings.Contains(a.View.Lead, "whether something else still uses it") || !strings.Contains(a.View.Lead, "deselect the Tart option") || !strings.Contains(a.Error, "run potluck uninstall "+asked+" --no-sudo again") || len(f.deleted) != 0 {
 				t.Fatalf("%s: %d %+v", asked, code, a)
 			}
 			off, code := l.uninstallJSON(p.View.Choice.Args[2:]...)
@@ -497,5 +497,24 @@ func TestUninstallViewSaysWhyItStopped(t *testing.T) {
 			t.Errorf("%v: %+v", c.err, v)
 		}
 		plainWords(t, uninstallAnswer{View: v, Left: []string{"x"}})
+	}
+}
+
+// A run stopped by a Tart it cannot read says why once, in the step it names,
+// not again after "did not finish".
+func TestUninstallUnreadTartSaysWhyOnce(t *testing.T) {
+	l := newLender(t)
+	m := startMachine(t, tailnettest.New(), "mini", "judy@example.com")
+	t.Setenv(EnvHome, m.home)
+	f := l.lenderTart(m.home)
+	f.broken = true
+	out, code := l.uninstall("", "--yes", "--no-sudo", "--with-tart")
+	if code == 0 {
+		t.Fatalf("exit 0:\n%s", out)
+	}
+	for _, line := range strings.Split(out, "\n") {
+		if strings.Contains(line, "did not finish") && strings.Count(line, "tart list exited 1") != 1 {
+			t.Errorf("the reason is not said once: %q", line)
+		}
 	}
 }

@@ -222,3 +222,55 @@ func TestTakeOpsSkipsAGoneRemote(t *testing.T) {
 		t.Fatalf("after a join: %d rows, %d ran", n, len(ran))
 	}
 }
+
+// A BlankOnAck op that runs longer than its kind's Keep stays in Took while
+// it runs (else the authority sends its payload again), and its report is
+// aged from when it finished, not from when it was taken: it goes out, and
+// is dropped unsent only once Keep has passed since it finished
+// (zm-eakh.12.5.10.12).
+func TestBlankOnAckKeepCountsFromFinish(t *testing.T) {
+	ctx := context.Background()
+	p := ids.New()
+	s := opsService(t, p, nil)
+	started, release := make(chan struct{}), make(chan struct{})
+	s.RegisterOp("secret", OpHandler{BlankOnAck: true, Keep: time.Minute, ReportWithin: time.Hour,
+		Run: func(context.Context, string, api.MachineOp) (json.RawMessage, error) {
+			close(started)
+			<-release
+			return json.RawMessage(`"token"`), nil
+		}})
+	s.TakeOps(ctx, p, []api.MachineOp{{ID: "long", Kind: "secret"}})
+	<-started
+	// Taken longer ago than Keep, still running.
+	if _, err := s.d.Store.Registry().ExecContext(ctx, `UPDATE team_ops_run SET created = ? WHERE id = 'long'`, store.Millis(time.Now().Add(-2*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if reps, _ := s.OpReports(ctx, p); len(reps) != 0 {
+		t.Fatalf("reports for a running op: %+v", reps)
+	}
+	if got := s.TookOps(ctx, p); len(got) != 1 || got[0] != "long" {
+		t.Fatalf("TookOps with a running BlankOnAck op older than Keep: %v", got)
+	}
+	close(release)
+	s.WaitOps()
+	// Finished just now: its report goes out.
+	if reps, finals := s.OpReports(ctx, p); len(reps) != 1 || len(finals) != 1 || string(reps[0].Payload) != `"token"` {
+		t.Fatalf("the report of an op that ran longer than Keep: %+v %v", reps, finals)
+	}
+	if got := s.TookOps(ctx, p); len(got) != 1 || got[0] != "long" {
+		t.Fatalf("TookOps before its report was taken: %v", got)
+	}
+	// Unsent for Keep after it finished: dropped and blanked.
+	if _, err := s.d.Store.Registry().ExecContext(ctx, `UPDATE team_ops_run SET finished = ? WHERE id = 'long'`, store.Millis(time.Now().Add(-2*time.Minute))); err != nil {
+		t.Fatal(err)
+	}
+	if reps, finals := s.OpReports(ctx, p); len(reps) != 0 || len(finals) != 0 {
+		t.Fatalf("a report unsent for Keep after its op finished: %+v %v", reps, finals)
+	}
+	if _, report, _, acked := runRow(t, s, "long"); report != "" || !acked {
+		t.Fatalf("the dropped record: report %q acked %v", report, acked)
+	}
+	if got := s.TookOps(ctx, p); len(got) != 0 {
+		t.Fatalf("TookOps after the report was dropped: %v", got)
+	}
+}

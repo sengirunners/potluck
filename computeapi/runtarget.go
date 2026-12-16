@@ -54,6 +54,12 @@ type RunTarget struct {
 	HostProject string `json:"-"`
 }
 
+// Elsewhere says another machine serves the binding (a member's advert at a
+// team authority). Ask this, not Host: in a RunTargetView decoded off the
+// wire, RunTargetView.Host takes the "host" key and RunTarget.Host stays
+// empty.
+func (t RunTarget) Elsewhere() bool { return t.HostBinding != "" }
+
 // HostRunTarget is a machine-level box binding in $ZM_HOME/run_targets.toml
 // (SPEC 20 "Across machines"): a binding the machine's owner shares with the
 // listed team projects (the authorities' project ids), advertised to each
@@ -328,6 +334,12 @@ func (c RunTargetClass) CannotIsolate(who string) string {
 type RunTargetList struct {
 	Project string          `json:"project"`
 	Targets []RunTargetView `json:"targets"`
+	// Filling says the list may still be short: the project's authority
+	// started moments ago and keeps its hosts' adverts in memory only, so
+	// a host that has not beaten since is missing from Targets for now. A
+	// target missing from a filling list is not listed yet (NotListedYet),
+	// not gone.
+	Filling bool `json:"filling,omitempty"`
 }
 
 // BindRunTargetRequest is POST /v0/run_targets.
@@ -339,8 +351,10 @@ type BindRunTargetRequest struct {
 	Setup bool `json:"setup,omitempty"`
 	// Host binds Target as a machine-level box binding in
 	// $ZM_HOME/run_targets.toml instead of the project's project.toml,
-	// shared with the team projects in Share: each a project id, or the slug
-	// of a team project this machine is in (stored as its id).
+	// shared with the team projects in Share: each the slug of a team
+	// project this machine is in (stored as its id), or a project id this
+	// machine knows: one of its own projects, a join it records, or an id
+	// bound to an authority's key. Any other id is refused (join first).
 	Host  bool     `json:"host,omitempty"`
 	Share []string `json:"share,omitempty"`
 }

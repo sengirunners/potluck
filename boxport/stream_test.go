@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -70,12 +71,18 @@ func TestStreamPairEndsAreNotInherited(t *testing.T) {
 // ready byte.
 func streamTo(t *testing.T, port int) net.Conn {
 	t.Helper()
+	return streamWith(t, port, here)
+}
+
+// streamWith is streamTo with the relay started by command.
+func streamWith(t *testing.T, port int, command boxport.Command) net.Conn {
+	t.Helper()
 	mine, theirs, err := boxport.StreamPair()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { mine.Close() })
-	err = boxport.Stream(port, theirs, here)
+	err = boxport.Stream(port, theirs, command)
 	theirs.Close()
 	if err != nil {
 		t.Fatal(err)
@@ -173,6 +180,72 @@ func TestStreamNotReadyWithoutAListener(t *testing.T) {
 	_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
 	if b, err := io.ReadAll(c); err != nil || len(b) != 0 {
 		t.Fatalf("read %q, %v; want the end and no byte", b, err)
+	}
+}
+
+// slowPeername makes the relay's Perl stop where it asks for the port's peer:
+// it makes the file reached, and goes on once the file reset is there.
+const slowPeername = `package SlowPeername;
+BEGIN {
+  *CORE::GLOBAL::getpeername = sub (*) {
+    open(my $f, '>', "$ENV{SLOW_DIR}/reached") or die; close $f;
+    for (1..1000) { last if -e "$ENV{SLOW_DIR}/reset"; select(undef,undef,undef,0.01) }
+    return CORE::getpeername($_[0]);
+  };
+}
+1;
+`
+
+// A peer that answers and resets the connection before the relay asks for it
+// still gets its bytes to the caller; one that resets without a byte is no
+// ready port.
+func TestStreamDeliversWhatAPeerSentBeforeItsReset(t *testing.T) {
+	t.Parallel()
+	for _, sent := range []string{"bye", ""} {
+		t.Run("sent "+strconv.Quote(sent), func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "SlowPeername.pm"), []byte(slowPeername), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			l, port := listen(t)
+			c := streamWith(t, port, func(in io.Reader, out, errout io.Writer, argv ...string) *exec.Cmd {
+				argv = append([]string{argv[0], "-I" + dir, "-MSlowPeername"}, argv[1:]...)
+				cmd := here(in, out, errout, argv...)
+				cmd.Env = append(os.Environ(), "SLOW_DIR="+dir)
+				return cmd
+			})
+			peer, err := l.Accept()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer peer.Close()
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				if _, err := os.Stat(filepath.Join(dir, "reached")); err == nil {
+					break
+				} else if time.Now().After(deadline) {
+					t.Fatal("the relay never asked for the port's peer")
+				}
+			}
+			if _, err := io.WriteString(peer, sent); err != nil {
+				t.Fatal(err)
+			}
+			if err := peer.(*net.TCPConn).SetLinger(0); err != nil { // its close resets the connection
+				t.Fatal(err)
+			}
+			peer.Close()
+			if err := os.WriteFile(filepath.Join(dir, "reset"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := boxport.StreamReady(c, 10*time.Second); (err == nil) != (sent != "") {
+				t.Fatalf("ready: %v", err)
+			}
+			_ = c.SetReadDeadline(time.Now().Add(10 * time.Second))
+			if b, err := io.ReadAll(c); err != nil || string(b) != sent {
+				t.Fatalf("read %q, %v; want %q and the end", b, err, sent)
+			}
+		})
 	}
 }
 

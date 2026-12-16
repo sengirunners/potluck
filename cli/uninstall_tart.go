@@ -65,6 +65,9 @@ type tartPart struct {
 	place tartpin.Place
 	app   tartpin.Record
 	ours  bool // the tart.app at place is Potluck's, app
+	// appErr is why the tart.app at place could not be read, so that whether it
+	// is Potluck's is not known (tartpin.ErrUnread).
+	appErr error
 	// unfinished is that an earlier removal of it was interrupted.
 	unfinished bool
 	// strays are the images Potluck pulled that no Tart here can delete.
@@ -81,14 +84,14 @@ func (a *app) readTartPart(ctx context.Context, home string, keepHome bool, wait
 	if t.place, err = tartPlace(); err != nil {
 		return nil, err
 	}
-	t.app, t.ours = t.place.Installed()
+	t.app, t.ours, t.appErr = t.place.Installed()
 	t.unfinished = t.place.Unfinished()
 	cli := vmhost.FindTart(tartSearch()).Path
 	t.leave = hostprobe.TartLeaveAt(cli, home, keepHome, func(ctx context.Context) (hostprobe.Served, error) { return othersServed(ctx, home) })
 	t.leave.OnlyDir = t.leave.OnlyDir && !tartUsedElsewhere(t.place, home)
 	if cli == "" {
 		t.strays = t.leave.Pulled()
-		if !t.ours && !t.unfinished && len(t.strays) == 0 {
+		if !t.ours && t.appErr == nil && !t.unfinished && len(t.strays) == 0 {
 			return nil, nil
 		}
 	}
@@ -148,6 +151,9 @@ func (t *tartPart) takesApp() bool {
 func (t *tartPart) unread(scope tartScope) error {
 	if t == nil {
 		return nil
+	}
+	if t.appErr != nil && scope == tartAll {
+		return t.appErr
 	}
 	err := t.err
 	if err == nil {
@@ -285,8 +291,10 @@ func (t *tartPart) offers(scope tartScope) string {
 // the terminal and in the app's words ("": neither stays).
 func (t *tartPart) kept() (why, plain string) {
 	switch {
-	case t == nil, !t.ours && t.err == errNoTart:
+	case t == nil, !t.ours && t.appErr == nil && t.err == errNoTart:
 		return "", ""
+	case t.appErr != nil:
+		return "tart.app could not be read (" + oneLineErr(t.appErr) + ")", "Potluck couldn't read the Tart app, so it was left"
 	case t.err != nil:
 		return "what Tart holds could not be read (" + oneLineErr(t.err) + ")", "Potluck couldn't read what is in it"
 	case t.now.Unread != nil:
@@ -443,7 +451,7 @@ func (p uninstallPlan) tartSteps(a *app, f uninstallFlags, note func(string, ...
 			id: tartReadStep, will: "Check what Tart holds", did: "Checked what Tart holds",
 			plan: "read what Tart holds (it could not be read: " + oneLineErr(unread) + ")",
 			do: func(context.Context) error {
-				return fmt.Errorf("%w: "+orWithoutTart, unread)
+				return errors.New(orWithoutTart) // the plan, which the step is shown by, holds why
 			},
 		}}
 	}
@@ -523,6 +531,11 @@ func (p uninstallPlan) tartSteps(a *app, f uninstallFlags, note func(string, ...
 				if tartLeft(err, note) {
 					*p.said = "Removed Tart, which Potluck installed"
 					*p.kept = tartFolderStays
+					return nil
+				}
+				if errors.Is(err, tartpin.ErrUnread) {
+					note("%s stays: %v", attach.Tilde(t.place.App()), err)
+					*p.kept = "Tart: it could not be read"
 					return nil
 				}
 				if errors.Is(err, tartpin.ErrNotOurs) {

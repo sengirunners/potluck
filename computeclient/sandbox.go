@@ -134,6 +134,9 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 		}
 	}
 	switch {
+	case len(boxes) == 0 && l.Filling: // the machines that share them may not have listed them yet
+		return nil, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "no machine in this pool has listed a sandbox it shares yet: the pool's authority has just started").
+			WithHint(computeapi.FillingHint)}
 	case len(boxes) == 0 && len(public) == 0 && len(lacking) > 0:
 		return nil, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "no box run target here lends the %s template image (%s): %s", w.Template, tmpl, strings.Join(lacking, ", ")).
 			WithHint("a box's owner lends it beside the default by running " + config.PotluckCommand("host") + " again")}
@@ -204,7 +207,14 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 			for i, s := range sizes {
 				sizes[i] = placement.Quote(s)
 			}
-			return nil, &NoTarget{Err: err.WithHint(fmt.Sprintf("no box here is size %q; the sizes here: %s", w.Size, strings.Join(sizes, ", ")))}
+			hint := fmt.Sprintf("no box here is size %q; the sizes here: %s", w.Size, strings.Join(sizes, ", "))
+			if l.Filling {
+				hint += "; more may be listed soon: " + computeapi.FillingHint
+			}
+			return nil, &NoTarget{Err: err.WithHint(hint)}
+		}
+		if l.Filling { // one that fits may not have listed itself yet
+			err = err.WithHint(computeapi.FillingHint)
 		}
 		return nil, &NoTarget{Err: err}
 	}

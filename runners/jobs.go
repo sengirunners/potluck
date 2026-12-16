@@ -146,6 +146,7 @@ type item struct {
 	body            []byte
 	tries, fails    int
 	received, job   int64
+	gen             int64 // runners_inbox.gen when taken
 }
 
 // serves reports whether it serves a job.
@@ -180,7 +181,7 @@ func (s *Service) drain(ctx context.Context, lane int) {
 func (s *Service) next(ctx context.Context, lane int) (item, bool) {
 	s.flight.Lock()
 	defer s.flight.Unlock()
-	rows, err := s.db().QueryContext(ctx, `SELECT delivery, event, body, attempts, fails, received FROM runners_inbox
+	rows, err := s.db().QueryContext(ctx, `SELECT delivery, event, body, attempts, fails, received, gen FROM runners_inbox
 		WHERE done = 0 AND lane = ? AND next_at <= ? ORDER BY attempts > 0, received LIMIT 64`, lane, s.now().UnixNano())
 	if err != nil {
 		return item{}, false
@@ -188,7 +189,7 @@ func (s *Service) next(ctx context.Context, lane int) (item, bool) {
 	defer rows.Close()
 	for rows.Next() {
 		var it item
-		if rows.Scan(&it.delivery, &it.event, &it.body, &it.tries, &it.fails, &it.received) != nil || s.taking[lane][it.delivery] {
+		if rows.Scan(&it.delivery, &it.event, &it.body, &it.tries, &it.fails, &it.received, &it.gen) != nil || s.taking[lane][it.delivery] {
 			continue
 		}
 		it.job = jobOf(it.event, it.body)
@@ -229,10 +230,12 @@ type waitErr struct {
 
 func (e *waitErr) Error() string { return e.why }
 
-// settle records a delivery's outcome: done, or its next try.
+// settle records a delivery's outcome: done, or its next try. An item whose
+// gen moved while it was applied (what it acts on changed after it read it)
+// is never done here: it stays due and is applied again.
 func (s *Service) settle(ctx context.Context, lane int, it item, err error) {
 	if err == nil {
-		_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET done = 1, body = x'' WHERE delivery = ?`, it.delivery)
+		_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET done = 1, body = x'' WHERE delivery = ? AND gen = ?`, it.delivery, it.gen)
 		return
 	}
 	now := s.now()
@@ -271,8 +274,8 @@ func (s *Service) settle(ctx context.Context, lane int, it item, err error) {
 			s.rerunDropped(ctx, it, fmt.Sprintf("GitHub did not take the re-run in %d tries: %s", it.fails, oneLine(err.Error())))
 		}
 	}
-	_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET attempts = ?, fails = ?, next_at = ?, done = ? WHERE delivery = ?`,
-		it.tries, it.fails, now.Add(gap).UnixNano(), done, it.delivery)
+	_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET attempts = ?, fails = ?, next_at = ?, done = CASE WHEN gen = ? THEN ? ELSE 0 END WHERE delivery = ?`,
+		it.tries, it.fails, now.Add(gap).UnixNano(), it.gen, done, it.delivery)
 }
 
 // giveUp fails a job still to be served, saying why.

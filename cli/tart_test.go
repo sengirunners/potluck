@@ -169,7 +169,7 @@ func TestTartInstallUpgradesItsOwnCopy(t *testing.T) {
 	if code != 0 || !a.Installed || a.Replaced != "0.9.0" || a.Version != "1.0.0" {
 		t.Fatalf("upgrade: exit %d: %s", code, out)
 	}
-	if rec, ok := m.place.Installed(); !ok || rec.Version != "1.0.0" {
+	if rec, ok, _ := m.place.Installed(); !ok || rec.Version != "1.0.0" {
 		t.Fatalf("record %+v %v", rec, ok)
 	}
 }
@@ -207,7 +207,7 @@ func TestTartInstallReportsTheTartFoundFirst(t *testing.T) {
 		if code != 0 || a.Installed || !a.AlreadyPresent || a.Path != m.other || m.downloads != 0 || len(a.Notes) != 1 {
 			t.Fatalf("Potluck's %s: exit %d, %d downloads: %s", version, code, m.downloads, out)
 		}
-		if rec, ok := m.place.Installed(); !ok || rec.Version != version {
+		if rec, ok, _ := m.place.Installed(); !ok || rec.Version != version {
 			t.Fatalf("Potluck's %s became %+v %v", version, rec, ok)
 		}
 	}

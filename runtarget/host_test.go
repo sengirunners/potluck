@@ -79,6 +79,8 @@ func TestHostBindingShare(t *testing.T) {
 	ctx := context.Background()
 	orchid, acme := ids.New(), ids.New() // team projects (by id) this host lends to
 	owner := client.WithHandler(dm.SocketHandler())
+	svc.JoinForTest(orchid, "orchid")
+	svc.JoinForTest(acme, "acme")
 	if _, err := computeclient.BindRunTarget(ctx, owner, computeapi.BindRunTargetRequest{Host: true, Share: []string{orchid, acme}, Target: computeapi.RunTarget{
 		Name: "sandbox", Driver: "ref", Kind: "box", Isolation: "ephemeral", Images: []string{refPin}}}); err != nil {
 		t.Fatal(err)
@@ -90,7 +92,7 @@ func TestHostBindingShare(t *testing.T) {
 	if info, err := os.Stat(filepath.Join(home, runtarget.HostFile)); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("file: %v %v", info, err)
 	}
-	if l, err := computeclient.HostRunTargets(ctx, owner); err != nil || len(l.Targets) != 1 || l.Targets[0].Shared[0] != orchid {
+	if l, err := computeclient.HostRunTargets(ctx, owner); err != nil || len(l.Targets) != 1 || l.Targets[0].Shared[0] != "orchid" { // shown by the slug it was joined under
 		t.Fatalf("host list: %+v %v", l, err)
 	}
 	// A token holder lists nothing machine-level.
@@ -360,6 +362,33 @@ func (rp *relayPair) acquire(t *testing.T, req string, ttl int) computeapi.RunTa
 		t.Fatal(err)
 	}
 	return h
+}
+
+// An acquire that fails in the daemon itself (an error that is no
+// *api.Error: here the relay's queue) answers the machine's owner on the
+// socket with its text, never "internal error" alone; a pool member still
+// gets only "internal error", since the text may name this machine's paths.
+func TestAcquireDaemonFaultSaysWhy(t *testing.T) {
+	rp := newRelayPair(t)
+	ctx := context.Background()
+	rp.svc.FakeHost(rp.project, "lender", rp.svc.HostAdverts(ctx, rp.project), func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) {
+		return nil, errors.New("queue the op: database is locked")
+	})
+	req := computeapi.AcquireRunTargetRequest{RequestID: "r1", TTLS: 60}
+	_, err := computeclient.AcquireRunTarget(ctx, rp.owner, lent, req)
+	if code(err) != api.CodeInternal || !strings.Contains(err.Error(), "database is locked") {
+		t.Errorf("the owner's acquire: %v, want internal naming the relay's failure", err)
+	}
+	tok, err := rp.owner.MintToken(ctx, api.MintTokenRequest{As: "ana", Project: "acme", Role: "member"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ana := client.WithHandler(rp.dm.Handler)
+	ana.Token, ana.Project, ana.ProjectFrom = tok.Secret, "acme", "flag"
+	req.RequestID = "r2"
+	if _, err := computeclient.AcquireRunTarget(ctx, ana, lent, req); code(err) != api.CodeInternal || strings.Contains(err.Error(), "database is locked") {
+		t.Errorf("a member's acquire: %v, want internal without the daemon's text", err)
+	}
 }
 
 func (rp *relayPair) status(h computeapi.RunTargetHandle) (string, error) {

@@ -496,7 +496,9 @@ func TestHostOldEmptyLedgerNeedsNoJoins(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := bareHost(t, home)
-	if _, err := computeclient.BindRunTarget(context.Background(), h.owner, computeapi.BindRunTargetRequest{Host: true, Share: []string{ids.New()}, Target: sandboxBox}); err != nil {
+	p := ids.New()
+	h.svc.JoinForTest(p, "acme") // in memory only: the joins are still not loaded
+	if _, err := computeclient.BindRunTarget(context.Background(), h.owner, computeapi.BindRunTargetRequest{Host: true, Share: []string{p}, Target: sandboxBox}); err != nil {
 		t.Fatalf("bind with an old empty ledger and no joins loaded: %v", err)
 	}
 	if b, _ := os.ReadFile(ledger); !strings.Contains(string(b), `"version":2`) {

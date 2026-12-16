@@ -15,7 +15,7 @@ func (e *credentialDeliveryError) Error() string {
 }
 func (e *credentialDeliveryError) Unwrap() error { return e.cause }
 
-func spawnAgentTask(ctx context.Context, box daemonBox, timing *jobTiming, argv []string, name, value string, timeoutS int, key string) (string, error) {
+func spawnAgentTask(ctx context.Context, box daemonBox, timing *jobTiming, argv []string, name, value string, timeoutS int, key string, starting func()) (string, error) {
 	step := time.Now()
 	if name != "" {
 		_, err := computeclient.SetRunTargetSecrets(ctx, box.c, box.target, box.id, protocol.BoxSecretsArgs{Secrets: map[string]string{name: value}})
@@ -26,5 +26,6 @@ func spawnAgentTask(ctx context.Context, box daemonBox, timing *jobTiming, argv 
 		step = time.Now()
 	}
 	defer timing.startStep("spawn", step)
+	starting()
 	return box.Spawn(ctx, argv, nil, timeoutS, key)
 }

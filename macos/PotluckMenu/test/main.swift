@@ -110,6 +110,8 @@ expect(onFailed.stands(on: shown(answerOf([check("updates", "unknown")]))) && on
 expect(!onFailed.stands(on: shown(answerOf([check("updates", "done")]))), "failure: a line's, done")
 let runFailed = SetupFailure(decodeDo(start), on: shown(answerOf([check("setup", "todo", start)], next: start)))
 expect(!runFailed.stands(on: shown(answerOf([check("setup", "blocked", tart)], next: tart))), "failure: its check has changed and says why itself")
+let cutOff = #"{"id":"setup","state":"blocked","detail":"x","no_reason":true,"do":\#(tart)}"#
+expect(runFailed.stands(on: shown(answerOf([cutOff], next: tart))), "failure: a setup cut off says no reason of its own")
 let offFailed = SetupFailure(decodeDo(tart), on: shown(answerOf([check("login", "done")], rows: [row(tart)])))
 expect(offFailed.id == nil && offFailed.stands(on: shown(answerOf([], rows: [row(tart)]))) && !offFailed.stands(on: shown(answerOf([]))), "failure: an action no check has follows itself")
 

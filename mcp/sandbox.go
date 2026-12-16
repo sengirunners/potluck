@@ -174,11 +174,11 @@ func SandboxTools(tb *Toolbox) {
 			return nil, err
 		}
 		// The daemon stops a persistent box (keeping its disk) and refuses any
-		// other, which stop would destroy. Its refusal's hint names the CLI,
-		// so an agent gets the tools' names instead.
+		// other, which stop would destroy. That refusal's hint names the CLI,
+		// so an agent gets the tools' names instead; any other keeps its own.
 		ans, err := computeclient.StopRunTarget(ctx, c, t, id)
 		var ae *api.Error
-		if errors.As(err, &ae) && ae.Code == api.CodeBadRequest {
+		if computeapi.IsNotPersistent(err) && errors.As(err, &ae) {
 			return nil, ae.WithHint("sandbox_delete ends it; sandbox_create with persist: true makes a sandbox that stops and starts")
 		}
 		return ans, err

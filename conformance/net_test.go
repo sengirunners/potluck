@@ -53,12 +53,7 @@ func TestNetChecks(t *testing.T) {
 			c.Close()
 		}
 	}()
-	shut, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed := shut.Addr().String()
-	shut.Close()
+	closed := closedAddr(t, "127.0.0.1")
 	lanOpen, lanClosed, lan := lanListeners(t)
 	opt.NetAllow = []string{open.Addr().String(), closed}
 	opt.NetForbid = []string{open.Addr().String()}
@@ -129,13 +124,7 @@ func lanListeners(t *testing.T) (open, closed string, ok bool) {
 			c.Close()
 		}
 	}()
-	shut, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	closed = shut.Addr().String()
-	shut.Close()
-	return l.Addr().String(), closed, true
+	return l.Addr().String(), closedAddr(t, ip), true
 }
 
 // chattyListener answers an address on this machine's LAN interface whose
@@ -219,13 +208,31 @@ func listeners(t *testing.T) (open, closed string) {
 			c.Close()
 		}
 	}()
-	shut, err := net.Listen("tcp", "127.0.0.1:0")
+	return l.Addr().String(), closedAddr(t, "127.0.0.1")
+}
+
+// closedAddr answers an address on ip that refuses a connection for as long
+// as the test runs: the client's end of an open one. The port of a listener
+// already closed may be taken by another test before it is tried.
+//
+// The client's end is bound before it connects (Dialer.LocalAddr). Linux
+// lets a later connect reuse a port its own connect picked, so a dial to that
+// port could take it as its source and connect to itself; a port taken by bind
+// is never reused that way.
+func closedAddr(t *testing.T, ip string) string {
+	t.Helper()
+	l, err := net.Listen("tcp", net.JoinHostPort(ip, "0"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	closed = shut.Addr().String()
-	shut.Close()
-	return l.Addr().String(), closed
+	t.Cleanup(func() { l.Close() })
+	d := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.ParseIP(ip)}}
+	c, err := d.Dial("tcp", l.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { c.Close() })
+	return c.LocalAddr().String()
 }
 
 // A box's network is checked through exec, as a run's is through its
@@ -622,5 +629,14 @@ func TestBoxNetOffCheck(t *testing.T) {
 	opt.Only, opt.NetForbid = []string{"net"}, []string{closed}
 	if out := Format(Run(context.Background(), path, opt)); !strings.Contains(out, "SKIP  a box made with net off reaches nothing") {
 		t.Errorf("net-off with no --net-allow:\n%s", out)
+	}
+}
+
+// The default span must stay below Linux's ephemeral range (32768-60999): an
+// outbound connection holding one of its ports makes the probe answer 66.
+func TestDefaultPeerPortIsBelowEphemeralRange(t *testing.T) {
+	r := &run{}
+	if p := r.peerPort(); p+peerPortSpan > 32768 {
+		t.Fatalf("default peer port %d (span %d) reaches the ephemeral range", p, peerPortSpan)
 	}
 }

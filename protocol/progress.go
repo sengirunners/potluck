@@ -23,7 +23,8 @@ const (
 	// AcquireReady: the acquire made its resource; an acquire with the same
 	// request_id answers its handle.
 	AcquireReady = "ready"
-	// AcquireFailed: the acquire was refused or failed and holds nothing.
+	// AcquireFailed: the acquire was refused or failed, and nothing made
+	// under its key stands (a driver says starting while something does).
 	AcquireFailed = "failed"
 	// AcquireCancelled: cancel stopped it and nothing is held. An acquire
 	// with the same request_id answers conflict and makes nothing.

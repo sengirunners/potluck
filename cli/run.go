@@ -65,6 +65,9 @@ type boxJobOptions struct {
 	// room is how long the acquire waits while every machine that fits has
 	// no room now (--wait; roomwait); 0 fails at once.
 	room time.Duration
+	// roomNote, when set, is said once before the first line of the wait
+	// for room (what the task checks only after the wait).
+	roomNote string
 	// under is the project's directory in the checkout ("" its top) when a
 	// layer is mounted there by default: run's command runs there, beside it.
 	under         string
@@ -173,7 +176,18 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 	}
 	// areq comes back as the last ask sent it (ttl_s and self_renew as prep
 	// set them): the interrupt below asks it again, the same.
-	target, h, err := acquireRoom(ctx, roomWait(o.room, o.errw, o.p.name()), c, o.want, &areq, prep, o.base) // room.go
+	wait := roomWait(o.room, o.errw, o.p.name())
+	if say := wait.Say; say != nil && o.roomNote != "" {
+		noted := false
+		wait.Say = func(line string) {
+			if !noted {
+				noted = true
+				say(o.roomNote)
+			}
+			say(line)
+		}
+	}
+	target, h, err := acquireRoom(ctx, wait, c, o.want, &areq, prep, o.base) // room.go
 	r.Target = target
 	if err != nil && (target == "" || err == prepErr || computeclient.MadeNothing(err)) { // nothing was made: nothing to end
 		return r.stopped(ctx, err)

@@ -260,7 +260,8 @@ func (d *drv) start(handle string, raw json.RawMessage) (any, error) {
 		}
 		r.Starts++
 		starts = r.Starts
-		r.State, r.Why, r.TTL, r.Seg = stStarting, "", ttl, time.Now().UTC()
+		// Rules was the last life's rule watcher's (softnetwatch.go)
+		r.State, r.Why, r.Rules, r.TTL, r.Seg = stStarting, "", "", ttl, time.Now().UTC()
 		r.Config = d.rawConfig() // the binding as it is now (its slots, reclaim policy)
 		if err := d.st.save(r); err != nil {
 			return err

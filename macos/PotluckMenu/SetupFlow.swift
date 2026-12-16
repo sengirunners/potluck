@@ -105,11 +105,12 @@ struct SetupFailure {
     /// button is offered, or its check is as it was when pressed (whatever
     /// step is next, and whatever its button is by then). A check that has
     /// changed (done, going on, or stopped in a way it now says itself) ends
-    /// it; one that could not be read is no verdict.
+    /// it; one that could not be read, or that stopped with no reason of its
+    /// own, is no verdict.
     func stands(on s: SetupScreen) -> Bool {
         if s.offers.contains(where: { $0.sameAct(as: act) }) { return true }
         guard let id = id else { return false }
-        guard let c = s.checks.first(where: { $0.id == id }), c.state != "unknown" else { return true }
+        guard let c = s.checks.first(where: { $0.id == id }), c.state != "unknown", c.no_reason != true else { return true }
         return c.state == state
     }
 }

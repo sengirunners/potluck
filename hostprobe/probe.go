@@ -138,8 +138,10 @@ type Layer struct {
 	// PublicBlock (oci) is whether the network's public unit runs as
 	// Potluck installs it for this user (boxpublic.go), keeping a box on it
 	// from the router at this machine's public address; else PublicProblem
-	// says why and PublicSteps install it. Neither makes the network
-	// unusable: a box there gets what the network's filter gives it.
+	// says why and PublicSteps install it (PublicSteps with PublicBlock: it
+	// runs an earlier release's script, and they update it). Neither makes
+	// the network unusable: a box there gets what the network's filter
+	// gives it.
 	PublicBlock   bool     `json:"public_block,omitempty"`
 	PublicProblem string   `json:"public_problem,omitempty"`
 	PublicSteps   []string `json:"public_root_steps,omitempty"`

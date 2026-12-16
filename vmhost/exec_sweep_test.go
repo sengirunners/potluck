@@ -59,6 +59,25 @@ func TestExecOfAReadyBoxDoesNotSweep(t *testing.T) {
 	}
 }
 
+// A box still ready on record past its deadline (its supervisor has not
+// ended it yet) is refused as one whose time ran out, never as "ready, not
+// ready": the caller learns its lease lapsed.
+func TestExecOfABoxPastItsDeadlineSaysItsTimeRanOut(t *testing.T) {
+	_, m := readyFakeBox(t)
+	now := time.Now().UTC()
+	r := record{ID: "r0000000dead1", Kind: "box", State: stReady, Supervisor: os.Getpid(), Start: now.Add(-time.Hour),
+		RunStart: now.Add(-time.Hour), Deadline: now.Add(-time.Minute)}
+	r.Target, r.Key, r.Handle = m["target"], r.ID, "box:"+m["target"]+"/"+r.ID
+	st := store{m["state_dir"]}
+	if err := st.locked(func() error { return st.save(r) }); err != nil {
+		t.Fatal(err)
+	}
+	_, err := call(t, m, "exec", r.Handle, map[string]any{"argv": []string{"echo", "hi"}})
+	if code(err) != "conflict" || !strings.Contains(err.Error(), "time ran out") || strings.Contains(err.Error(), "not ready") {
+		t.Fatalf("exec in a ready box past its deadline: %v, want a conflict saying its time ran out", err)
+	}
+}
+
 // A box whose supervisor is gone is still found lost by the exec that meets
 // it: skipping the sweep is for a box that is running.
 func TestExecOfABoxWithoutSupervisorSweeps(t *testing.T) {

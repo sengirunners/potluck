@@ -204,10 +204,21 @@ func TestSetupFromNothing(t *testing.T) {
 	if !strings.Contains(r.out.String(), "\n    https://dash.cloudflare.com/argotunnel?") {
 		t.Errorf("login URL not shown:\n%s", r.out)
 	}
-	// Nothing under ~/.cloudflared: the certificate is in the setup's dir.
+	// Nothing under ~/.cloudflared: the login was written in the setup's
+	// dir, and is gone once the tunnel and its route exist; the tunnel's
+	// own credentials stay.
 	cert := filepath.Join(Dir(r.s.ZmHome), "home", ".cloudflared", "cert.pem")
-	if fi, err := os.Stat(cert); err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("cert %v %v", fi, err)
+	if !strings.Contains(r.out.String(), "logged in (certificate "+cert+", 0600") {
+		t.Errorf("login not written in the setup's dir:\n%s", r.out)
+	}
+	if _, err := os.Stat(cert); !os.IsNotExist(err) {
+		t.Fatalf("cloudflared's login is left after setup: %v", err)
+	}
+	if left := r.s.LeftoverLogin(); left != "" {
+		t.Fatalf("LeftoverLogin %q after a finished setup", left)
+	}
+	if fi, err := os.Stat(filepath.Join(Dir(r.s.ZmHome), "credentials.json")); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("credentials %v %v", fi, err)
 	}
 	st, _ := LoadState(r.s.ZmHome)
 	if st.TunnelID == "" || !st.Created || !st.Routed || len(st.EdgeSecret) != 32 || st.Listen != DefaultListen {
@@ -261,8 +272,9 @@ func TestSetupRejectsWrongLoginZoneBeforeMutations(t *testing.T) {
 	}
 }
 
-// A second run changes nothing in the account: no login, no new tunnel, the
-// same edge secret.
+// A second run changes nothing in the account: no new tunnel, the same edge
+// secret. It logs in again (the first run deleted its login), and deletes
+// that login too.
 func TestSetupRerunIsIdempotent(t *testing.T) {
 	r := newRig(t)
 	if err := r.s.Run(context.Background()); err != nil {
@@ -274,8 +286,11 @@ func TestSetupRerunIsIdempotent(t *testing.T) {
 		t.Fatalf("again: %v\n%s", err, r.out)
 	}
 	calls := r.calls(t)
-	if strings.Contains(calls, "login") || strings.Contains(calls, "create") || strings.Contains(calls, "token") {
-		t.Fatalf("a re-run logged in or created:\n%s", calls)
+	if !strings.Contains(calls, "tunnel login") || strings.Contains(calls, "create") || strings.Contains(calls, "token") {
+		t.Fatalf("a re-run did not log in, or created:\n%s", calls)
+	}
+	if left := r.s.LeftoverLogin(); left != "" {
+		t.Fatalf("a re-run left its login at %s", left)
 	}
 	st2, _ := LoadState(r.s.ZmHome)
 	if st2.TunnelID != st1.TunnelID || st2.EdgeSecret != st1.EdgeSecret || !st2.Created {
@@ -372,9 +387,17 @@ func TestSetupRollsBackTheLocalHalf(t *testing.T) {
 	if !st.Routed || !st.Created || st.TunnelID == "" {
 		t.Fatalf("state after a late failure %+v", st)
 	}
+	// The login stays for the re-run, and is named as left over.
+	if r.s.LeftoverLogin() != r.s.cert() {
+		t.Fatalf("LeftoverLogin %q after a stopped setup", r.s.LeftoverLogin())
+	}
 	r.sup.fail = false
+	os.Remove(filepath.Join(r.cfDir, "calls"))
 	if err := r.s.Run(context.Background()); err != nil {
 		t.Fatalf("re-run: %v", err)
+	}
+	if strings.Contains(r.calls(t), "login") || r.s.LeftoverLogin() != "" {
+		t.Fatalf("re-run: leftover %q, calls\n%s", r.s.LeftoverLogin(), r.calls(t))
 	}
 }
 
@@ -418,12 +441,28 @@ func TestRemove(t *testing.T) {
 	if err := r.s.Run(context.Background()); err != nil {
 		t.Fatal(err)
 	}
+	// Deleting the tunnel takes a login (setup deleted its own): a refused
+	// one deletes nothing and keeps the state for a re-run.
+	r.flag(t, "login_fail", true)
+	if err := r.s.Remove(context.Background(), false); err == nil || !strings.Contains(err.Error(), "cloudflared login") {
+		t.Fatalf("remove without a login: %v", err)
+	}
+	if strings.Contains(r.calls(t), "delete") {
+		t.Fatalf("deleted without a login:\n%s", r.calls(t))
+	}
+	if st, _ := LoadState(r.s.ZmHome); st.TunnelID == "" {
+		t.Fatalf("state after a failed remove %+v", st)
+	}
+	r.flag(t, "login_fail", false)
 	r.out.Reset()
 	if err := r.s.Remove(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	if r.zm.down != 1 || len(r.sup.installed) != 0 || !strings.Contains(r.calls(t), "delete -f 6f1d2c3b") {
+	if r.zm.down != 2 || len(r.sup.installed) != 0 || !strings.Contains(r.calls(t), "delete -f 6f1d2c3b") {
 		t.Fatalf("remove: down %d, services %v, calls\n%s", r.zm.down, r.sup.installed, r.calls(t))
+	}
+	if left := r.s.LeftoverLogin(); left != "" {
+		t.Fatalf("remove left its login at %s", left)
 	}
 	if !strings.Contains(r.out.String(), "delete the CNAME zm.example.com") {
 		t.Fatalf("no DNS step:\n%s", r.out)
@@ -443,11 +482,12 @@ func TestRemoveKeepsAReusedTunnel(t *testing.T) {
 		t.Fatal(err)
 	}
 	r.out.Reset()
+	os.Remove(filepath.Join(r.cfDir, "calls"))
 	if err := r.s.Remove(context.Background(), false); err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(r.calls(t), "delete") {
-		t.Fatalf("a reused tunnel was deleted:\n%s", r.calls(t))
+	if calls := r.calls(t); strings.Contains(calls, "delete") || strings.Contains(calls, "login") {
+		t.Fatalf("a reused tunnel was deleted, or remove logged in for nothing:\n%s", calls)
 	}
 	if r.zm.down != 1 || len(r.sup.installed) != 0 || !strings.Contains(r.out.String(), "kept tunnel zm-zm-example-com") || strings.Contains(r.out.String(), "delete the CNAME") {
 		t.Fatalf("remove of a reused tunnel: down %d, services %v\n%s", r.zm.down, r.sup.installed, r.out)
@@ -642,7 +682,7 @@ func TestExistingSetupKeepsItsNames(t *testing.T) {
 	dir := Dir(r.s.ZmHome)
 	os.MkdirAll(dir, 0o700)
 	old := State{Hostname: "zm.example.com", Name: "zm-zm-example-com", TunnelID: "old-id", Created: true, Routed: true,
-		Listen: DefaultListen, EdgeSecret: "0123456789abcdef0123456789abcdef", Label: LabelOld(r.s.ZmHome)}
+		Listen: DefaultListen, EdgeSecret: strings.Repeat("0123456789abcdef", 2), Label: LabelOld(r.s.ZmHome)}
 	b, _ := json.Marshal(old)
 	os.WriteFile(filepath.Join(dir, "state.json"), b, 0o600)
 	os.WriteFile(filepath.Join(dir, "credentials.json"), []byte("{}"), 0o600)

@@ -2,6 +2,7 @@ package teamlink
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
@@ -161,10 +163,43 @@ func (s *Service) client(target core.JoinTarget, extra http.Header) *http.Client
 // token.
 func (s *Service) finishJoin(ctx context.Context, req api.JoinRequest, red api.RedeemResponse, hc *http.Client, base, fingerprint, owner, via string, extra http.Header) (any, error) {
 	viaGitHub := owner != "" || (req.Code == "" && req.Project != "")
+	// One join or leave of an id at a time, a join from its checks to its
+	// save: the token and headers files are the id's, so a second join that
+	// wrote them and was then refused would remove the files of the one that
+	// was saved. The second sees the first's record and binding, and is
+	// refused before it writes anything, or (a later sign-in of the same
+	// member) gives the first's record its token.
+	unlock, err := s.lockJoin(ctx, red.Cap.Project)
+	if err != nil {
+		// A code's token is given back only once used: until then a second
+		// redeem of the code by this machine answers the same token, which
+		// may be the join this one waited for.
+		if viaGitHub {
+			cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+			_ = s.call(cctx, via, hc, http.MethodPost, base+"/v0/team/leave", red.Token, struct{}{}, nil)
+			cancel()
+		}
+		return nil, err
+	}
+	defer unlock()
+	// The id is held for joinLimit at most: a join whose home stops
+	// answering does not keep the next one waiting longer.
+	outer := ctx // Hooks.Joined's, once the id is unlocked
+	ctx, cancel := context.WithTimeout(ctx, joinLimit)
+	defer cancel()
 	old := s.ByName(red.Cap.Project)
+	if old != nil && viaGitHub && old.sameMember(red, via, fingerprint) {
+		res, taken, err := s.takeAdmission(ctx, old, req, red, hc, base)
+		if taken || err != nil {
+			return res, err
+		}
+	}
 	if old != nil && old.Snapshot().State == api.RemoteOK {
-		// The new token is not needed: it revokes itself.
-		_ = s.call(ctx, via, hc, http.MethodPost, base+"/v0/team/leave", red.Token, struct{}{}, nil)
+		// The new token is not needed: it revokes itself, unless it is the
+		// token the join here holds (the same code redeemed twice).
+		if !old.holds(red.Token) {
+			_ = s.call(ctx, via, hc, http.MethodPost, base+"/v0/team/leave", red.Token, struct{}{}, nil)
+		}
 		return nil, api.Errorf(api.CodeConflict, "this machine already joined %s", red.Cap.Slug).WithHint(config.Command("leave", red.Cap.Slug) + " first").
 			WithData(api.ProjectRef{ID: red.Cap.Project, Slug: red.Cap.Slug})
 	}
@@ -250,20 +285,8 @@ func (s *Service) finishJoin(ctx context.Context, req api.JoinRequest, red api.R
 	used = true
 	// 6. The member's checkouts: asked for, or found by the remote.
 	resp := api.JoinResponse{}
-	paths := req.Paths
-	if len(paths) == 0 && req.Cwd != "" {
-		if root := project.GitRoot(project.ExpandPath(req.Cwd)); root != "" {
-			if origin := project.NormalizeRemote(project.OriginURL(root)); origin != "" && slices.Contains(x.HeaderRemotes(), origin) {
-				paths = []string{root}
-				resp.Notes = append(resp.Notes, "recorded this checkout: "+root)
-			}
-		}
-	}
-	for i, pth := range paths {
-		if abs, err := filepath.Abs(project.ExpandPath(pth)); err == nil {
-			paths[i] = abs
-		}
-	}
+	paths, notes := x.checkouts(req)
+	resp.Notes = append(resp.Notes, notes...)
 	x.R.Paths = paths
 	if len(paths) == 0 {
 		resp.Notes = append(resp.Notes, "no checkout recorded: pass --path <dir>, or use --project "+red.Cap.Slug+" for writes")
@@ -272,14 +295,162 @@ func (s *Service) finishJoin(ctx context.Context, req api.JoinRequest, red api.R
 		return nil, err // the token goes back (used)
 	}
 	saved = true
+	unlock()
 	// 7. What the member sees: the layer above starts its copy and counts
 	// from it.
 	if s.Hooks.Joined != nil {
-		s.Hooks.Joined(ctx, x, &resp)
+		s.Hooks.Joined(outer, x, &resp)
 	}
 	snap := x.Snapshot()
 	resp.Remote = &snap
 	return resp, nil
+}
+
+// checkouts is the checkouts a join records: those req names, else the one
+// its cwd is in when x's project has that remote (and a note saying so).
+func (x *Remote) checkouts(req api.JoinRequest) (paths, notes []string) {
+	paths = slices.Clone(req.Paths)
+	if len(paths) == 0 && req.Cwd != "" {
+		if root := project.GitRoot(project.ExpandPath(req.Cwd)); root != "" {
+			if origin := project.NormalizeRemote(project.OriginURL(root)); origin != "" && slices.Contains(x.HeaderRemotes(), origin) {
+				paths = []string{root}
+				notes = append(notes, "recorded this checkout: "+root)
+			}
+		}
+	}
+	for i, pth := range paths {
+		if abs, err := filepath.Abs(project.ExpandPath(pth)); err == nil {
+			paths[i] = abs
+		}
+	}
+	return paths, notes
+}
+
+// sameMember is whether red admits the identity x is joined as, at x's
+// home. A GitHub admission of it ended x's token there: a home keeps one
+// token for an identity on a node.
+func (x *Remote) sameMember(red api.RedeemResponse, via, fingerprint string) bool {
+	r := x.Snapshot()
+	return r.State == api.RemoteOK && r.Identity == red.Identity && r.Fingerprint == fingerprint &&
+		cmp.Or(r.Via, api.ViaTailnet) == cmp.Or(via, api.ViaTailnet)
+}
+
+// takeAdmission gives x the token of a later GitHub admission of the same
+// member (red): two sign-ins for one project, both approved. taken is false
+// when x keeps its token, because the home refuses red's (the sign-ins
+// finished here in the other order, and x holds the later one), or when
+// x's access ended meanwhile. The caller holds the id (lockJoin).
+func (s *Service) takeAdmission(ctx context.Context, x *Remote, req api.JoinRequest, red api.RedeemResponse, hc *http.Client, base string) (res any, taken bool, err error) {
+	via, header := x.Snapshot().Via, "/v0/projects/"+red.Cap.Project
+	if s.tokenRefused(ctx, via, hc, base, red) {
+		return nil, false, nil
+	}
+	old, ok, err := s.swapToken(x, red.Token)
+	if err != nil {
+		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_ = s.call(cctx, via, hc, http.MethodPost, base+"/v0/team/leave", red.Token, struct{}{}, nil)
+		return nil, false, fmt.Errorf("the token file: %w", err)
+	}
+	if !ok {
+		return nil, false, nil
+	}
+	// The home ended the old token already, unless it keeps one per sign-in.
+	cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	_ = s.call(cctx, via, hc, http.MethodPost, base+"/v0/team/leave", old, struct{}{}, nil)
+	cancel()
+	// The new token's header moves the cap, the areas and the copy now.
+	_ = s.CallRemote(ctx, x, http.MethodGet, header, nil, nil)
+	resp := api.JoinResponse{Notes: []string{"this machine had already joined " + red.Cap.Slug + "; it now uses this sign-in's access"}}
+	paths, notes := x.checkouts(req)
+	resp.Notes = append(resp.Notes, notes...)
+	x.Mu.Lock()
+	all := slices.Clone(x.R.Paths)
+	for _, p := range paths {
+		if !slices.Contains(all, p) {
+			all = append(all, p)
+		}
+	}
+	x.R.Paths = all
+	x.Mu.Unlock()
+	if err := s.SaveRoleRemote(context.WithoutCancel(ctx), x); err != nil {
+		s.d.Log.Warn("team: save remote", "err", err)
+	}
+	snap := x.Snapshot()
+	resp.Remote = &snap
+	return resp, true, nil
+}
+
+// tokenRefused is whether the home answers that red's token is dead: a later
+// admission of the same member ended it. Only the home's own refusal says so;
+// with no answer the token is taken (the home admitted it, and most likely
+// last), so a caller swaps to red's token unless this is true.
+func (s *Service) tokenRefused(ctx context.Context, via string, hc *http.Client, base string, red api.RedeemResponse) bool {
+	err := s.call(ctx, via, hc, http.MethodGet, base+"/v0/projects/"+red.Cap.Project, red.Token, nil, nil)
+	return api.IsCode(err, api.CodeUnauthenticated)
+}
+
+// swapToken puts token in place of x's, in its file and in memory, and
+// answers the old one. The check, the file and the swap happen under x's
+// lock: a leave or a purge (both end x under it) comes wholly before (ok is
+// false and nothing changed) or wholly after (it takes token with it).
+func (s *Service) swapToken(x *Remote, token string) (old string, ok bool, err error) {
+	current := s.OwnsRoleRemote(x)
+	x.Mu.Lock()
+	defer x.Mu.Unlock()
+	if !current || x.Left || x.R.State != api.RemoteOK {
+		return "", false, nil
+	}
+	if err := WriteFileAtomic(s.TokenPath(x.R.Project.ID), []byte(token+"\n")); err != nil {
+		return "", false, err
+	}
+	old, x.Token = x.Token, token
+	x.Unauth = nil // the old token's refusals say nothing of this one
+	return old, true, nil
+}
+
+// joinLimit is the longest a join holds its project id (finishJoin) once
+// its home admitted it. Tests shorten it.
+var joinLimit = 2 * time.Minute
+
+// lockJoin waits until no other join or leave of project id is under way on
+// this daemon, then holds id until the returned unlock (which may be called more
+// than once). It gives up when ctx ends.
+func (s *Service) lockJoin(ctx context.Context, id string) (unlock func(), err error) {
+	for {
+		s.joinMu.Lock()
+		busy, ok := s.joining[id]
+		if !ok {
+			if s.joining == nil {
+				s.joining = map[string]chan struct{}{}
+			}
+			done := make(chan struct{})
+			s.joining[id] = done
+			s.joinMu.Unlock()
+			var once sync.Once
+			return func() {
+				once.Do(func() {
+					s.joinMu.Lock()
+					delete(s.joining, id)
+					s.joinMu.Unlock()
+					close(done)
+				})
+			}, nil
+		}
+		s.joinMu.Unlock()
+		select {
+		case <-busy:
+		case <-ctx.Done():
+			return nil, api.Errorf(api.CodeUnavailable, "another join or leave of project %s is finishing on this machine: %v", id, ctx.Err())
+		}
+	}
+}
+
+// holds is whether token is x's.
+func (x *Remote) holds(token string) bool {
+	x.Mu.Lock()
+	defer x.Mu.Unlock()
+	return x.Token == token
 }
 
 func (x *Remote) HasToken() bool {
@@ -302,16 +473,29 @@ func (x *Remote) HeaderRemotes() []string {
 
 // handleLeave is DELETE /v0/team/remotes/{project} (zm leave): the
 // authority is asked to revoke the token (best effort), then the token file
-// and the record go.
+// and the record go. It holds the project's id (lockJoin): a join of the
+// project this machine has already joined comes wholly before it (and is what
+// it leaves) or wholly after (and stays). A machine's first join of a project
+// has no record yet, so a leave does not wait for it: it answers "no joined
+// project" and the join then lands.
 func (s *Service) handleLeave(r *http.Request) (any, error) {
 	x := s.ByName(r.PathValue("project"))
 	if x == nil {
 		return nil, api.NotFound("joined project", r.PathValue("project"))
 	}
+	id := x.Snapshot().Project.ID
+	unlock, err := s.lockJoin(r.Context(), id)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if x = s.ByName(id); x == nil { // another leave's, while this one waited
+		return nil, api.NotFound("joined project", r.PathValue("project"))
+	}
 	out := api.LeaveResponse{Project: x.Snapshot().Project}
 	x.RetireRole() // no recovery while the best-effort token revocation waits
 	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
-	err := s.CallRemote(ctx, x, http.MethodPost, "/v0/team/leave", struct{}{}, nil)
+	err = s.CallRemote(ctx, x, http.MethodPost, "/v0/team/leave", struct{}{}, nil)
 	cancel()
 	out.Revoked = err == nil
 	out.Removed = nonNil(s.Remove(r.Context(), x))

@@ -1,11 +1,13 @@
 package runners_test
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
@@ -1180,9 +1182,150 @@ func TestCheckListsJobsWhenTheRunListsCostTheBucket(t *testing.T) {
 	}
 }
 
-// A failure to reach GitHub at all says nothing about the installation: its
-// error stays in the record until GitHub answers.
-func TestCheckKeepsAnInstallationErrorThroughANetworkFailure(t *testing.T) {
+// oneToken is GitHub refusing the token of one repository alone (repo,
+// owner/name) with status, msg and hdr; the other repositories' tokens are
+// minted. Its fields are read and changed under f.gh.mu.
+type oneToken struct {
+	repo   string
+	status int
+	msg    string
+	hdr    map[string]string
+	ended  bool // its tokens are minted again
+	asked  int  // requests for its token
+}
+
+func (o *oneToken) refuse(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method != "POST" || r.URL.Path != fmt.Sprintf("/app/installations/%d/access_tokens", inst) {
+		return false
+	}
+	b, _ := io.ReadAll(r.Body)
+	r.Body = io.NopCloser(bytes.NewReader(b))
+	_, name, _ := strings.Cut(o.repo, "/")
+	if !strings.Contains(string(b), fmt.Sprintf(`"repositories":[%q]`, name)) {
+		return false
+	}
+	o.asked++
+	if o.ended {
+		return false
+	}
+	for k, v := range o.hdr {
+		w.Header().Set(k, v)
+	}
+	w.WriteHeader(o.status)
+	fmt.Fprintf(w, `{"message":%q}`, o.msg)
+	return true
+}
+
+// noticed queues a job of repo (a run of its own) and runs rounds 15 s apart
+// until the checker has listed the run's jobs (what it stores for the broker
+// to serve): how many rounds that took, most+1 if none did.
+func (f *fixture) noticed(t *testing.T, a *fakeActions, repo string, run, job int64, most int) int {
+	t.Helper()
+	f.queue(a, repo, run, job)
+	for k := 1; k <= most; k++ {
+		f.svc.Check(context.Background())
+		f.clock.advance(15 * time.Second)
+		if f.count(a, fmt.Sprint("jobs ", run)) > 0 {
+			return k
+		}
+	}
+	return most + 1
+}
+
+// A repository whose token GitHub will not mint (404) though another
+// repository's cached token keeps answering backs off on its own: its token is
+// asked for less and less often, up to the catch-up interval, its failures
+// counted in the record as its own.
+func TestCheckBacksOffThoughAnotherReposCachedTokenAnswers(t *testing.T) {
+	f := newFixture(t)
+	a := linked(t, f, "acme/app", "acme/lib")
+	f.unreachable(t)
+	lib := &oneToken{repo: "acme/lib", status: http.StatusNotFound, msg: "Not Found"}
+	f.gh.mu.Lock()
+	a.refuse = lib.refuse
+	f.gh.mu.Unlock()
+	f.rounds(120, 15*time.Second) // thirty minutes
+	f.gh.mu.Lock()
+	n := lib.asked
+	f.gh.mu.Unlock()
+	if n > 12 {
+		t.Errorf("acme/lib's token asked for %d times in 30 minutes, want its back-off growing to every 5 min", n)
+	}
+	if in := f.checked(t); !strings.Contains(in.Error, "acme/lib's token") || !strings.Contains(in.Error, "failures in a row") ||
+		strings.Contains(in.Error, "the App's installation") {
+		t.Errorf("the round: %+v, want acme/lib's failures counted, not the installation's", in)
+	}
+}
+
+// One repository whose token GitHub will not mint holds up no other: while
+// its mints keep failing, a job of another repository is noticed in the round
+// it is queued for (within 30 s when the refused repository comes first in
+// the round, which cannot tell its refusal from the installation's until
+// another repository answers), and in the next round once the failure ends.
+func TestCheckNoticesOtherReposJobsWhileOneReposTokenIsRefused(t *testing.T) {
+	for _, tt := range []struct {
+		bad  string
+		most int // rounds 15 s apart in which a job of acme/app is noticed
+	}{{"acme/aaa", 3}, {"acme/zzz", 1}} { // the refused repository first, then last
+		t.Run(tt.bad, func(t *testing.T) {
+			f := newFixture(t)
+			a := linked(t, f, "acme/app", tt.bad)
+			f.unreachable(t)
+			bad := &oneToken{repo: tt.bad, status: http.StatusNotFound, msg: "Not Found"}
+			f.gh.mu.Lock()
+			a.refuse = bad.refuse
+			f.gh.mu.Unlock()
+			f.rounds(40, 15*time.Second) // ten minutes: its back-off is at the catch-up interval
+			// A job queued at each moment of a whole back-off cycle.
+			for i := range int64(24) {
+				if k := f.noticed(t, a, "acme/app", 600+i, 6000+i, tt.most); k > tt.most {
+					t.Fatalf("acme/app's job %d not noticed in %d rounds while %s's token is refused", 6000+i, tt.most, tt.bad)
+				}
+			}
+			f.gh.mu.Lock()
+			bad.ended = true
+			f.gh.mu.Unlock()
+			if k := f.noticed(t, a, "acme/app", 700, 7000, 1); k > 1 {
+				t.Errorf("acme/app's job not noticed in the first round after %s's token is minted again", tt.bad)
+			}
+		})
+	}
+}
+
+// A rate-limited mint for one repository is that call's answer, not the
+// installation's budget (a mint is an App call): the other repositories'
+// lists go on, and their jobs are noticed in the next round.
+func TestCheckARateLimitedMintHoldsNoOtherRepo(t *testing.T) {
+	for name, hdr := range map[string]map[string]string{
+		"Retry-After": {"Retry-After": "600"},
+		"reset":       {"X-RateLimit-Remaining": "0", "X-RateLimit-Limit": "5000", "X-RateLimit-Reset": "0"}, // set below
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			a := linked(t, f, "acme/app", "acme/lib")
+			f.unreachable(t)
+			if _, ok := hdr["X-RateLimit-Reset"]; ok {
+				hdr["X-RateLimit-Reset"] = fmt.Sprint(f.clock.now().Add(50 * time.Minute).Unix())
+			}
+			lib := &oneToken{repo: "acme/lib", status: http.StatusForbidden, msg: "You have exceeded a secondary rate limit.", hdr: hdr}
+			f.gh.mu.Lock()
+			a.refuse = lib.refuse
+			f.gh.mu.Unlock()
+			f.rounds(1, 15*time.Second)
+			if k := f.noticed(t, a, "acme/app", 800, 8000, 1); k > 1 {
+				t.Errorf("acme/app's job not noticed in the round after acme/lib's mint was rate-limited")
+			}
+			eventually(t, "the job served", func() bool { _, ok := f.jobs(t)[8000]; return ok })
+			if in := f.checked(t); strings.Contains(in.Cut, "waiting for its reset") {
+				t.Errorf("the round: %+v, want no installation-wide wait", in)
+			}
+		})
+	}
+}
+
+// The installation's error goes once GitHub mints a token for it, though the
+// list that token was for then fails to reach GitHub.
+func TestCheckForgetsAnInstallationErrorOnceATokenIsMinted(t *testing.T) {
 	f := newFixture(t)
 	a := linked(t, f, "acme/app")
 	f.unreachable(t)
@@ -1211,7 +1354,7 @@ func TestCheckKeepsAnInstallationErrorThroughANetworkFailure(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.clock.advance(time.Hour)
 	f.svc.Check(context.Background())
-	if in := f.checked(t); !strings.Contains(in.Error, "the App's installation") || !strings.Contains(in.Error, "listing acme/app's") {
+	if in := f.checked(t); strings.Contains(in.Error, "the App's installation") || !strings.Contains(in.Error, "listing acme/app's") {
 		t.Errorf("the round: %+v", in)
 	}
 }

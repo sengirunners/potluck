@@ -973,7 +973,9 @@ A host's box bindings are machine-level: `$POTLUCK_HOME/run_targets.toml`.
 - Kind `box` only, no repo, the same validation as a project binding, plus `format = 2` and
   `share = ["<team project id>", ...]`. A bind may name a project by the slug this machine joined it under (looked
   up first, since a slug can look like an id); it is stored as the project's id, so a project joined later under the
-  same slug gets nothing.
+  same slug gets nothing. A bind that names a project by id is refused unless the id is one of this machine's own
+  projects, a join it records (in any state), or bound to an authority's key (`team_project_keys`): an id this machine
+  has nothing recorded for would go to the first authority that answers a join with it. Join first, then share.
 
 ### Moving from slug-keyed files
 
@@ -1017,6 +1019,11 @@ the old files do not say which project a slug meant.
 - The host replica's heartbeat for project P carries `run_targets`: each binding shared with P and its `describe`
   (effective class, size, `available`; refreshed by a background ask at most every 20 s).
 - The pool's machine keeps the latest set per machine in memory, dropping a machine's after 60 s without a beat.
+  So for its first 60 s after it starts, in a pool another machine has joined, its list may be short:
+  `GET /v0/run_targets` says `"filling": true`, and a
+  `<binding>@<machine>` it has no advert or handle for, or a `--on` that matches nothing in that list, is
+  `unavailable` (marked `not_listed`, ask again in a few seconds), not `not_found`; placement with no box listed yet is
+  `unavailable` too.
 - It keeps them only from an enrolled host: a `trusted` machine (a member's by default) or one whose class the owner
   set (`public`: a lender the owner named). A guest's or area member's machine by default lends nothing, and only
   status, release and list are relayed to one. A host that is no longer enrolled gets no box, command or renewal; its
@@ -1778,8 +1785,10 @@ Deliveries:
 - A list that fails (one repository's runs, one run's jobs, or storing what a run's jobs say) is recorded and
   skipped; the round goes on with the rest. It is asked again after 30 s, then twice as
   long each time it fails again, up to 5 minutes, and stays in the record while it fails. A repository the App can
-  no longer act for (taken out of the installation) backs off the same way; an installation GitHub no longer has
-  (uninstalled: its tokens refused with a 404) backs off once for all its repositories, and the round stops there. A run's jobs list keeps its ETags only once every delivery made from
+  no longer act for (taken out of the installation) backs off the same way, so it is asked again up to 5 minutes after
+  the App gets it back. A refused token counts as that repository's once GitHub answered anything earlier in the
+  round; before that it counts as the installation's (uninstalled: its tokens refused with a 404), which backs off once
+  for all its repositories: the round stops there, and the next begins at the following repository. A run's jobs list keeps its ETags only once every delivery made from
   it is stored, so one that failed to store is listed and stored again.
 - `GET /v0/runners/setup` shows it as `check`: `mode` (`check` with no `public_url`, else `webhook`), `every_s`,
   `error`/`error_at` when a round could not begin (no App client, the links unreadable), and per linked

@@ -295,7 +295,11 @@ func machineLevel(p string) bool { return p == "" || p == api.ProjectNone }
 //
 // A team project's event (SPEC 17.3) is minted inside a write transaction on
 // that file's writer connection and committed before anyone else can mint
-// one there, so its log's id order is its commit order (TeamTx).
+// one there, so its log's id order is its commit order (TeamTx). A solo
+// project's event is stored while the project cannot switch to team
+// (store.WithPool): a solo insert waiting for the file's write lock under
+// the bus lock, against a TeamTx holding that lock and waiting for the bus
+// lock, would stall both until the insert's busy timeout failed it.
 func (b *Bus) Publish(ctx context.Context, in Input) (api.Event, error) {
 	project := in.Project
 	if machineLevel(project) {
@@ -315,28 +319,40 @@ func (b *Bus) Publish(ctx context.Context, in Input) (api.Event, error) {
 		b.deliver(x)
 		return x.ev, nil
 	}
-	if project != api.ProjectNone && b.st.IsTeam(project) {
-		var e api.Event
-		err := b.TeamTx(ctx, project, func(_ *sql.Tx, emit func(Input)) error {
-			emit(in)
+	if project == api.ProjectNone {
+		return b.publishSolo(ctx, b.st.Registry(), project, in)
+	}
+	var e api.Event
+	team := false
+	err := b.st.WithPool(project, func(db *sql.DB, isTeam bool) error {
+		if team = isTeam; team {
 			return nil
-		}, func(evs []api.Event) {
-			if len(evs) == 1 {
-				e = evs[0]
-			}
-		})
+		}
+		var err error
+		e, err = b.publishSolo(ctx, db, project, in)
+		return err
+	})
+	if err != nil || !team {
 		return e, err
 	}
-	var db *sql.DB
-	var err error
-	if project == api.ProjectNone {
-		db = b.st.Registry()
-	} else if db, err = b.st.Project(authz.All(), authz.Read, project); err != nil {
-		return api.Event{}, err
-	}
+	err = b.TeamTx(ctx, project, func(_ *sql.Tx, emit func(Input)) error {
+		emit(in)
+		return nil
+	}, func(evs []api.Event) {
+		if len(evs) == 1 {
+			e = evs[0]
+		}
+	})
+	return e, err
+}
+
+// publishSolo stores in in db (registry.db, or a solo project's pool) and
+// delivers it, under the bus lock.
+func (b *Bus) publishSolo(ctx context.Context, db *sql.DB, project string, in Input) (api.Event, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	var x stored
+	var err error
 	if in.DeliveryID == "" {
 		x, err = b.insert(ctx, db, project, in)
 	} else {

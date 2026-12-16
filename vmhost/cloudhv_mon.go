@@ -661,9 +661,11 @@ func (m *chmon) nap() (lost bool, err error) {
 	m.st.Naps++
 	m.napFails = 0
 	m.squeezed = time.Time{}
-	_ = m.save()
+	// The record first: whoever reads the state as napping finds the nap
+	// in the record too.
 	m.event("nap", map[string]any{"sync_ms": t0.Sub(ts0).Milliseconds(), "pause_ms": tp.Sub(t0).Milliseconds(), "snapshot_ms": tl.Sub(tp).Milliseconds(),
 		"seal_ms": ts.Sub(tl).Milliseconds(), "total_ms": time.Since(t0).Milliseconds(), "snapshot_bytes": sealed, "idle_s": int(t0.Sub(m.idleSince).Seconds())})
+	_ = m.save()
 	return false, nil
 }
 
@@ -768,9 +770,10 @@ func (m *chmon) wake(h chHold) error {
 	m.dropKey()
 	m.st.Waking = false
 	m.setState("awake")
-	_ = m.save()
+	// The record first, as for a nap.
 	m.event("wake", map[string]any{"slot_wait_ms": t0.Sub(tw).Milliseconds(), "unseal_ms": tu.Sub(t0).Milliseconds(), "restore_ms": tr.Sub(tu).Milliseconds(),
 		"total_ms": time.Since(t0).Milliseconds(), "napped_s": int(napped.Seconds())})
+	_ = m.save()
 	return nil
 }
 

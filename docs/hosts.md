@@ -12,7 +12,9 @@ pause, leave and remove everything: [lending.md](lending.md).
 Any machine's owner lends it as box targets in two commands, with nothing host-specific built in: facts are
 detected at run time or given in flags (`hostprobe/`).
 
-- `potluck doctor` is a read-only report. It prints the root step a machine needs, never runs it.
+- `potluck doctor` is a report: it changes nothing, and prints the root step a machine needs but never runs it. Where
+  Potluck's filtered network is ready, it runs one short box there to see that a box reaches the internet
+  ([network.md](network.md)); it only reports what it finds.
 - `potluck host` runs that root step itself (with sudo at a terminal), checks each size, and binds the sizes that
   passed.
 
@@ -265,7 +267,8 @@ potluck host ['<invite code>' | <pool>] [--image name@sha256:<64 hex>]... [--lay
 ```
 
 `potluck host` shares with a pool. `potluck host stop [--force]` removes every size it shared; when it removed
-some and left nothing shared, a paused host switch goes back to auto, so the next share lends at once.
+some and left nothing shared, a paused host switch goes back to auto, so the next share lends at once, and a
+finished setup run that blocked is forgotten (`host status` no longer lists it).
 `potluck host status` shows what this machine lends and runs now, and whether it takes new work, then the setup
 checklist below; it changes no setting. `potluck host jobs` lists every job this machine ran, with counts and an
 electricity estimate ([menubar.md](menubar.md#jobs-this-mac-ran)). `potluck host lend --cores N --memory-gb N
@@ -304,11 +307,13 @@ for a program to run: `again_args`, the arguments after the program (`["host", "
 quoting), and `needs_invite`, true while they need the invite code, given on stdin with `--invite-stdin`, because nothing was joined yet.
 Once the run joined, the pool's name stands in the invite's place and `needs_invite` is gone. While the join waits
 for a tailnet login, the join stage carries the login page as `open_url` (the same URL as the stderr line `log in to
-your tailnet to continue (waiting): <url>`); the stage's next change clears it. `potluck host status` reads that file
+your tailnet to continue (waiting): <url>`); the stage's next change clears it. A run that cannot write its record at all (a full disk) empties the last
+run's, so `host status` says the record cannot be read rather than showing an older run's result. `potluck host status` reads that file
 with what else is set up and prints the checklist, and `--json` carries it as `setup` (`state`, `started`, `stages`,
 `stage_order`, `again_args`, `needs_invite`, `checks`, `next`, `next_id`; a stage's `open_url` only while the run
 goes on). `started` is when that run began, the same until another begins. `stage_order` is every stage in order, reached or not, each with its `name` and `label`. Each check has an
-`id`, a `state` (done, todo, blocked, running, unknown, info) and its words (`detail`); one with something to do
+`id`, a `state` (done, todo, blocked, running, unknown, info) and its words (`detail`); `no_reason` marks a check that stopped with no recorded reason (a setup cut off), so
+the app keeps the error its own press got; one with something to do
 has `action`, the command as a person types it, and `do`, the same thing for a program, so the menu bar app never
 reads words to know what to run: `label` (the button's words) and one of `args` (the program's arguments, no
 shell; with `invite_args` the app asks for an invite code and, when the person gives one, runs those instead with
@@ -669,7 +674,8 @@ same rules:
   keeps the old pins.
 - It rebinds only while the binding has no live handles, stopped boxes among them, and no acquire or start has come
   in since it began listing them (an acquire counts itself in before it reads the binding), so no box is dropped and
-  none boots the old pin unseen: a project binding's acquire counts itself in the same way (a start needs a stopped box, which already holds the rebind off). Warm boxes of the old pin
+  none boots the old pin unseen: a project binding's acquire counts itself in the same way (a start needs a stopped box, which already holds the rebind off). Another project's binding of the same name, or the
+  machine-level one, does not hold it off with its boxes; a listed box on no record here counts for each of them. Warm boxes of the old pin
   are ended, never handed out. A rebind of a project binding is written to `project.toml` as the owner's bind with
   replace would be (the binding checked again), and only if it is still as the refresh read it. A machine-level one's
   next heartbeat (asked for at once) advertises the new pins.

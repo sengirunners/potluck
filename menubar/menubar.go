@@ -112,7 +112,7 @@ func Lend(targets []computeapi.RunTargetView, dial vmhost.HostLend) Lending {
 	pools := map[string]*pool{}
 	var order []string
 	for _, t := range targets {
-		if t.RunTarget.Host != "" || t.Kind != "box" {
+		if t.Elsewhere() || t.Kind != "box" {
 			continue
 		}
 		out.Sizes++
@@ -289,7 +289,7 @@ func Refused(host *protocol.HostStatus, targets []computeapi.RunTargetView) *pro
 	}
 	take(host)
 	for _, t := range targets {
-		if t.RunTarget.Host == "" && t.Describe != nil {
+		if !t.Elsewhere() && t.Describe != nil {
 			take(t.Describe.Host)
 		}
 	}

@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Run Claude Code in a sandbox on your computer | Potluck</title>
+<meta name="description" content="Three ways to sandbox Claude Code on hardware you own in 2026: the built-in /sandbox, a dev container, or a fresh VM on a spare Mac or Linux box.">
+<link rel="canonical" href="https://potluck.sh/blog/run-claude-code-sandbox-own-computer">
+<meta property="og:site_name" content="Potluck">
+<meta property="og:type" content="article">
+<meta property="og:title" content="Run Claude Code in a sandbox on your computer | Potluck">
+<meta property="og:description" content="Three ways to sandbox Claude Code on hardware you own in 2026: the built-in /sandbox, a dev container, or a fresh VM on a spare Mac or Linux box.">
+<meta property="og:url" content="https://potluck.sh/blog/run-claude-code-sandbox-own-computer">
+<meta property="og:image" content="https://potluck.sh/og/blog/run-claude-code-sandbox-own-computer.png">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="How do I run Claude Code in a sandbox on my own computer? (2026)">
+<meta property="article:published_time" content="2026-12-16">
+<meta property="article:modified_time" content="2026-12-16">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Run Claude Code in a sandbox on your computer | Potluck">
+<meta name="twitter:description" content="Three ways to sandbox Claude Code on hardware you own in 2026: the built-in /sandbox, a dev container, or a fresh VM on a spare Mac or Linux box.">
+<meta name="twitter:image" content="https://potluck.sh/og/blog/run-claude-code-sandbox-own-computer.png">
+<link rel="icon" href="/favicon.ico" sizes="16x16 32x32 48x48">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/site.webmanifest">
+<link rel="alternate" type="application/atom+xml" title="Potluck blog" href="/feed.xml">
+<link rel="alternate" type="text/markdown" href="/blog/run-claude-code-sandbox-own-computer.md">
+<script type="application/ld+json">{"@context":"https://schema.org","@graph":[{"@type":"BlogPosting","@id":"https://potluck.sh/blog/run-claude-code-sandbox-own-computer#post","mainEntityOfPage":"https://potluck.sh/blog/run-claude-code-sandbox-own-computer","url":"https://potluck.sh/blog/run-claude-code-sandbox-own-computer","headline":"How do I run Claude Code in a sandbox on my own computer? (2026)","description":"Three ways to sandbox Claude Code on hardware you own in 2026: the built-in /sandbox, a dev container, or a fresh VM on a spare Mac or Linux box.","datePublished":"2026-12-16","dateModified":"2026-12-16","inLanguage":"en","keywords":"how do I run Claude Code in a sandbox on my own computer","image":"https://potluck.sh/og/blog/run-claude-code-sandbox-own-computer.png","author":{"@id":"https://sengi.run/#organization"},"publisher":{"@type":"Organization","@id":"https://sengi.run/#organization","name":"Sengi","url":"https://sengi.run"},"isPartOf":{"@type":"Blog","@id":"https://potluck.sh/blog#blog","name":"Potluck blog","url":"https://potluck.sh/blog"}},{"@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Potluck","item":"https://potluck.sh/"},{"@type":"ListItem","position":2,"name":"Blog","item":"https://potluck.sh/blog"},{"@type":"ListItem","position":3,"name":"How do I run Claude Code in a sandbox on my own computer? (2026)","item":"https://potluck.sh/blog/run-claude-code-sandbox-own-computer"}]}]}</script>
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><path d='M4 14h24a12 10 0 0 1-24 0z' fill='%23C8402F'/><rect x='13' y='9' width='6' height='3' rx='1.5' fill='%232F6B34'/></svg>">
+<link rel="preload" href="/fonts/newsreader-roman.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="/site.css">
+<link rel="stylesheet" href="/blog.css">
+</head>
+<body class="blog">
+<header class="masthead wrap">
+  <a class="logo" href="/" aria-label="Potluck home">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 14h24a12 10 0 0 1-24 0z" fill="#C8402F"/><rect x="13" y="9" width="6" height="3" rx="1.5" fill="#2F6B34"/></svg>
+    Potluck
+  </a>
+  <nav aria-label="Main">
+    <a href="/blog">Blog</a>
+    <a class="sec mezze" href="https://mezze.sh/">Mezze for agents</a>
+    <a class="sec" href="https://sengi.run">Sengi runners</a>
+    <a class="sec" href="https://github.com/sengirunners/potluck">GitHub</a>
+    <a class="btn line" href="/#install">Install</a>
+  </nav>
+</header>
+<main class="wrap">
+<article class="post">
+  <nav class="crumbs" aria-label="Breadcrumb"><a href="/">Potluck</a><span aria-hidden="true"> / </span><a href="/blog">Blog</a></nav>
+  <h1>How do I run Claude Code in a sandbox on my own computer? (2026)</h1>
+  <p class="meta"><time datetime="2026-12-16">December 16, 2026</time> · by <a href="https://sengi.run">Sengi</a></p>
+  <div class="prose">
+<p><strong>Short answer</strong>: As of December 2026 there are three ways to sandbox Claude Code on your own computer. First, turn on its built-in sandbox with the <code>/sandbox</code> command; Anthropic's Claude Code documentation says it uses Seatbelt on macOS and bubblewrap on Linux to limit file and network access. Second, run it in Anthropic's reference dev container, whose firewall allows outbound traffic only to listed domains. Third, keep Claude Code on your laptop and send the commands it runs to a fresh VM or sandbox on a spare Mac or Linux box with Potluck, a free, open-source (Apache-2.0) project whose <code>potluck --pool friends mcp</code> server gives Claude Code sandbox tools. The first two protect your files on the same machine. The third keeps the agent's commands off your laptop entirely, in a Tart VM on an Apple silicon Mac (Potluck caps macOS guests at two per Mac) or a Kata or gVisor sandbox on Linux (no network by default).</p>
+<p>This post walks through each option, compares them in a table, and shows the exact steps for the third one. Potluck is made by Sengi, Inc., which sells hosted GitHub Actions runners. Potluck is a separate free project and runs without Sengi and without a Sengi account.</p>
+<h2 id="the-three-options-compared">The three options compared</h2>
+<div class="table-wrap"><table>
+<thead><tr><th>Option</th><th>Where the agent's commands run</th><th>What it isolates</th><th>What it needs</th><th>Trade-off</th></tr></thead>
+<tbody>
+<tr><td>Claude Code built-in sandbox (<code>/sandbox</code>)</td><td>Your own computer, in an OS-level sandbox</td><td>File writes and network access, per Anthropic's docs</td><td>macOS or Linux</td><td>Least setup; the agent still shares your kernel and user session</td></tr>
+<tr><td>Dev container (Anthropic's reference setup)</td><td>A container on your computer</td><td>Your home directory and outbound network, limited to an allowlist</td><td>Docker or a compatible runtime, and an editor that opens dev containers</td><td>Some setup; a container shares the host kernel</td></tr>
+<tr><td>Potluck sandbox over MCP</td><td>A fresh VM (Tart on a Mac) or a Kata or gVisor sandbox (Linux) on another machine you own</td><td>The machine you work on, since commands never run there</td><td>A spare Apple silicon Mac or Linux box, plus Tailscale or your own tunnel</td><td>More moving parts; Potluck is early</td></tr>
+</tbody>
+</table></div>
+<p>None of these covers every threat. Pick based on what worries you:</p>
+<ul>
+<li>an agent deleting files in your home directory,</li>
+<li>an agent sending data out over the network, or</li>
+<li>an agent running a build script you would rather not run on your laptop at all.</li>
+</ul>
+<h2 id="option-1-claude-codes-built-in-sandbox">Option 1: Claude Code's built-in sandbox</h2>
+<p>Anthropic's Claude Code documentation describes a sandbox you turn on from inside a session with <code>/sandbox</code>. On macOS it uses Seatbelt, the sandbox built into the operating system. On Linux it uses bubblewrap. Both are OS-level controls, so there is no VM or container to set up.</p>
+<p>What this does well: it is the fastest way to stop the agent from writing outside your project and from reaching network hosts you did not approve. It also cuts down on permission prompts for commands that stay inside the rules.</p>
+<p>Where it costs more: the agent still runs as your user, on your kernel, on the machine where your SSH keys and browser profile live. If a rule is too loose, the only boundary left is your laptop. For a deeper walk through permissions and the sandbox settings, see <a href="/blog/claude-code-permissions-sandboxing-explained">Claude Code permissions and sandboxing explained</a>.</p>
+<h2 id="option-2-a-dev-container">Option 2: A dev container</h2>
+<p>Anthropic publishes a reference dev container setup for Claude Code. It runs the agent inside a container with a firewall that only allows outbound traffic to listed domains. Anthropic's docs describe this setup as the place where running Claude Code unattended, with permission prompts skipped, is reasonable, because the container limits what the agent can reach.</p>
+<p>What this does well:</p>
+<ul>
+<li>Your home directory is not mounted unless you mount it.</li>
+<li>The network is narrowed to the allowlist.</li>
+<li>The setup is a file you can commit, so every developer gets the same box.</li>
+</ul>
+<p>Where it costs more: you need Docker or a compatible runtime, and the container shares your host kernel. Anything you mount, such as your repo or your Claude credentials, is readable by the agent. We cover the setup step by step in <a href="/blog/run-claude-code-docker-sandbox-devcontainer">run Claude Code in a Docker sandbox or dev container</a>.</p>
+<h2 id="option-3-claude-code-on-your-laptop-commands-in-a-sandbox-on-another-box">Option 3: Claude Code on your laptop, commands in a sandbox on another box</h2>
+<p>If you have a spare Mac or Linux box, you can keep Claude Code where it is and give it a remote sandbox to run commands in. Potluck does this. It puts a team's idle Macs and Linux boxes to work, and every sandbox is a fresh VM or sandbox:</p>
+<ul>
+<li>Tart on an Apple silicon Mac, or</li>
+<li>Docker or Podman with Kata or gVisor on Linux.</li>
+</ul>
+<p>Potluck has no sandbox runtime of its own; it drives those tools.</p>
+<p><code>potluck --pool friends mcp</code> is an MCP server that exposes sandbox tools to an agent. Anthropic's Claude Code MCP documentation shows that Claude Code adds MCP servers with its <code>claude mcp add</code> command. Once the server is added, Claude Code can create a sandbox, run a command in it and remove it when done.</p>
+<p>What this does well: the agent's builds, test runs and install scripts run on a different machine, in a VM or sandbox that is thrown away. Your Claude login stays on your laptop, because Claude Code itself still runs there.</p>
+<p>What to know before you try it:</p>
+<ul>
+<li><strong>It is early.</strong> Potluck has signed releases for macOS and Linux and an install script, but expect rough edges.</li>
+<li><strong>No network by default on Linux.</strong> On the OCI layer (Linux with Kata or gVisor) the default is no network at all. A command that runs <code>npm install</code> or <code>pip install</code> inside that sandbox will fail unless the dependencies are already there.</li>
+<li><strong>Mac hosts end on input.</strong> A Mac sandbox ends when its owner touches the keyboard or pointer. That makes the laptop you are typing on a poor host; a spare Mac on a shelf is a good one.</li>
+<li><strong>Owners can take machines back.</strong> When that happens, running VMs end and new work is refused. On a Mac, hand-back works when the owner returns. On Linux it works only as a time window today.</li>
+<li><strong>Two macOS VMs per Mac.</strong> Apple's licence allows up to two macOS VMs on a Mac you own, and Potluck caps macOS guests at two per Mac. This is not legal advice.</li>
+</ul>
+<p>For why a VM is a stronger boundary than a container for agents, see <a href="/blog/coding-agent-sandboxing-guide-containers-gvisor-vms-compared">coding agent sandboxing: containers, gVisor and VMs compared</a> and <a href="/blog/giving-coding-agents-their-own-mac-macos-vms">giving coding agents their own Mac</a>.</p>
+<h2 id="who-can-see-what">Who can see what</h2>
+<p>A sandbox moves risk; it does not remove it. With Potluck:</p>
+<ul>
+<li>The machine that runs a VM can read everything in it, including secrets.</li>
+<li>The machine that runs a pool can read commands and output passing through it.</li>
+</ul>
+<p>If you own every machine in the pool, that is you. If you join a friend's pool, join only one whose owner you trust. Use Potluck at your own risk; there are no promises.</p>
+<p>You can check the network boundary yourself. <code>potluck isolation test &lt;size&gt;</code> checks that a box cannot reach the host, its LAN or its tailnet.</p>
+<h2 id="how-to-start-with-potluck">How to start with Potluck</h2>
+<ol>
+<li>Install on the machine you work on and on the spare box. This works on macOS or Linux and needs no Go. Run the one-line install script, install.sh, from the sengirunners/potluck repository on GitHub, piped to sh with curl, then start the daemon:</li>
+</ol>
+<pre><code>potluck daemon --detach
+</code></pre>
+<ol start="2">
+<li>Create the pool on the machine that will run it. The first time, it prints a Tailscale login URL:</li>
+</ol>
+<pre><code>potluck create friends
+</code></pre>
+<ol start="3">
+<li>Make a host code for the spare box. The name is a label:</li>
+</ol>
+<pre><code>potluck invite carl --host
+</code></pre>
+<ol start="4">
+<li>On the spare box, check what it can share, look at the plan, then share it:</li>
+</ol>
+<pre><code>potluck doctor
+potluck host --dry-run
+potluck host '&lt;code&gt;'
+</code></pre>
+<p><code>potluck host</code> checks the machine, pulls the image, runs a quick conformance check per size and joins the pool only when a size passes. <code>--share</code> sets the fraction of cores and RAM shared; the default is 0.5. <code>potluck host stop</code> stops sharing.</p>
+<ol start="5">
+<li>Try a sandbox by hand:</li>
+</ol>
+<pre><code>potluck sandbox create
+potluck sandbox exec &lt;id&gt; -- uname -a
+potluck sandbox rm &lt;id&gt;
+</code></pre>
+<ol start="6">
+<li>Give Claude Code the sandbox tools:</li>
+</ol>
+<pre><code>claude mcp add potluck -- potluck --pool friends mcp
+</code></pre>
+<p>The code lives in the sengirunners/potluck repository on GitHub. More on the MCP side is in <a href="/blog/give-your-ai-agent-a-sandbox-over-mcp">give your AI agent a sandbox over MCP</a> and on the <a href="/agent-sandbox">agent sandbox</a> page.</p>
+<h2 id="questions-people-ask">Questions people ask</h2>
+<h3 id="what-is-the-quickest-way-to-sandbox-claude-code-on-my-own-computer">What is the quickest way to sandbox Claude Code on my own computer?</h3>
+<p>Run <code>/sandbox</code> inside a Claude Code session. Anthropic's docs say it uses Seatbelt on macOS and bubblewrap on Linux, so there is nothing else to install.</p>
+<h3 id="is-a-dev-container-enough-to-run-claude-code-with-permission-prompts-off">Is a dev container enough to run Claude Code with permission prompts off?</h3>
+<p>Anthropic's dev container docs describe that setup as the place for unattended runs, because of its firewall allowlist. The container still shares your kernel and can read whatever you mount into it, so keep credentials you do not want exposed out of it.</p>
+<h3 id="can-claude-code-run-commands-in-a-vm-instead-of-on-my-laptop">Can Claude Code run commands in a VM instead of on my laptop?</h3>
+<p>Yes, if you give it an MCP server that creates VMs. <code>potluck --pool friends mcp</code> exposes sandbox tools, and on an Apple silicon Mac each sandbox is a fresh Tart VM.</p>
+<h3 id="can-i-use-the-laptop-i-am-working-on-as-the-potluck-host">Can I use the laptop I am working on as the Potluck host?</h3>
+<p>On a Mac it is a poor fit, because a Mac sandbox ends when its owner touches the keyboard or pointer. A spare Mac or a Linux box you are not typing on works better.</p>
+<h3 id="does-the-potluck-sandbox-have-internet-access">Does the Potluck sandbox have internet access?</h3>
+<p>On the OCI layer (Linux with Kata or gVisor) the default is no network at all. <code>potluck isolation test &lt;size&gt;</code> checks that a box cannot reach the host, its LAN or its tailnet.</p>
+<h3 id="does-potluck-cost-anything-or-need-a-sengi-account">Does Potluck cost anything or need a Sengi account?</h3>
+<p>Potluck is free and open source under Apache-2.0, and it runs without Sengi and without a Sengi account. Sengi, which makes it, sells hosted GitHub Actions runners as a separate product.</p>
+<h3 id="is-potluck-ready-to-rely-on">Is Potluck ready to rely on?</h3>
+<p>It is early. It has signed releases and an install script, but treat it as something to try on machines you own, at your own risk.</p>
+  </div>
+<aside class="cta" aria-labelledby="cta-h">
+  <h2 id="cta-h">Try Potluck on your own machines</h2>
+  <p>Potluck is free and open source (Apache-2.0). Install it on macOS or Linux:</p>
+  <pre><code>curl -fsSL https://raw.githubusercontent.com/sengirunners/potluck/main/install.sh | sh</code></pre>
+  <p class="actions"><a class="btn solid" href="https://github.com/sengirunners/potluck">Code on GitHub</a> <a class="btn line" href="/">What Potluck does</a></p>
+</aside>
+<nav class="related" aria-labelledby="related-h">
+  <h2 id="related-h">More from Potluck</h2>
+  <ul>
+    <li><a href="/agent-sandbox">A sandbox for AI coding agents on machines you own</a></li>
+    <li><a href="/github-actions-runner">Self-hosted GitHub Actions runner with a fresh VM for every job</a></li>
+    <li><a href="/tart">Tart VMs for CI and agents: what Tart does, its licence, and what Potluck adds</a></li>
+  </ul>
+</nav>
+  <p class="alt"><a href="/blog/run-claude-code-sandbox-own-computer.md">This post as Markdown</a></p>
+</article>
+</main>
+<footer class="wrap">
+  <span>Potluck is open source under Apache-2.0, made by <a href="https://sengi.run">Sengi</a>. This site has no tracking.</span>
+  <nav aria-label="Footer">
+    <a href="https://github.com/sengirunners/potluck">GitHub</a>
+    <a href="https://github.com/sengirunners/potluck/releases">Releases</a>
+    <a href="/blog">Blog</a>
+    <a href="/#founders">Contact</a>
+    <a href="https://mezze.sh/">Mezze: mail and work items for coding agents</a>
+    <a href="https://sengi.run">Sengi</a>
+  </nav>
+</footer>
+</body>
+</html>

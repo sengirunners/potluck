@@ -2,6 +2,9 @@ package runtarget_test
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -107,6 +110,63 @@ func TestProjectBindingWaitsForItsBoxes(t *testing.T) {
 	}
 }
 
+// Bindings of one name on one driver wait only for their own boxes: another
+// project's, and the machine-level one's, are in the same driver list. A box
+// no record names is nobody's for certain, so every one of them waits for it.
+func TestSameNameBindingsWaitForTheirOwnBoxesOnly(t *testing.T) {
+	const name = "mini-c1m2"
+	ctx := context.Background()
+	for _, holder := range []string{"acme", "beta", "host", "unrecorded"} {
+		t.Run(holder, func(t *testing.T) {
+			p := newProjectImages(t)
+			in := *p.owner
+			in.Project, in.ProjectFrom = "beta", "flag"
+			made, err := in.CreateProject(ctx, api.NewProjectRequest{Slug: "beta"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			beta := &projectImages{imagesHost: p.imagesHost, pid: made.ID, in: &in}
+			p.bindIn(t, name, []string{refPin}, oci) // the ref driver boots refPin
+			beta.bindIn(t, name, []string{refPin}, oci)
+			p.bind(t, name, []string{refPin}, oci)
+
+			acquire := func(c *client.Client) {
+				t.Helper()
+				if _, err := computeclient.AcquireRunTarget(ctx, c, name, computeapi.AcquireRunTargetRequest{RequestID: "r1", TTLS: 60}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			switch holder {
+			case "acme":
+				acquire(p.in)
+			case "beta":
+				acquire(beta.in)
+			default: // as a pool's authority asks this host
+				args := json.RawMessage(`{"request_id":"r1","actor":"x","ttl_s":60}`)
+				if _, err := p.svc.HostCall(ctx, p.team, name, "acquire", "", args); err != nil {
+					t.Fatal(err)
+				}
+				if holder == "unrecorded" {
+					if err := os.Remove(filepath.Join(p.home, "host_handles.json")); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+
+			p.svc.RefreshHostImages(ctx)
+			for site, v := range map[string]computeapi.RunTargetView{"acme": p.viewIn(t, name), "beta": beta.viewIn(t, name), "host": p.view(t, name)} {
+				if site == holder || holder == "unrecorded" {
+					if v.Images[0] != refPin || v.ImagesBehind == nil || !strings.Contains(v.ImagesBehind.Why, "waiting for its box to end") {
+						t.Errorf("%s did not wait for the box: images %v behind %+v", site, v.Images, v.ImagesBehind)
+					}
+				} else if v.Images[0] != refImage("aa") || v.ImagesBehind != nil {
+					t.Errorf("%s waited for another binding's box: images %v behind %+v", site, v.Images, v.ImagesBehind)
+				}
+			}
+		})
+	}
+}
+
 // An acquire in flight holds a project binding's rebind off, and only that
 // binding's: a machine-level binding of the same name, and the same name in
 // another project, are other bindings.
@@ -137,6 +197,46 @@ func TestProjectBindingWaitsForABoxStarting(t *testing.T) {
 	p.svc.RefreshHostImages(ctx)
 	if v := p.viewIn(t, "next-c1m2"); v.ImagesBehind != nil || v.Images[0] != refImage("aa") {
 		t.Errorf("after it answered: images %v behind %+v", v.Images, v.ImagesBehind)
+	}
+}
+
+// One request id used in two projects puts one box on both records: each
+// binding waits for it, since a rebind under it would have the sweep end it.
+func TestABoxOnTwoProjectsHoldsBothBindings(t *testing.T) {
+	const name = "mini-c1m2"
+	ctx := context.Background()
+	p := newProjectImages(t)
+	in := *p.owner
+	in.Project, in.ProjectFrom = "beta", "flag"
+	made, err := in.CreateProject(ctx, api.NewProjectRequest{Slug: "beta"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	beta := &projectImages{imagesHost: p.imagesHost, pid: made.ID, in: &in}
+	sites := []*projectImages{p, beta}
+	var handles []string
+	for _, site := range sites {
+		site.bindIn(t, name, []string{refPin}, oci) // the ref driver boots refPin
+		box, err := computeclient.AcquireRunTarget(ctx, site.in, name, computeapi.AcquireRunTargetRequest{RequestID: "r1", TTLS: 60})
+		if err != nil {
+			t.Fatal(err)
+		}
+		handles = append(handles, box.Handle)
+	}
+	if handles[0] != handles[1] {
+		t.Fatalf("two boxes, not one on both records: %v", handles)
+	}
+	p.svc.RefreshHostImages(ctx)
+	p.svc.Sweep(ctx)
+	for i, site := range sites {
+		v := site.viewIn(t, name)
+		if v.Images[0] != refPin || v.ImagesBehind == nil || !strings.Contains(v.ImagesBehind.Why, "its box") {
+			t.Errorf("project %d rebound under its live box: images %v behind %+v", i, v.Images, v.ImagesBehind)
+		}
+		live, err := computeclient.RunTargetsLive(ctx, site.in)
+		if err != nil || len(live.Targets) == 0 || len(live.Targets[0].Live) != 1 {
+			t.Errorf("project %d: the box did not survive the sweep: %+v %v", i, live, err)
+		}
 	}
 }
 

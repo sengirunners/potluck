@@ -34,7 +34,7 @@ A post starts with front matter in the fields the growth content job writes (`fa
 ---
 slug: run-a-coding-agent-in-a-sandbox      # the file name, without .md
 kind: new                                   # new | refresh
-engine: claude                              # claude | chatgpt
+engine: claude                              # claude | chatgpt | google
 title: "The page's h1"
 page_title: "The <title> | Potluck"
 page_description: "The meta description (one line)."

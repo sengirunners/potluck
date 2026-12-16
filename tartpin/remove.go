@@ -52,7 +52,10 @@ func (p Place) remove(finish bool) (Record, error) {
 		return Record{}, fmt.Errorf("%s: %w", p.App(), ErrNotOurs)
 	}
 	p.sweep(-time.Hour) // the lock is held: every work folder is an interrupted run's
-	rec, ours := p.Installed()
+	rec, ours, err := p.Installed()
+	if err != nil {
+		return Record{}, fmt.Errorf("%s: %w", p.App(), err)
+	}
 	if !ours && lexists(p.App()) {
 		return Record{}, fmt.Errorf("%s: %w", p.App(), ErrNotOurs)
 	}

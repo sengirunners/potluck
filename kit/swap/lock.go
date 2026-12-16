@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -39,7 +41,7 @@ func (e *BusyError) Error() string {
 // Acquire takes home's swap lock without waiting, for h (its PID, Since and
 // Nonce are filled in). A held lock is a *BusyError naming its holder.
 func Acquire(home string, h api.SwapHolder) (*Lock, error) {
-	f, err := os.OpenFile(filepath.Join(home, FileLock), os.O_CREATE|os.O_RDWR, 0o600)
+	f, err := openLock(filepath.Join(home, FileLock), os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return nil, err
 	}
@@ -77,6 +79,28 @@ func Acquire(home string, h api.SwapHolder) (*Lock, error) {
 	return &Lock{f: f, Holder: h}, nil
 }
 
+// openLock opens the lock file without blocking (a FIFO at path would block
+// a plain open until something wrote to it) and refuses anything but a
+// regular file.
+func openLock(path string, flag int) (*os.File, error) {
+	f, err := os.OpenFile(path, flag|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil, err
+	}
+	fi, err := f.Stat()
+	if err == nil && !fi.Mode().IsRegular() {
+		err = fmt.Errorf("%s is not a regular file: move it away", path)
+	}
+	if err != nil {
+		f.Close()
+		return nil, err
+	}
+	return f, nil
+}
+
+// flock is syscall.Flock; a test replaces it to make a home without flock.
+var flock = syscall.Flock
+
 // Release drops the lock.
 func (l *Lock) Release() {
 	if l == nil || l.f == nil {
@@ -89,20 +113,32 @@ func (l *Lock) Release() {
 }
 
 // Holder reports whether home's swap lock is held, and by whom (a zero
-// holder when its body is not written yet).
+// holder when its body is not written yet). Anything but a regular file at
+// the path is no lock: Acquire refuses it, so no swap runs under it. A file
+// that cannot be opened, or that cannot be locked for any reason but being
+// held (a home without flock), counts as not held too, so it never stands in
+// the way of a stop; the reason is logged, because a swap may be running
+// under a lock this process cannot see.
 func Holder(home string) (api.SwapHolder, bool) {
 	path := filepath.Join(home, FileLock)
-	f, err := os.Open(path)
+	f, err := openLock(path, os.O_RDONLY)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			slog.Warn("swap lock cannot be read; treating it as not held", "path", path, "err", err)
+		}
 		return api.SwapHolder{}, false
 	}
 	defer f.Close()
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); err == nil {
+	switch err := flock(int(f.Fd()), syscall.LOCK_SH|syscall.LOCK_NB); {
+	case err == nil:
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		return api.SwapHolder{}, false
+	case !errors.Is(err, syscall.EWOULDBLOCK):
+		slog.Warn("swap lock cannot be tested; treating it as not held", "path", path, "err", err)
 		return api.SwapHolder{}, false
 	}
 	var h api.SwapHolder
-	if b, err := os.ReadFile(path); err == nil {
+	if b, err := io.ReadAll(f); err == nil {
 		_ = json.Unmarshal(b, &h)
 	}
 	return h, true

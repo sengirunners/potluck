@@ -125,9 +125,7 @@ func module[T core.Module](t *testing.T, d *computeDaemon) T {
 }
 
 func TestComputeOnlyBoxesAcrossMachines(t *testing.T) {
-	old := teamlink.BeatEvery
-	teamlink.BeatEvery = time.Hour // the test beats by hand
-	t.Cleanup(func() { teamlink.BeatEvery = old })
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // the test beats by hand
 	ctx := context.Background()
 	tn := tailnettest.New()
 	a := startCompute(t, tn, "mini", tailnettest.Identity{NodeID: "nMINI", NodeKey: "nodekey:mini", Login: "judy@example.com", Host: "mini"})

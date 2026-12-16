@@ -155,6 +155,10 @@ type Store struct {
 	writers  map[string]*sql.DB // team projects only: the one writer connection (SPEC 17.3)
 	retired  []*sql.DB          // handles replaced by SetTeam, closed at Close (in-flight requests finish on them)
 
+	// switching: SetTeam holds it; WithPool's fn runs under its read lock,
+	// so a pool WithPool handed out is not swapped while fn uses it.
+	switching sync.RWMutex
+
 	addMu    sync.Mutex
 	added    map[Kind]map[string]string // AddMigrations (migrations.go)
 	deferred bool                       // OpenForWiring until Migrate: databases get the shell's migrations alone
@@ -272,8 +276,28 @@ func openTeam(ctx context.Context, path string, scripts map[string]string) (writ
 // SetTeam reopens project id's file with the team pool (one writer, four
 // readers) or back with the solo pool. kit/project calls it when a
 // project becomes team or solo (zm project team|solo). The old handles stay
-// open until Close, so requests already holding them finish.
+// open until Close, so requests already holding them finish. It waits for
+// every WithPool fn running to return (Switch).
 func (s *Store) SetTeam(ctx context.Context, id string, team bool) error {
+	return s.Switch(func(setTeam func(context.Context, string, bool) error) error { return setTeam(ctx, id, team) })
+}
+
+// Switch runs fn once no WithPool fn is running, and holds every new one
+// back until fn returns; fn switches pools with setTeam (SetTeam without
+// that wait), valid only until fn returns. A caller that keeps its own
+// record of which projects are team (kit/project's Registry) takes its own
+// lock inside fn: taken outside, that lock would be held while the switch
+// waits for WithPool fns in every project, and its readers would wait too.
+// fn may write registry.db (SetTeam's row), so WithPool must not be called
+// inside a registry.db transaction: it would wait for a switch that waits
+// for that transaction.
+func (s *Store) Switch(fn func(setTeam func(ctx context.Context, id string, team bool) error) error) error {
+	s.switching.Lock()
+	defer s.switching.Unlock()
+	return fn(s.setTeam)
+}
+
+func (s *Store) setTeam(ctx context.Context, id string, team bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	old, ok := s.projects[id]
@@ -302,6 +326,26 @@ func (s *Store) SetTeam(ctx context.Context, id string, team bool) error {
 	delete(s.writers, id)
 	s.projects[id] = db
 	return nil
+}
+
+// WithPool runs fn with project id's pool (the team readers for a team
+// project) and whether it is a team project; SetTeam and Switch wait until
+// fn returns, so the answer holds while fn runs. A solo write that must not
+// meet a team writer on the same file (events.Bus.Publish) checks team and
+// writes inside fn. While a switch waits for fn, every new WithPool (any
+// project) waits for that switch, so fn must not call WithPool, SetTeam or
+// Switch. api.NotFound for an unknown project.
+func (s *Store) WithPool(id string, fn func(db *sql.DB, team bool) error) error {
+	s.switching.RLock()
+	defer s.switching.RUnlock()
+	s.mu.RLock()
+	db, ok := s.projects[id]
+	_, team := s.writers[id]
+	s.mu.RUnlock()
+	if !ok {
+		return api.NotFound("project", id)
+	}
+	return fn(db, team)
 }
 
 // IsTeam reports whether project id's file has the team pool.
@@ -389,8 +433,9 @@ func (s *Store) Close() error {
 	}
 	s.retired = nil
 	if s.reg != nil {
+		// Kept, closed: work still ending reads Registry without s.mu, and gets
+		// "database is closed" where a nil handle would end the daemon.
 		errs = append(errs, s.reg.Close())
-		s.reg = nil
 	}
 	return errors.Join(errs...)
 }

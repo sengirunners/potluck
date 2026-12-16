@@ -128,7 +128,7 @@ func (p uninstallPlan) view(f uninstallFlags, done []viewStep, left []uninstallS
 		v.Heading = "Not everything is removed yet"
 		v.Lead = fmt.Sprintf("Potluck couldn't finish this step: %s. Choose Remove… to try again. %s", v.Left[0].Will, askHelp)
 		if v.Left[0].ID == tartReadStep {
-			v.Lead = "Potluck couldn't check what Tart has stored. Choose Remove… to try again, or deselect the Tart option to keep Tart. " + askHelp
+			v.Lead = "Potluck couldn't check what Tart holds, or whether something else still uses it. Choose Remove… to try again, or deselect the Tart option to keep Tart. " + askHelp
 		} else if id := v.Left[0].ID; id == tartImagesStep || id == tartAppStep {
 			v.Lead += " If the Tart option is shown, deselect it to keep the rest of Tart."
 		}

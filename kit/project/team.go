@@ -427,27 +427,31 @@ func TeamProjectsIn(ctx context.Context, db *sql.DB) ([]api.ProjectRef, error) {
 // SetTeam records project id as team (or solo) and switches its file's pool
 // (one writer, four readers). Moving the leases is the caller's (the work
 // module's MoveLeases); it calls this at the commit point of the move.
+// r.mu is taken inside store.Switch, once the store's in-flight solo writes
+// have finished, so readers of r never wait for those.
 func (r *Registry) SetTeam(ctx context.Context, id string, team bool) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	e, ok := r.byID[id]
-	if !ok {
-		return api.NotFound("project", id)
-	}
-	// The registry row first (the commit point of a move): a failed UPDATE
-	// leaves the pool as it was; a pool that will not switch puts the row
-	// back, so memory and the database never disagree.
-	if _, err := r.st.Registry().ExecContext(ctx, `UPDATE projects SET team = ? WHERE id = ?`, team, id); err != nil {
-		return err
-	}
-	if err := r.st.SetTeam(ctx, id, team); err != nil {
-		if _, rerr := r.st.Registry().ExecContext(context.WithoutCancel(ctx), `UPDATE projects SET team = ? WHERE id = ?`, e.team, id); rerr != nil {
-			return errors.Join(err, rerr)
+	return r.st.Switch(func(setTeam func(context.Context, string, bool) error) error {
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		e, ok := r.byID[id]
+		if !ok {
+			return api.NotFound("project", id)
 		}
-		return err
-	}
-	e.team = team
-	return nil
+		// The registry row first (the commit point of a move): a failed UPDATE
+		// leaves the pool as it was; a pool that will not switch puts the row
+		// back, so memory and the database never disagree.
+		if _, err := r.st.Registry().ExecContext(ctx, `UPDATE projects SET team = ? WHERE id = ?`, team, id); err != nil {
+			return err
+		}
+		if err := setTeam(ctx, id, team); err != nil {
+			if _, rerr := r.st.Registry().ExecContext(context.WithoutCancel(ctx), `UPDATE projects SET team = ? WHERE id = ?`, e.team, id); rerr != nil {
+				return errors.Join(err, rerr)
+			}
+			return err
+		}
+		e.team = team
+		return nil
+	})
 }
 
 // JoinedNodes counts the live node-bound tokens of project id: replicas
@@ -791,8 +795,16 @@ func (r *Registry) Redeem(ctx context.Context, in RedeemInput) (api.RedeemRespon
 		if in.Tagged && !tagged {
 			return errSpent
 		}
-		slug := r.Slug(pid)
-		if slug == "" || !r.IsTeam(pid) {
+		// The row, not Slug and IsTeam: those wait for r.mu, which SetTeam
+		// holds while it waits for this transaction to end.
+		var slug string
+		var team bool
+		switch err := tx.QueryRowContext(ctx, `SELECT slug, team FROM projects WHERE id = ?`, pid).Scan(&slug, &team); {
+		case errors.Is(err, sql.ErrNoRows):
+			return errSpent
+		case err != nil:
+			return err
+		case !team:
 			return errSpent
 		}
 		out = api.RedeemResponse{Cap: api.TeamCap{Project: pid, Slug: slug, Area: area, Role: role}, Machine: machine,

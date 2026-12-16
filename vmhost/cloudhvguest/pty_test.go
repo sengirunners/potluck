@@ -187,7 +187,11 @@ func TestPTYResizeWithNothingTyped(t *testing.T) {
 // says, after what its binding gives the box, and not at all in a guest that
 // cannot give it.
 func TestPTYCommandIsSetUpAsAnExecIs(t *testing.T) {
-	dir := t.TempDir()
+	// pwd prints the real path; t.TempDir is under a symlink on macOS.
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	var did []string
 	h := Hooks{Command: func(c *exec.Cmd) {
 		did = append(did, "command")

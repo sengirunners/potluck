@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -95,13 +96,13 @@ func (a *app) hostPause(ctx context.Context, forD, until string) (pauseAnswer, e
 	}
 	ans := pauseAnswer{Sizes: sharedSizes(f)}
 	for _, t := range f.Targets {
-		if t.Kind == "box" && t.RunTarget.Host == "" && t.Error != "" { // fail closed: work may run there
+		if t.Kind == "box" && !t.Elsewhere() && t.Error != "" { // fail closed: work may run there
 			ans.State, ans.Sizes, ans.Next = "refused", []string{}, a.cmd("host pause")
 			ans.Refused = &pauseRefusal{Reason: "job_unknown", Size: t.Name,
 				Message: fmt.Sprintf("whether work runs on %s cannot be read (%s): try again, or %s ends any now", t.Name, t.Error, a.cmd("host set closed"))}
 			return ans, nil
 		}
-		if t.Kind == "box" && t.RunTarget.Host == "" && len(t.Live) > len(t.Stopped) {
+		if t.Kind == "box" && !t.Elsewhere() && len(t.Live) > len(t.Stopped) {
 			ans.State, ans.Sizes, ans.Next = "refused", []string{}, a.cmd("host pause")
 			ans.Refused = &pauseRefusal{Reason: "job_running", Size: t.Name,
 				Message: fmt.Sprintf("work is running on %s: wait for it to finish, then run this again (%s ends it now)", t.Name, a.cmd("host set closed"))}
@@ -166,15 +167,17 @@ func (a *app) hostResume(ctx context.Context) (pauseAnswer, error) {
 	return ans, nil
 }
 
-// sharedSizes names this machine's shared sizes in f ([] for none).
+// sharedSizes names this machine's shared sizes in f, each once ([] for
+// none): f lists a size once per pool that has one of that name.
 func sharedSizes(f menubar.Facts) []string {
 	out := []string{}
 	for _, t := range f.Targets {
-		if t.Kind == "box" && t.RunTarget.Host == "" {
+		if t.Kind == "box" && !t.Elsewhere() {
 			out = append(out, t.Name)
 		}
 	}
-	return out
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // untilWords is ", until <time>" for an RFC 3339 time, "" for none.

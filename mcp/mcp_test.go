@@ -182,6 +182,42 @@ func TestSandboxSurfaceAndCaller(t *testing.T) {
 
 }
 
+// sandbox_stop names the tools in place of the daemon's command only in the
+// refusal of a sandbox without persist; every other bad_request keeps the
+// daemon's own hint.
+func TestSandboxStopHint(t *testing.T) {
+	const own = "the daemon's own hint"
+	for _, tc := range []struct {
+		name    string
+		refusal *api.Error
+		tools   bool
+	}{
+		{"without persist", api.Errorf(api.CodeBadRequest, "no disk to keep").WithData(computeapi.NotPersistent{ID: "a"}).WithHint(own), true},
+		{"a bad handle", api.Errorf(api.CodeBadRequest, "bad handle id").WithHint(own), false},
+		{"other data", api.Errorf(api.CodeBadRequest, "no").WithData(computeapi.TargetNotListed{Name: "a"}).WithHint(own), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := client.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				api.SetHeader(w.Header(), api.HeaderProtocol, api.WireProtocol)
+				if r.URL.Path == "/v0/run_targets" {
+					api.WriteJSON(w, http.StatusOK, computeapi.RunTargetList{Targets: []computeapi.RunTargetView{{RunTarget: computeapi.RunTarget{Name: "remote", Kind: "box"}}}})
+					return
+				}
+				api.WriteError(w, tc.refusal)
+			}))
+			cs := connect(t, func(context.Context) (*client.Client, error) { return c, nil })
+			r, err := cs.CallTool(context.Background(), &sdk.CallToolParams{Name: "sandbox_stop", Arguments: map[string]any{"handle": "box:remote/a"}})
+			if err != nil || !r.IsError {
+				t.Fatalf("stop: %+v %v", r, err)
+			}
+			text := r.Content[0].(*sdk.TextContent).Text
+			if strings.Contains(text, "sandbox_delete") != tc.tools || strings.Contains(text, own) == tc.tools {
+				t.Errorf("stop answered %q", text)
+			}
+		})
+	}
+}
+
 func TestServeDrainsEOF(t *testing.T) {
 	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}

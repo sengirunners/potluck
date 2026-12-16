@@ -259,6 +259,37 @@ func TestInstallRefusesADirectoryOthersCanWrite(t *testing.T) {
 	}
 }
 
+// A directory on the way to an installed build that others can write to lets
+// them swap what Tart starts as root. Install refuses it; a boot does not (a
+// lender whose directory another installer loosened keeps booting boxes), so
+// Status warns, with the repair, and the build stays usable.
+func TestStatusWarnsOfADirectoryOthersCanWriteAndABootStillStarts(t *testing.T) {
+	b, src := pin(t, "1.0-test", "build one")
+	s := testStore(t)
+	var c checks
+	if _, err := s.Install(src, b, c.check); err != nil {
+		t.Fatal(err)
+	}
+	if st := s.Status(); len(st.Warnings) != 0 {
+		t.Fatalf("sound store: %v", st.Warnings)
+	}
+	for _, d := range []string{s.Dir, filepath.Dir(s.Dir)} {
+		os.Chmod(d, 0o777)
+		st := s.Status()
+		if st.Current == nil || !st.Current.Pinned || len(st.Warnings) != 1 ||
+			!strings.Contains(st.Warnings[0], d+" is writable by group or others") || !strings.Contains(st.Warnings[0], "sudo chmod go-w "+d) {
+			t.Fatalf("%s at 777: %+v", d, st)
+		}
+		if _, err := s.CheckCurrent(); err != nil {
+			t.Fatalf("%s at 777: a boot is refused: %v", d, err)
+		}
+		os.Chmod(d, 0o755)
+		if st := s.Status(); len(st.Warnings) != 0 {
+			t.Fatalf("%s repaired: %v", d, st.Warnings)
+		}
+	}
+}
+
 func TestStatusRefusesALinkOutOfTheStore(t *testing.T) {
 	s := testStore(t)
 	b, src := pin(t, "1.0-test", "build one")

@@ -218,6 +218,8 @@ func TestHostVolumesKeyedByProject(t *testing.T) {
 	ctx := context.Background()
 	owner := client.WithHandler(dm.SocketHandler())
 	orchid, acme := ids.New(), ids.New() // team projects (by id) this host lends to
+	svc.JoinForTest(orchid, "orchid")
+	svc.JoinForTest(acme, "acme")
 	if _, err := computeclient.BindRunTarget(ctx, owner, computeapi.BindRunTargetRequest{Host: true, Share: []string{orchid, acme}, Target: computeapi.RunTarget{
 		Name: "sandbox", Driver: "vol", Kind: "box", Isolation: "ephemeral", Images: []string{refPin}}}); err != nil {
 		t.Fatal(err)
@@ -311,6 +313,8 @@ func TestHostRefusesCaseVariantKeys(t *testing.T) {
 	ctx := context.Background()
 	owner := client.WithHandler(dm.SocketHandler())
 	orchid, acme := ids.New(), ids.New() // team projects (by id) this host lends to
+	svc.JoinForTest(orchid, "orchid")
+	svc.JoinForTest(acme, "acme")
 	if _, err := computeclient.BindRunTarget(ctx, owner, computeapi.BindRunTargetRequest{Host: true, Share: []string{orchid, acme}, Target: computeapi.RunTarget{
 		Name: "sandbox", Driver: "vol", Kind: "box", Isolation: "ephemeral", Images: []string{refPin}}}); err != nil {
 		t.Fatal(err)

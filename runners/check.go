@@ -152,14 +152,18 @@ type instCheck struct {
 	tokens float64
 	filled time.Time
 	// start is the repository the next round begins with (lower case; "" the
-	// first): a cut round's next goes on from there, though repositories were
-	// connected or disconnected meanwhile.
+	// first): a cut round's next goes on from there, and the next after an
+	// installation refusal from the repository after the refused one, though
+	// repositories were connected or disconnected meanwhile.
 	start string
 	repo  map[string]*repoCheck
 	noted noted // what runners_checks last got
 	// back is the installation failing as a whole (GitHub has no such
-	// installation, or refuses its token: ghapp.WholeInstallation): one
-	// back-off, not one per repository.
+	// installation, or refuses its token: ghapp.WholeInstallation) before
+	// any repository of the round was answered: one back-off, not one per
+	// repository. Once GitHub has answered a list or minted a token in the
+	// round, such a refusal is the one repository's (its rc.back), so the
+	// others are not held up by it.
 	back backoff
 }
 
@@ -576,7 +580,8 @@ func (s *Service) checkInstallation(ctx context.Context, cl *ghapp.Client, inst 
 	}
 	var listed []ran
 	lists := runLists{ic, s.jobsReserve()}
-	cut := false // the lists stopped for the budget: ic.start is where, and the jobs of what was listed are still listed
+	heard := false // GitHub answered a list or minted a token in this round: the installation is there and accepts the App
+	cut := false   // the lists stopped for the budget: ic.start is where, and the jobs of what was listed are still listed
 lists:
 	for i := range n {
 		if ctx.Err() != nil {
@@ -595,6 +600,7 @@ lists:
 		}
 		failed := false
 		for _, st := range runStatuses {
+			minted := cl.Minted(inst)
 			l, err := cl.Runs(ctx, inst, name, st, rc.runs[st], lists)
 			rc.runs[st] = l
 			if ctx.Err() != nil {
@@ -611,13 +617,25 @@ lists:
 				r.stop(rateWhy(cl, inst, err))
 				return
 			}
+			if err == nil || cl.Minted(inst) != minted {
+				heard = true
+				ic.back = backoff{} // whatever the installation failed with before is over (a cached token's failed list says nothing of it)
+			}
+			if ghapp.WholeInstallation(err) && heard {
+				// The installation answered for another repository: the
+				// refusal is this one's (GitHub will not mint its token),
+				// and only it backs off.
+				s.fail(&r, &rc.back, inst, name+"'s token: "+oneLine(err.Error()))
+				failed = true
+				break
+			}
 			if ghapp.WholeInstallation(err) {
+				// The next round begins with the following repository, so
+				// one whose token alone is refused cannot hold up the rest.
+				ic.start = strings.ToLower(repos[(at+1)%n])
 				r.short = true
 				s.fail(&r, &ic.back, inst, "the App's installation: "+oneLine(err.Error()))
 				return
-			}
-			if err == nil || ghapp.Answered(err) {
-				ic.back = backoff{} // GitHub answered for the installation: whatever it failed with before is over
 			}
 			if err != nil {
 				s.fail(&r, &rc.back, inst, "listing "+name+"'s "+st+" runs: "+oneLine(err.Error()))

@@ -125,7 +125,7 @@ func run(argv []string) int {
 	fs.Var((*names)(&opt.NetResolve), "net-resolve", "a DNS name (or name:port, opened where the guest has no getent; default 443) a run or box must resolve; default with --net-allow: its names, or github.com (repeatable)")
 	fs.BoolVar(&opt.NetPeers, "net-peers", false, "run two runs or boxes at once and check neither reaches the other (IPv4 /24 and IPv6 link-local neighbours)")
 	fs.BoolVar(&opt.NetMulticast, "net-multicast", false, "check that what a run or box sends to a multicast group reaches no program on this machine that joined it")
-	fs.IntVar(&opt.NetPeerPort, "net-peer-port", 0, "the port the listening run uses for --net-peers (default 47123)")
+	fs.IntVar(&opt.NetPeerPort, "net-peer-port", 0, fmt.Sprintf("the port the listening run uses for --net-peers (default %d)", conformance.DefaultPeerPort))
 	fs.StringVar(&only, "only", "", "comma list of check groups: "+strings.Join(conformance.Groups, ", "))
 	fs.BoolVar(&asJSON, "json", false, "print results as JSON")
 	fs.StringVar(&jsonOut, "json-out", "", "write the results and the skipped checks' names to this file as JSON (version, driver, kind, passed, failed, skipped, results); written even when a check failed; it adds no output and changes no exit code (a file that cannot be written is named in the summary)")

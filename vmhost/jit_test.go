@@ -130,14 +130,27 @@ exec sleep 60
 `, run, out, errs, pidf, job)
 }
 
+// writeJob gives the fake runner its job whole: written beside it, then
+// renamed into place. The runner waits for the file to exist and sources it
+// at once, so a file it could see before its contents are written would
+// start the job with no GITHUB_* values at all ("of another repository").
+func writeJob(t *testing.T, job, body string) {
+	t.Helper()
+	tmp := job + ".tmp"
+	if err := os.WriteFile(tmp, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, job); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // runJob gives the fake runner (pid) its job and answers what it wrote once
 // the job ran or the hook stopped it.
 func runJob(t *testing.T, name, env, out, errs, job string, pid int) (string, bool) {
 	t.Helper()
 	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
-	if err := os.WriteFile(job, []byte("unset GITHUB_RUN_ID GITHUB_WORKFLOW_REF GITHUB_REF GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_EVENT_PATH; export "+env+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeJob(t, job, "unset GITHUB_RUN_ID GITHUB_WORKFLOW_REF GITHUB_REF GITHUB_REPOSITORY GITHUB_EVENT_NAME GITHUB_EVENT_PATH; export "+env+"\n")
 	for deadline := time.Now().Add(10 * time.Second); !strings.Contains(read(out), "always() step ran") &&
 		!(strings.Contains(read(errs), "zm:") && syscall.Kill(pid, 0) != nil); time.Sleep(20 * time.Millisecond) {
 		if time.Now().After(deadline) {
@@ -341,9 +354,7 @@ func TestJITHookStopsTheWorkerWithoutPs(t *testing.T) {
 			t.Fatal(err)
 		}
 		go func() { _ = launch.Wait() }()
-		if err := os.WriteFile(job, []byte("export GITHUB_EVENT_NAME=pull_request_target GITHUB_REPOSITORY=acme/app\n"), 0o600); err != nil {
-			t.Fatal(err)
-		}
+		writeJob(t, job, "export GITHUB_EVENT_NAME=pull_request_target GITHUB_REPOSITORY=acme/app\n")
 		worker := func() int { w, _ := strconv.Atoi(strings.TrimSpace(read(pidf + ".worker"))); return w }
 		for deadline := time.Now().Add(10 * time.Second); !strings.Contains(read(out), "always() step ran") &&
 			!(strings.Contains(read(errs), "zm:") && worker() > 1 && syscall.Kill(worker(), 0) != nil); time.Sleep(20 * time.Millisecond) {

@@ -123,7 +123,7 @@ func (s *Service) projectKeyRoutes(r *core.Router) {
 		if err != nil {
 			return nil, err
 		}
-		return s.projectKey(r.Context(), id)
+		return s.ProjectKey(r.Context(), id)
 	}))
 	r.HandleFunc("POST /v0/team/project-keys/{project}/forget", core.Local, "local: this machine's owner forgets a project id's authority key", jsonH(s.handleForgetKey))
 }
@@ -179,7 +179,9 @@ func keyID(r *http.Request) (string, error) {
 	return id, nil
 }
 
-func (s *Service) projectKey(ctx context.Context, id string) (api.ProjectKey, error) {
+// ProjectKey is the authority key project id is bound to on this machine;
+// api.CodeNotFound when no join bound it (or its owner forgot it).
+func (s *Service) ProjectKey(ctx context.Context, id string) (api.ProjectKey, error) {
 	k := api.ProjectKey{Project: id}
 	var bound int64
 	err := s.d.Store.Registry().QueryRowContext(ctx, `SELECT via, fingerprint, authority, bound FROM team_project_keys WHERE project = ?`, id).
@@ -216,7 +218,7 @@ func (s *Service) handleForgetKey(r *http.Request) (any, error) {
 	}
 	s.keyMu.Lock()
 	defer s.keyMu.Unlock()
-	k, err := s.projectKey(ctx, id)
+	k, err := s.ProjectKey(ctx, id)
 	if err != nil {
 		return nil, err
 	}

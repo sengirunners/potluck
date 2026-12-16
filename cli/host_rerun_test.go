@@ -26,11 +26,11 @@ import (
 // and what the run would do: no pull, no conformance, no change. --yes, or
 // a flag that says what to change, shares again as before.
 func TestHostRerunAsksFirst(t *testing.T) {
-	oldBeat, oldRunner, oldDetect, oldDriver := teamlink.BeatEvery, shareRunner, detectHost, shareDriver
+	oldRunner, oldDetect, oldDriver := shareRunner, detectHost, shareDriver
 	t.Cleanup(func() {
-		teamlink.BeatEvery, shareRunner, detectHost, shareDriver = oldBeat, oldRunner, oldDetect, oldDriver
+		shareRunner, detectHost, shareDriver = oldRunner, oldDetect, oldDriver
 	})
-	teamlink.BeatEvery = time.Hour // beaten by hand, below
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // beaten by hand, below
 	var ran atomic.Int32
 	shareRunner = runnerFunc(func(context.Context, string, ...string) (hostprobe.Result, error) {
 		ran.Add(1)
@@ -108,7 +108,7 @@ func TestHostRerunAsksFirst(t *testing.T) {
 // not shared again by a run for this one: that run is a first share there.
 func TestSharedAgainIsThisPools(t *testing.T) {
 	o := hostprobe.ShareOptions{NamePrefix: "solo", Earlier: []computeapi.RunTarget{
-		{Name: "solo-c1m2", Kind: "box"}, {Name: "solo-c2m4", Kind: "box"}, {Name: "other-c1m2", Kind: "box"}, {Name: "solo-c1m2@far", Kind: "box", Host: "far"},
+		{Name: "solo-c1m2", Kind: "box"}, {Name: "solo-c2m4", Kind: "box"}, {Name: "other-c1m2", Kind: "box"}, {Name: "solo-c1m2@far", Kind: "box", Host: "far", HostBinding: "solo-c1m2"},
 	}}
 	shared := map[string][]string{"solo-c1m2": {"alpha"}, "solo-c2m4": {"01BETAID"}}
 	for _, c := range []struct {

@@ -247,18 +247,25 @@ func TestPortStream(t *testing.T) {
 		t.Fatalf("after its dial's context ended the stream: %v", err)
 	}
 
-	// A port nothing listens on: bound, so that nothing else takes it.
-	s, err := syscall.Socket(syscall.AF_INET, syscall.SOCK_STREAM, 0)
+	// A port nothing listens on: the client's end of an open connection, so
+	// that nothing else takes it. A port only bound would do on Linux, but
+	// macOS leaves a dial to one unanswered for seconds instead of refusing.
+	// The client's end is bound before it connects: Linux lets a later
+	// connect reuse a port its own connect picked, so the box's dial could take
+	// it as its source and connect to itself; a port taken by bind is never
+	// reused that way.
+	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer syscall.Close(s)
-	syscall.CloseOnExec(s)
-	if err := syscall.Bind(s, &syscall.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}}); err != nil {
+	defer l.Close()
+	bound := net.Dialer{LocalAddr: &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)}}
+	held, err := bound.Dial("tcp", l.Addr().String())
+	if err != nil {
 		t.Fatal(err)
 	}
-	sa, _ := syscall.Getsockname(s)
-	silent := sa.(*syscall.SockaddrInet4).Port
+	defer held.Close()
+	silent := held.LocalAddr().(*net.TCPAddr).Port
 	// Such a stream holds no place of its sandbox's once it is refused. The
 	// collector is off for the count: it closes a socket nobody closed.
 	gc := debug.SetGCPercent(-1)

@@ -88,6 +88,11 @@ type Status struct {
 	Dir      string     `json:"dir"`
 	Current  *Installed `json:"current,omitempty"`
 	Previous *Installed `json:"previous,omitempty"`
+	// Warnings are faults in the directories above the builds, each with its
+	// repair. Install, rollback and uninstall refuse them; a boot does not
+	// (a lender whose directory another installer loosened keeps booting
+	// boxes), so they are only reported here.
+	Warnings []string `json:"warnings,omitempty"`
 }
 
 // Status reads the store without changing it; any user can.
@@ -111,7 +116,26 @@ func (s Store) Status() Status {
 		}
 		*l.into = in
 	}
+	if st.Current != nil || st.Previous != nil {
+		st.Warnings = s.dirWarnings()
+	}
 	return st
+}
+
+// dirWarnings is the fault of each directory from Top to Dir that safeDir
+// refuses, one line each (a directory that is not there is no fault).
+func (s Store) dirWarnings() []string {
+	path, err := s.path()
+	if err != nil {
+		return []string{err.Error()}
+	}
+	var ws []string
+	for _, p := range path {
+		if err := s.safeDir(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			ws = append(ws, err.Error())
+		}
+	}
+	return ws
 }
 
 // CheckCurrent verifies the build in use, as Status does, and returns its
@@ -412,17 +436,12 @@ func (s Store) prepare() error {
 	if os.Geteuid() != s.Owner {
 		return fmt.Errorf("changing %s needs uid %d (root); this runs as uid %d", s.Dir, s.Owner, os.Geteuid())
 	}
-	if !filepath.IsAbs(s.Dir) || !filepath.IsAbs(s.Top) {
-		return errors.New("the store's directories must be absolute")
+	path, err := s.path()
+	if err != nil {
+		return err
 	}
-	rel, err := filepath.Rel(s.Top, s.Dir)
-	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
-		return fmt.Errorf("%s is not below %s", s.Dir, s.Top)
-	}
-	p := s.Top
-	for _, part := range append([]string{""}, strings.Split(rel, string(filepath.Separator))...) {
-		p = filepath.Join(p, part)
-		if part != "" {
+	for i, p := range path {
+		if i > 0 { // Top is there already
 			if err := os.Mkdir(p, 0o755); err == nil {
 				if err := os.Lchown(p, s.Owner, s.Group); err != nil {
 					return err
@@ -434,23 +453,45 @@ func (s Store) prepare() error {
 				return fmt.Errorf("cannot make %s: %w", p, err)
 			}
 		}
-		fi, err := os.Lstat(p)
-		if err != nil {
-			return err
-		}
-		switch {
-		case !fi.IsDir():
-			return fmt.Errorf("%s is not a directory (a link is refused: every directory on the way to %s must be a real one)", p, s.Dir)
-		case uidOf(fi) != s.Owner && uidOf(fi) != 0:
-			return fmt.Errorf("%s is owned by uid %d: every directory on the way to %s must be owned by root, so no other user can swap the setuid file", p, uidOf(fi), s.Dir)
-		case fi.Mode().Perm()&0o022 != 0:
-			return fmt.Errorf("%s is writable by group or others (%s): every directory on the way to %s must be writable by root alone", p, fi.Mode().Perm(), s.Dir)
-		}
-		if err := aclSafe(p); err != nil {
+		if err := s.safeDir(p); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// path is every directory from Top down to Dir.
+func (s Store) path() ([]string, error) {
+	if !filepath.IsAbs(s.Dir) || !filepath.IsAbs(s.Top) {
+		return nil, errors.New("the store's directories must be absolute")
+	}
+	rel, err := filepath.Rel(s.Top, s.Dir)
+	if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+		return nil, fmt.Errorf("%s is not below %s", s.Dir, s.Top)
+	}
+	path := []string{s.Top}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		path = append(path, filepath.Join(path[len(path)-1], part))
+	}
+	return path, nil
+}
+
+// safeDir checks that p, one of path's directories, is a real one that no
+// other user can write to; a fault names its repair where there is one.
+func (s Store) safeDir(p string) error {
+	fi, err := os.Lstat(p)
+	if err != nil {
+		return err
+	}
+	switch {
+	case !fi.IsDir():
+		return fmt.Errorf("%s is not a directory (a link is refused: every directory on the way to %s must be a real one)", p, s.Dir)
+	case uidOf(fi) != s.Owner && uidOf(fi) != 0:
+		return fmt.Errorf("%s is owned by uid %d: every directory on the way to %s must be owned by root, so no other user can swap the setuid file (repair: sudo chown root %s)", p, uidOf(fi), s.Dir, p)
+	case fi.Mode().Perm()&0o022 != 0:
+		return fmt.Errorf("%s is writable by group or others (%s): every directory on the way to %s must be writable by root alone (repair: sudo chmod go-w %s)", p, fi.Mode().Perm(), s.Dir, p)
+	}
+	return aclSafe(p)
 }
 
 // lock holds the store's lock until the returned func runs.

@@ -118,6 +118,50 @@ type TargetNotListed struct {
 	Name string `json:"not_listed"`
 }
 
+// NotListedYet is the answer for a run target name a filling list
+// (RunTargetList.Filling) does not hold: unavailable, to be asked again in
+// a moment, as its host may simply not have advertised since the authority
+// started.
+func NotListedYet(name string) *api.Error {
+	return api.Errorf(api.CodeUnavailable, "no run target %s listed yet: the pool's authority has just started and its machines are still listing theirs", name).
+		WithData(TargetNotListed{Name: name}).WithHint(FillingHint)
+}
+
+// NotListedRefusal is an acquire's answer for a target not listed yet: also
+// marked AcquireRefused, as nothing was made. A request recorded there keeps
+// its target's name resolving, so a retry of one never meets this.
+func NotListedRefusal(err error) error {
+	name, ok := NotListed(err)
+	var e *api.Error
+	if !ok || !errors.As(err, &e) || e.Code != api.CodeUnavailable {
+		return err
+	}
+	return e.WithData(struct {
+		TargetNotListed
+		AcquireRefused
+	}{TargetNotListed{Name: name}, AcquireRefused{Reason: RefusedUnavailable}})
+}
+
+// NotPersistent is the data of a refusal to stop or start box ID because it
+// was created without persist: it has no disk to keep, and only its release
+// ends it.
+type NotPersistent struct {
+	ID string `json:"not_persistent"`
+}
+
+// IsNotPersistent says whether err is a refusal marked NotPersistent.
+func IsNotPersistent(err error) bool {
+	var e *api.Error
+	if !errors.As(err, &e) || e.Code != api.CodeBadRequest || len(e.Data) == 0 {
+		return false
+	}
+	var n NotPersistent
+	return json.Unmarshal(e.Data, &n) == nil && n.ID != ""
+}
+
+// FillingHint is what to do about a run target missing from a filling list.
+const FillingHint = "retry in a few seconds; within a minute every machine that is up has listed its run targets again"
+
 // NotListed says whether err is an answer marked TargetNotListed, and if so
 // the name it found no target for.
 func NotListed(err error) (string, bool) {

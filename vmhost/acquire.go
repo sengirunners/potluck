@@ -350,6 +350,12 @@ func (d *drv) noun() string {
 // waitStarted waits for the supervisor to start the run (or fail to), or
 // for a cancel of its acquire (progress.go, which then ends it).
 func (d *drv) waitStarted(id string) (record, error) {
+	return d.waitSupervisor(id, func(r record) bool { return d.st.cancelled(r.Target, r.Key) })
+}
+
+// waitSupervisor is waitStarted, given up as cancelled when stop says so of
+// the record still starting.
+func (d *drv) waitSupervisor(id string, stop func(record) bool) (record, error) {
 	deadline := time.Now().Add(time.Duration(d.cfg.BootTimeout+15) * time.Second)
 	for {
 		r, err := d.st.read(id)
@@ -357,7 +363,7 @@ func (d *drv) waitStarted(id string) (record, error) {
 			return r, err
 		}
 		switch {
-		case r.State == stStarting && d.st.cancelled(r.Target, r.Key):
+		case r.State == stStarting && stop(r):
 			return r, errCancelled
 		case r.State == stFailed:
 			_ = d.st.locked(func() error { d.st.remove(r); return nil })

@@ -167,7 +167,7 @@ func (a *app) disbandRead(ctx context.Context, c *client.Client, pool api.Projec
 		return plan, fmt.Errorf("the pool's sizes could not be read: %w", err)
 	}
 	for _, s := range sizes {
-		if s.RunTarget.Host == "" { // this machine's own: not a member machine's advert
+		if !s.Elsewhere() { // this machine's own: not a member machine's advert
 			plan.Shared = append(plan.Shared, s.Name)
 		}
 	}

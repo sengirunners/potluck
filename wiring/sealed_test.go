@@ -171,9 +171,7 @@ func TestSecretsSealedOnEveryLeg(t *testing.T) {
 }
 
 func sealedLegs(t *testing.T, via string) {
-	old := teamlink.BeatEvery
-	teamlink.BeatEvery = time.Hour // the test beats by hand
-	t.Cleanup(func() { teamlink.BeatEvery = old })
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // the test beats by hand
 	ctx := context.Background()
 	wire, logs := &syncBuf{}, &syncBuf{}
 	tn := tailnettest.New()
@@ -499,9 +497,7 @@ func refusedUntil(t *testing.T, what, who string, call func() error, tunnelHome 
 // clear, warning once; required refuses both ways; the pre-check names C;
 // a change takes effect at once.
 func TestSealingModes(t *testing.T) {
-	old := teamlink.BeatEvery
-	teamlink.BeatEvery = time.Hour
-	t.Cleanup(func() { teamlink.BeatEvery = old })
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour))
 	ctx := context.Background()
 	wire, logsA := &syncBuf{}, &syncBuf{}
 	tn := tailnettest.New()

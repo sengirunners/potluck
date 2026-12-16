@@ -62,7 +62,7 @@ func TestCheckoutIntoACOWVolume(t *testing.T) {
 	}
 	release(t, m, b)
 	h = acquireVol(t, m, volArgs("look", "alice", vol("deps", "work", "ro")))
-	if _, out := sh(t, m, h, `cd "$HOME/work" && cat node_modules/a/index.js probe.sh && ls -A`); out != "built\nlayer\nnode_modules\npackage.json\nprobe.sh\n" {
+	if _, out := sh(t, m, h, `cd "$HOME/work" && cat node_modules/a/index.js probe.sh && env -u CLICOLOR_FORCE -u CLICOLOR ls -A`); out != "built\nlayer\nnode_modules\npackage.json\nprobe.sh\n" {
 		t.Errorf("the layer after a checkout box: %q (want it as it was)", out)
 	}
 	release(t, m, h)

@@ -206,11 +206,17 @@ func (s *Service) lostEnded(ctx context.Context, job, run int64, attempt int, co
 	b, _ := json.Marshal(map[string]any{"job": job, "run": lo.run, "attempt": lo.attempt, "installation": lo.installation, "repo": lo.repo})
 	// One re-run item per run and attempt. One already settled (it found no
 	// lost job yet, or closed others) is due again for this one, else its row
-	// would stay ended until the 30-day delete.
+	// would stay ended until the 30-day delete. One still to be applied may be
+	// applying now, past its read of the run's lost jobs: its gen moves, so
+	// settle leaves it due and the next try reads this one too.
+	delivery := fmt.Sprintf("rerun-%d-%d", lo.run, lo.attempt)
+	if _, err := s.db().ExecContext(ctx, `UPDATE runners_inbox SET gen = gen + 1 WHERE delivery = ? AND done = 0`, delivery); err != nil {
+		return err
+	}
 	_, err = s.db().ExecContext(ctx, `INSERT INTO runners_inbox (delivery, event, body, next_at, received, lane) VALUES (?, ?, ?, 0, ?, ?)
 		ON CONFLICT(delivery) DO UPDATE SET body = excluded.body, next_at = 0, received = excluded.received, attempts = 0, fails = 0, done = 0
 		WHERE runners_inbox.done != 0`,
-		fmt.Sprintf("rerun-%d-%d", lo.run, lo.attempt), eventRerun, b, s.now().UnixNano(), laneServe)
+		delivery, eventRerun, b, s.now().UnixNano(), laneServe)
 	s.kick(laneServe)
 	return err
 }

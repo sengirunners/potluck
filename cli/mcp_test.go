@@ -34,7 +34,9 @@ func mcpCommand(t *testing.T, args ...string) *sdk.ClientSession {
 // mcpProgram is mcpCommand for a program built on the potluck command.
 func mcpProgram(t *testing.T, p Program, args ...string) *sdk.ClientSession {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	// The session's own limit only ends a hung command; a test that runs a
+	// pool of two daemons under -race takes longer than 30 s to get through it.
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	in, cw := io.Pipe()
 	cr, out := io.Pipe()
 	done := make(chan int, 1)
@@ -256,7 +258,6 @@ func TestMCPSandboxesAcrossTwoMachines(t *testing.T) {
 
 	// A sandbox without persist is not stopped: stop would delete it and its
 	// files, so it is refused, and the sandbox keeps working until deleted.
-	// A new session: this test has already used most of the first one's 30 s.
 	cs = mcpCommand(t, "mcp")
 	plain := mcpCall(t, cs, "sandbox_create", map[string]any{"ttl_s": 120, "client_request_id": "mcp-test-plain"})
 	var ph struct{ Handle string }

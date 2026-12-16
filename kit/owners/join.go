@@ -14,6 +14,7 @@ package owners
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"github.com/sengirunners/potluck/kit/config"
 	"net/http"
@@ -201,14 +202,15 @@ func (s *Service) admit(ctx context.Context, l *login, acc Account) (api.RedeemR
 	src := source(acc.ID, from)
 	var who api.Identity
 	var out project.Admitted
+	var created bool // the join made who: an account seen here for the first time
 	for i := 1; i < 100; i++ {
-		var linked string
 		in := project.AdmitInput{Node: l.node, Machine: l.machine, Project: p.ID, Area: area, Role: role, By: src, Account: acc.ID,
 			Note: fmt.Sprintf("joined from %s by GitHub @%s", l.machine, acc.Login)}
 		// An account that owns several identities joins as the one it
 		// linked first: a join picks one, the same one every time.
-		if err := s.d.Store.Registry().QueryRowContext(ctx, `SELECT identity FROM owner_links WHERE account = ?
-			ORDER BY linked, identity LIMIT 1`, acc.ID).Scan(&linked); err == nil {
+		if linked, err := s.joinsAs(ctx, acc.ID); err != nil {
+			return api.RedeemResponse{}, err
+		} else if linked != "" {
 			if who, err = s.d.Projects.Identity(ctx, linked); err != nil {
 				return api.RedeemResponse{}, err
 			}
@@ -228,6 +230,7 @@ func (s *Service) admit(ctx context.Context, l *login, acc Account) (api.RedeemR
 				return err
 			}
 		}
+		created = in.MustCreate
 		out, err = s.d.Projects.Admit(ctx, in)
 		if project.IsIdentityTaken(err) {
 			continue
@@ -248,6 +251,9 @@ func (s *Service) admit(ctx context.Context, l *login, acc Account) (api.RedeemR
 			"%s (the machine owner or a project admin), and %s.",
 			acc.Login, acc.ID, p.Slug, who.Name, out.Cap.Role, areaSuffix(out.Cap.Area), l.from,
 			config.Command("identity unlink", "github", who.Name, "--revoke"), config.Command("revoke", "@"+acc.Login, p.Slug)))
+		if from.kind == KindOrg && created {
+			s.tellOrgJoinAfterRemoval(ctx, p, acc, who, from, out.Cap)
+		}
 	}
 	if _, err := s.d.Events.Publish(ctx, events.Input{Type: api.EventTeamJoined, Subject: out.Machine, Data: api.TeamJoined{
 		Project: api.ProjectRef{ID: out.Cap.Project, Slug: out.Cap.Slug}, Area: out.Cap.Area, Role: out.Cap.Role,
@@ -255,6 +261,58 @@ func (s *Service) admit(ctx context.Context, l *login, acc Account) (api.RedeemR
 		s.d.Log.Warn("owners: publish joined", "err", err)
 	}
 	return out.RedeemResponse, nil
+}
+
+// tellOrgJoinAfterRemoval tells the owners of project p (not the joiner)
+// that acc joined as who only through an org's grant while the project
+// holds an owner's removal or lowering: a person an owner removed can get a
+// second GitHub account into the org and join as a new person, whom no
+// ceiling knows (zm-eakh.12.23.30). The join is not refused; the owners
+// decide. The caller asks only for a join that made who (an account seen
+// for the first time); an account an admin granted by name here is no
+// stranger, so it is not told either.
+func (s *Service) tellOrgJoinAfterRemoval(ctx context.Context, p api.ProjectRef, acc Account, who api.Identity, org grantKey, c api.TeamCap) {
+	var named int
+	if err := s.d.Store.Registry().QueryRowContext(ctx, `SELECT count(*) FROM github_grants WHERE project = ? AND account = ? AND kind = ?`,
+		p.ID, acc.ID, KindUser).Scan(&named); err != nil {
+		s.d.Log.Warn("owners: reading the account's grants", "err", err)
+		return
+	}
+	if named > 0 {
+		return
+	}
+	held, err := s.d.Projects.CeilingIdentities(ctx, p.ID)
+	if err != nil {
+		s.d.Log.Warn("owners: reading the project's ceilings", "err", err)
+		return
+	}
+	if len(held) == 0 {
+		return
+	}
+	var orgLogin string
+	if err := s.d.Store.Registry().QueryRowContext(ctx, `SELECT login FROM github_grants WHERE account = ? AND project = ? AND area = ?`,
+		org.account, p.ID, org.area).Scan(&orgLogin); err != nil {
+		orgLogin = org.account
+	}
+	body := fmt.Sprintf("GitHub @%s (%s) joined %s as identity %s (%s%s) only through org @%s's grant, and an owner has removed or lowered %s in %s. "+
+		"If @%s is one of them on another GitHub account: %s; and %s stops the org's members joining.",
+		acc.Login, acc.ID, p.Slug, who.Name, c.Role, areaSuffix(c.Area), orgLogin, strings.Join(held, ", "), p.Slug,
+		acc.Login, config.Command("identity unlink", "github", who.Name, "--revoke"), config.Command("revoke", "@"+orgLogin, p.Slug))
+	if err := s.d.Notify(ctx, core.Notice{Project: p, To: "owners", Body: body}); err != nil && !errors.Is(err, core.ErrNoNotifier) {
+		s.d.Log.Warn("owners: mail", "to", "owners", "project", p.Slug, "err", err)
+	}
+}
+
+// joinsAs is the identity id account joins as: the one it linked first
+// ("" when it has none yet), the same one every time.
+func (s *Service) joinsAs(ctx context.Context, account string) (string, error) {
+	var id string
+	err := s.d.Store.Registry().QueryRowContext(ctx, `SELECT identity FROM owner_links WHERE account = ?
+		ORDER BY linked, identity LIMIT 1`, account).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return id, err
 }
 
 // identityName is the i-th name tried for a new identity of acc: the

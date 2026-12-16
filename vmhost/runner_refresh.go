@@ -192,7 +192,7 @@ func hostRunner(ctx context.Context, dir, plat string) (string, error) {
 		return "", fmt.Errorf("no pinned GitHub runner for %s", plat)
 	}
 	cache := filepath.Join(dir, "cache", "runner")
-	if err := os.MkdirAll(cache, 0o700); err != nil {
+	if err := mkdirUnder(dir, cache, 0o700); err != nil {
 		return "", failWhy(protocol.WhyHostCache, err)
 	}
 	final := filepath.Join(cache, runnerTarball(plat))

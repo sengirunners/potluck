@@ -104,7 +104,7 @@ func TestFinishLeavesAnInstalledOne(t *testing.T) {
 	if err := p.Finish(); !errors.Is(err, tartpin.ErrNotOurs) {
 		t.Fatal(err)
 	}
-	if _, ours := p.Installed(); !ours {
+	if _, ours, _ := p.Installed(); !ours {
 		t.Fatal("it is gone")
 	}
 }
@@ -215,5 +215,31 @@ func TestDropSpareLockLeavesAnInstallGoingOn(t *testing.T) {
 	}
 	if _, err := os.Stat(p.Program()); err != nil {
 		t.Fatalf("a tart.app with no record went: %v", err)
+	}
+}
+
+// A bundle that cannot be read is not known to be changed: Remove and Plan
+// say it was unread, and leave it.
+func TestUnreadableBundleIsUnreadNotChanged(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads any file")
+	}
+	p := installed(t)
+	if err := os.Chmod(p.Program(), 0); err != nil {
+		t.Fatal(err)
+	}
+	defer os.Chmod(p.Program(), 0o755)
+	if _, ours, err := p.Installed(); ours || !errors.Is(err, tartpin.ErrUnread) {
+		t.Fatalf("Installed: ours %v, err %v", ours, err)
+	}
+	_, _, b := tartpintest.Release(t, "1.0.0", tartpintest.Whole())
+	if _, err := p.Plan(b); !errors.Is(err, tartpin.ErrUnread) || errors.Is(err, tartpin.ErrNotOurs) {
+		t.Fatalf("Plan: %v", err)
+	}
+	if _, err := p.Remove(); !errors.Is(err, tartpin.ErrUnread) || errors.Is(err, tartpin.ErrNotOurs) {
+		t.Fatalf("Remove: %v", err)
+	}
+	if _, err := os.Lstat(p.App()); err != nil {
+		t.Fatal(err)
 	}
 }

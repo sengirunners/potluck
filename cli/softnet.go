@@ -92,6 +92,9 @@ func (a *app) softnetStatusCmd() *cobra.Command {
 			}
 			printInstalled(w, "managed, in use", st.Current)
 			printInstalled(w, "managed, previous", st.Previous)
+			for _, wn := range st.Warnings {
+				fmt.Fprintln(w, "  warning: "+wn+"; boxes still start, but install, rollback and uninstall refuse it")
+			}
 			if used.SoftnetPath != "" {
 				fmt.Fprintf(w, "Potluck's boxes run: Softnet %s at %s\n", orUnknown(used.SoftnetVersion), used.SoftnetPath)
 			}

@@ -32,7 +32,7 @@ func nothingInstalled(t *testing.T, p tartpin.Place) {
 	for _, e := range ents {
 		t.Errorf("%s was left in %s", e.Name(), p.AppsDir)
 	}
-	if _, ok := p.Installed(); ok {
+	if _, ok, _ := p.Installed(); ok {
 		t.Error("a record says Potluck installed Tart")
 	}
 }
@@ -54,7 +54,7 @@ func TestInstallPutsTheBundleInPlaceAndRecordsIt(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(p.AppsDir, "LICENSE")); err == nil {
 		t.Fatal("the release's LICENSE landed in Applications")
 	}
-	if rec, ok := p.Installed(); !ok || rec.Version != "1.0.0" {
+	if rec, ok, _ := p.Installed(); !ok || rec.Version != "1.0.0" {
 		t.Fatalf("record %+v %v", rec, ok)
 	}
 	if ents, _ := os.ReadDir(p.AppsDir); len(ents) != 1 {
@@ -88,7 +88,7 @@ func TestInstallReplacesOnlyItsOwnCopy(t *testing.T) {
 	if err := os.WriteFile(p.Program(), []byte("mine"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := p.Installed(); ok {
+	if _, ok, _ := p.Installed(); ok {
 		t.Fatal("a changed copy still counts as Potluck's")
 	}
 	if _, err := p.Install(old, ob); !errors.Is(err, tartpin.ErrNotOurs) {
@@ -213,7 +213,7 @@ func TestAnOlderPotluckNeverDowngrades(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(p.App(), "Contents", "old")); err == nil {
 		t.Fatal("the older release was swapped in")
 	}
-	if rec, _ := p.Installed(); rec.Version != "2.43.0" {
+	if rec, _, _ := p.Installed(); rec.Version != "2.43.0" {
 		t.Fatalf("record %+v", rec)
 	}
 }

@@ -123,6 +123,9 @@ func (a *app) doctorCmd() *cobra.Command {
 				return err
 			}
 			r := detectHost(cmd.Context(), dir)
+			if p, err := hostprobe.HostDefaultImage(r, "oci"); err == nil { // a short box on the filtered network gets out (only a warning)
+				hostprobe.CheckBoxNet(cmd.Context(), shareRunner, &r, p.Image)
+			}
 			out := doctorReport{Report: r, Share: lim.Fraction()}
 			var images []string // what host shares without --image: the best layer's default
 			if b, ok := r.Best(); ok {
@@ -709,7 +712,7 @@ func (a *app) bindingAdmission(ctx context.Context) []doctorAdmission {
 	}
 	var out []doctorAdmission
 	for _, t := range ts {
-		if t.Kind == "box" && t.Host == "" && t.Config["admission_url"] != "" {
+		if t.Kind == "box" && !t.Elsewhere() && t.Config["admission_url"] != "" {
 			out = append(out, doctorAdmission{Binding: t.Name, URL: t.Config["admission_url"], TTLS: t.Config["admission_ttl_s"], TokenFile: t.Config["admission_token_file"]})
 		}
 	}

@@ -256,6 +256,20 @@ type Grant struct {
 	// AlsoLowered names the other identities of the same GitHub account
 	// whose grant on the object a removal or lowering took down with it.
 	AlsoLowered []string `json:"also_lowered,omitempty"`
+	// CancelledInvites are the unredeemed invites a removal or lowering
+	// removed because redeeming them would give back what it took (the
+	// identity's, and those of AlsoLowered's), on objects the caller
+	// administers; an invite the identity's grant still covers goes too.
+	CancelledInvites []CancelledInvite `json:"cancelled_invites,omitempty"`
+}
+
+// CancelledInvite is an unredeemed invite an owner's removal or lowering
+// removed (Grant.CancelledInvites).
+type CancelledInvite struct {
+	ID   string `json:"id"`
+	As   string `json:"as"` // the identity it was for
+	Area string `json:"area,omitempty"`
+	Role string `json:"role"`
 }
 
 // GrantRequest is POST /v0/grants and DELETE /v0/grants (Role ignored).
@@ -279,8 +293,9 @@ type GrantList struct {
 // ceiling never takes an area join below that area's own grant, nor an
 // area ceiling a whole-project join below the whole-project grant). It
 // outlives the grant row. An admin lifts it by a grant to the identity on
-// the same project or area, or an invite there, at LoweredFrom or above; a
-// GitHub grant (user or org) never lifts it.
+// the same project or area, or an invite there, at LoweredFrom or above
+// (a grant below that sets the ceiling to it); a GitHub grant (user or
+// org) never lifts it.
 type Ceiling struct {
 	Identity string `json:"identity"` // identity name
 	Project  string `json:"project"`  // slug

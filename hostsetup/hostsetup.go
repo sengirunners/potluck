@@ -243,6 +243,27 @@ func (r *Run) Succeeded() bool {
 	return true
 }
 
+// ForgetBlocked removes the home's record when it is a finished run that
+// blocked: what it was about was shared, and the person who stopped sharing
+// ended it, so a later status has no blocked setup to report. It reports
+// whether it removed one; any other record, and none, stay as they are. The
+// caller holds that no host run is going on.
+func ForgetBlocked(home string) (bool, error) {
+	r, err := Read(home)
+	if err != nil || r == nil || r.Ended == "" || r.Blocked() == nil {
+		return false, err
+	}
+	if err := os.Remove(filepath.Join(home, FileName)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	return true, nil
+}
+
+// ErrEmpty is Read's error for a record with nothing in it: a run that could
+// not write it (a full disk) empties the last run's rather than leave an
+// older result standing.
+var ErrEmpty = errors.New("the record is empty: the last run could not write it")
+
 // Read is the home's record: nil, nil when no host run wrote one.
 func Read(home string) (*Run, error) {
 	b, err := os.ReadFile(filepath.Join(home, FileName))
@@ -251,6 +272,9 @@ func Read(home string) (*Run, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if len(b) == 0 {
+		return nil, fmt.Errorf("%s: %w", FileName, ErrEmpty)
 	}
 	var r Run
 	if err := json.Unmarshal(b, &r); err != nil {
@@ -299,6 +323,8 @@ type Tracker struct {
 	// err is the first failure to write the record (the run goes on: the
 	// record serves host status, not the run).
 	err error
+	// wrote is that the record on disk is this run's.
+	wrote bool
 	// again is the command that runs the setup again; the record's Again,
 	// AgainArgs and NeedsInvite are made from it (setAgain).
 	again Command
@@ -314,7 +340,9 @@ func (t *Tracker) Err() error {
 	return t.err
 }
 
-// Start begins home's record for a new run, replacing the last one's.
+// Start begins home's record for a new run, replacing the last one's: when
+// this run's cannot be written (a full disk), the last one's is emptied, so
+// that it reads as unreadable and never as this run's.
 // again is the command that runs it again; redact is text never written
 // (the invite code). home "" records nothing.
 func Start(home string, again Command, redact ...string) *Tracker {
@@ -578,8 +606,17 @@ func (t *Tracker) save() {
 	if err == nil {
 		err = writeFile(t.path, append(b, '\n'))
 	}
-	if err != nil && t.err == nil {
+	if err == nil {
+		t.wrote = true
+		return
+	}
+	if t.err == nil {
 		t.err = err
+	}
+	if !t.wrote { // emptying a file takes no room
+		if terr := os.Truncate(t.path, 0); terr != nil && !errors.Is(terr, fs.ErrNotExist) {
+			t.err = errors.Join(t.err, fmt.Errorf("the last run's record stays: %w", terr))
+		}
 	}
 }
 

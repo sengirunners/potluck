@@ -16,7 +16,6 @@ import (
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/kit/config"
-	"github.com/sengirunners/potluck/kit/ids"
 	"github.com/sengirunners/potluck/kit/server"
 	"github.com/sengirunners/potluck/runtarget"
 	"github.com/sengirunners/potluck/wiring"
@@ -283,10 +282,14 @@ func TestSharePoolBindingReadsBack(t *testing.T) {
 	ctx := context.Background()
 	owner, _ := refDaemon(t)
 	run := &fakeRunner{on: func(string) (Result, bool) { return Result{Stdout: "PASS"}, true }}
-	// The pool is named by its project id: this daemon joined no project,
-	// and a name is refused unless it names a project the machine is in.
+	// The pool is named by a project id the host may share with: this
+	// daemon joined no project, so its own project acme's.
+	pool, err := owner.GetProject(ctx, "acme")
+	if err != nil {
+		t.Fatal(err)
+	}
 	res, err := shareOn(ctx, run, computeclient.Owner{C: owner}, ShareOptions{Report: bigReport(), Images: []string{pinA}, Sizes: []string{"c1m2"},
-		NamePrefix: "mini", Driver: "ref", Pool: ids.New()})
+		NamePrefix: "mini", Driver: "ref", Pool: pool.ID})
 	if err != nil || res.Failed() {
 		t.Fatalf("%v %+v", err, res.Sizes)
 	}

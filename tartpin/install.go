@@ -116,26 +116,47 @@ func (p Place) MarkUsedElsewhere() error {
 // made is the record of the bundle at app, when it is one Potluck made and
 // nothing in it has changed since.
 func (p Place) made(app string) (Record, bool) {
+	rec, ok, _ := p.inspect(app)
+	return rec, ok
+}
+
+// ErrUnread is returned when the tart.app at App() could not be read (a
+// permission or disk error), so whether it is Potluck's unchanged bundle is
+// not known: it is left as it is, and is not called changed.
+var ErrUnread = errors.New("a tart.app that could not be read is there")
+
+// inspect is made, and the reason when app is there but could not be read.
+// A bundle that is not there, is a link or a file, or holds anything but
+// plain files and folders is not Potluck's: no error.
+func (p Place) inspect(app string) (Record, bool, error) {
 	recs := p.records()
 	if len(recs) == 0 {
-		return Record{}, false
+		return Record{}, false, nil
 	}
 	ino, tree, err := identify(app)
-	if err != nil {
-		return Record{}, false
+	switch {
+	case errors.Is(err, errNotBundle), errors.Is(err, fs.ErrNotExist):
+		return Record{}, false, nil
+	case err != nil:
+		return Record{}, false, fmt.Errorf("%w (%v)", ErrUnread, err)
 	}
 	for _, r := range recs {
 		if r.Inode == ino && r.Tree == tree {
-			return r, true
+			return r, true, nil
 		}
 	}
-	return Record{}, false
+	return Record{}, false, nil
 }
 
 // Installed is Potluck's bundle at App(), when one is there unchanged.
 // Anything else at App() (a lender's own copy, one changed since, a link)
-// is not Potluck's to replace.
-func (p Place) Installed() (Record, bool) { return p.made(p.App()) }
+// is not Potluck's to replace. The error (ErrUnread) says that the bundle
+// could not be read, so which of those it is is not known.
+func (p Place) Installed() (Record, bool, error) { return p.inspect(p.App()) }
+
+// errNotBundle marks what is at a path as not a bundle Potluck could have
+// made: a link, a file, or something but plain files and folders in it.
+var errNotBundle = errors.New("not a plain bundle folder")
 
 // identify is the bundle folder app's inode and treeSHA256; a link or a
 // file is an error.
@@ -146,7 +167,7 @@ func identify(app string) (uint64, string, error) {
 	}
 	st, ok := fi.Sys().(*syscall.Stat_t)
 	if !fi.IsDir() || !ok {
-		return 0, "", fmt.Errorf("%s is not a folder", app)
+		return 0, "", fmt.Errorf("%s is not a folder: %w", app, errNotBundle)
 	}
 	tree, err := treeSHA256(app)
 	return uint64(st.Ino), tree, err
@@ -177,7 +198,7 @@ func treeSHA256(dir string) (string, error) {
 			}
 			fmt.Fprintf(h, "file %q %v %s\n", rel, fi.Mode()&0o111 != 0, sum)
 		default:
-			return fmt.Errorf("%s is not a plain file or folder", path)
+			return fmt.Errorf("%s is not a plain file or folder: %w", path, errNotBundle)
 		}
 		return nil
 	})
@@ -269,8 +290,10 @@ type Plan struct {
 // Potluck did not install is at App(). The one home of that decision: the
 // command's dry run and Install both read it.
 func (p Place) Plan(b Build) (Plan, error) {
-	rec, ours := p.Installed()
+	rec, ours, err := p.Installed()
 	switch {
+	case err != nil:
+		return Plan{}, fmt.Errorf("%s: %w", p.App(), err)
 	case !ours && lexists(p.App()):
 		return Plan{}, fmt.Errorf("%s: %w", p.App(), ErrNotOurs)
 	case !ours:

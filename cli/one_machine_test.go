@@ -66,11 +66,11 @@ func soloMachine(t *testing.T, bug string) *machine {
 // soloMachineOn is soloMachine on the tailnet tn, where other machines are.
 func soloMachineOn(t *testing.T, tn *tailnettest.Net, bug string) *machine {
 	t.Helper()
-	oldBeat, oldRunner, oldDetect, oldDriver := teamlink.BeatEvery, shareRunner, detectHost, shareDriver
+	oldRunner, oldDetect, oldDriver := shareRunner, detectHost, shareDriver
 	t.Cleanup(func() {
-		teamlink.BeatEvery, shareRunner, detectHost, shareDriver = oldBeat, oldRunner, oldDetect, oldDriver
+		shareRunner, detectHost, shareDriver = oldRunner, oldDetect, oldDriver
 	})
-	fakeHost()
+	fakeHost(t)
 
 	m := startMachine(t, tn, "solo", "judy@example.com")
 	fix, _ := filepath.EvalSymlinks(t.TempDir())
@@ -94,8 +94,9 @@ func soloMachineOn(t *testing.T, tn *tailnettest.Net, bug string) *machine {
 
 // fakeHost makes host runs in this process see a Linux machine that can
 // share and whose every command passes.
-func fakeHost() {
-	teamlink.BeatEvery = time.Hour // beaten by hand
+func fakeHost(t *testing.T) {
+	t.Helper()
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // beaten by hand
 	shareRunner = runnerFunc(func(context.Context, string, ...string) (hostprobe.Result, error) {
 		return hostprobe.Result{Stdout: "PASS"}, nil
 	})

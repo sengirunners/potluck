@@ -5,10 +5,12 @@ import (
 	"database/sql"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/authz"
+	"github.com/sengirunners/potluck/kit/ids"
 	"github.com/sengirunners/potluck/kit/store"
 )
 
@@ -34,10 +36,30 @@ type RemoveOptions struct {
 	Force bool
 }
 
+// RemoveTarget is the project a Remove is ending, as it was read before the
+// transaction: a hook inside the transaction asks it, never the Registry (whose
+// mu a writer holds while it waits for registry.db's write lock, which the
+// transaction holds).
+type RemoveTarget struct {
+	api.ProjectRef
+	file File
+}
+
+// Section is the target's parsed section name (as Registry.Section).
+func (t RemoveTarget) Section(name string) any { return t.file.Section(name) }
+
+// Names reports whether ref (a ULID in either case, or a slug in any case)
+// names the target: Registry.Lookup's rule, answered without the Registry.
+func (t RemoveTarget) Names(ref string) bool {
+	up := strings.ToUpper(ref)
+	return ref == t.ID || up == t.ID && ids.Valid(up) || strings.ToLower(ref) == t.Slug
+}
+
 // RemoveHook runs inside Remove's transaction before the project's own rows
-// go: a module deletes what it keeps in registry.db for project (a ULID), or
-// refuses the removal with an error that says what to end first.
-type RemoveHook func(ctx context.Context, tx *sql.Tx, project string, opts RemoveOptions) error
+// go: a module deletes what it keeps in registry.db for the target, or
+// refuses the removal with an error that says what to end first. It never
+// calls the Registry (Lookup, Slug, Section): the target carries what it needs.
+type RemoveHook func(ctx context.Context, tx *sql.Tx, target RemoveTarget, opts RemoveOptions) error
 
 // OnRemove adds a hook to every later Remove. Set before serving.
 func (r *Registry) OnRemove(f RemoveHook) {
@@ -69,16 +91,17 @@ func (r *Registry) OnRemoved(f RemovedHook) {
 // not returned as an error, so a caller never reports failure for a removal
 // that happened.
 func (r *Registry) Remove(ctx context.Context, sub *authz.Subject, ref string, opts RemoveOptions) (api.RemoveProjectResponse, error) {
-	// One removal at a time. r.mu is not held while the hooks run: they ask
-	// the registry (Lookup) like any module.
+	// One removal at a time. r.mu is not held while the hooks run: they get
+	// the target, read here, and never ask the registry.
 	r.removeMu.Lock()
 	defer r.removeMu.Unlock()
 	r.mu.RLock()
 	id := r.idOf(ref)
-	var slug string
+	var target RemoveTarget
 	if id != "" {
-		slug = r.byID[id].file.Slug
+		target = RemoveTarget{ProjectRef: api.ProjectRef{ID: id, Slug: r.byID[id].file.Slug}, file: r.byID[id].file}
 	}
+	slug := target.Slug
 	hooks := slices.Clone(r.removers)
 	after := slices.Clone(r.removedHooks)
 	r.mu.RUnlock()
@@ -91,7 +114,7 @@ func (r *Registry) Remove(ctx context.Context, sub *authz.Subject, ref string, o
 	var machines []string
 	err := store.Tx(ctx, r.st.Registry(), func(tx *sql.Tx) error {
 		for _, h := range hooks {
-			if err := h(ctx, tx, id, opts); err != nil {
+			if err := h(ctx, tx, target, opts); err != nil {
 				return err
 			}
 		}
@@ -130,9 +153,12 @@ func (r *Registry) Remove(ctx context.Context, sub *authz.Subject, ref string, o
 	if err != nil {
 		return api.RemoveProjectResponse{}, err
 	}
+	// The slug the entry holds now, not slug: a rename that landed before the
+	// transaction moved bySlug to its new one (a rename waiting on the write
+	// lock meanwhile finds no row and answers not found).
 	r.mu.Lock()
+	delete(r.bySlug, r.byID[id].file.Slug)
 	delete(r.byID, id)
-	delete(r.bySlug, slug)
 	r.mu.Unlock()
 	r.forgetMachines()
 	// The registry no longer knows the project, so nothing below can undo

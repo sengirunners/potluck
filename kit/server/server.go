@@ -255,7 +255,7 @@ func (dm *Daemon) wire(ctx context.Context, w Wiring) error {
 		mod.Routes(r)
 	}
 	r.Fallback(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		api.WriteError(w, api.Errorf(api.CodeNotFound, "no route %s %s", r.Method, r.URL.Path).WithHint("see API.md"))
+		api.WriteError(w, api.NoRoute(r.Method, r.URL.Path))
 	}))
 	if err := r.CheckAdmits(); err != nil {
 		return err

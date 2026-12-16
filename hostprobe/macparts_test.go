@@ -54,7 +54,7 @@ func TestMacPartsHollowTartApp(t *testing.T) {
 // Combined problems give the layer exactly these: root steps and the
 // hardening warning are offered only where no other part stops the Mac.
 func TestTartLayerAcrossParts(t *testing.T) {
-	oldHelp := "--net-softnet --net-softnet-block --net-softnet-allow --no-graphics --no-audio --no-clipboard" // no --no-usb-accessories: a warning
+	oldHelp := "--net-softnet --net-softnet-block --net-softnet-allow --net-softnet-control-fd --no-graphics --no-audio --no-clipboard" // no --no-usb-accessories: a warning
 	for _, tc := range []struct {
 		name     string
 		edit     func(r *fakeRunner, f *macFacts)

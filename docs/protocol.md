@@ -178,7 +178,7 @@ refuses a binding whose `describe` lacks one (`runtarget.describeOf`). Everythin
 | --- | --- | --- |
 | `describe` | none | see [describe](#describe) below |
 | `acquire` | all kinds: `request_id`, `actor`, `ttl_s`?. db: `name`, `ref`?, `commit`?. run: `ref`, `commit`, `script`, `args`? (array of strings). box: `image`?, `ref`? and `commit`?, `jit_config`?, `jit_guard`? (`{"repo", "events"?}`), `net`? (`"on"` or `"off"`), `persist`? (bool), `volumes`? (`[{"name", "path", "mode"?, "sealed"?, "checkout"?}]`) with `volume_owner` and `volume_project` | `handle`, `expires_at`, `ttl_s`, `commit`?, `spend`?. db: `url`. run: `log`?. box: `size` (the size name), `image_digest`, `net`?, `volumes`? (`[{"name", "path", "mode", "new", "sealed"?, "checkout"?}]`) |
-| `status` | none | `handle`, `state`, `expires_at`, `commit`?, `exit`?, `spend`?, `publish`? (an ended run's, with capability `run-publish`) |
+| `status` | none | `handle`, `state`, `expires_at`, `commit`?, `exit`?, `spend`?, `publish`? (an ended run's, with capability `run-publish`), `isolation`? (a live box that may reach an address its host gained since it booted: why) |
 | `release` | none; box: `seal`? (bool, with capability `volumes-seal`), `keep`? (array of paths, with `seal` and capability `volumes-keep`) | `released` (bool), `exit`?, `spend`? |
 | `list` | none | `handles`: `[{"handle", "request_id", "state", "expires_at"}]` |
 | `progress` | `request_id` | `request_id`, `state` (`starting`, `ready`, `failed` or `cancelled`), `phase` (while `starting`), `message`? |
@@ -415,9 +415,9 @@ then tells callers only that the acquire is starting, and refuses their cancel.
   reference driver keeps progress under a lock of its own, apart from the one its acquire holds). `progress` knows
   an acquire as soon as the driver has received it; the suite fails a `not_found` 3 s into an acquire still running.
 - `progress` answers the latest acquire with that key. `state` is `starting` (in flight), `ready` (it made the
-  resource; an `acquire` with the same key answers its handle), `failed` (refused or failed; it holds nothing; a
-  later `acquire` with the key may try again) or `cancelled`. While `starting`, `phase` is a lowercase word of at
-  most 32 characters (letters, digits, `-`) naming the step: the reference driver says `queued`, then `booting`;
+  resource; an `acquire` with the same key answers its handle), `failed` (refused or failed, and nothing
+  made under the key stands; a later `acquire` with the key may try again) or `cancelled`. While `starting`,
+  `phase` is a lowercase word of at most 32 characters (letters, digits, `-`) naming the step: the reference driver says `queued`, then `booting`;
   a VM driver might say `cloning`, `booting`, `checkout`. `message` is one line for a person about the step, never a
   secret and never a quote of what the acquire was sent; the daemon passes it on only while `starting`, and
   not for an acquire that carried a `jit_config` or one relayed from a lending host.
@@ -429,6 +429,9 @@ then tells callers only that the acquire is starting, and refuses their cancel.
   (`progress` then says `ready`), so it is held and released rather than live with no holder. Once `acquire` answered a handle (`ready`), `cancel` changes nothing and
   answers `cancelled: false`; the caller releases the handle.
 - An `acquire` refused for a key that already made its resource changes nothing: `progress` still says `ready`.
+- `failed` holds nothing, so a driver never says it while the key has a live resource. When an acquire died or gave
+  up and what it made is still coming up or went ready with no handle answered, `progress` says `starting`, also
+  after a repeat with the key was refused, until that resource ends; a `cancel` ends it.
 - A cancel after an acquire that `failed` is kept and answers `cancelled: true`: the failed acquire holds nothing,
   and a retry with the same key, perhaps already sent and queued, must not make the resource after all.
 - A cancel of a key never received is kept (for at least 24 hours, as handles are) and answers `cancelled: true`:

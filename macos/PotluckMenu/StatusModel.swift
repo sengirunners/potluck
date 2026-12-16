@@ -86,6 +86,8 @@ struct SetupCheck: Decodable {
     let detail: String
     let action: String?
     let `do`: SetupDo?
+    /// It says it stopped but holds no reason why (a setup cut off).
+    let no_reason: Bool?
 }
 
 /// One stage of the last host run (hostsetup.Stage). `result` is running,

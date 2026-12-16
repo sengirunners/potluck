@@ -10,6 +10,7 @@ import (
 // taskOutput remembers disk errors while output following continues, so the
 // task's commits can still be collected and its box released.
 type taskOutput struct {
+	path    string
 	file    *os.File
 	err     error
 	dropped int64
@@ -23,7 +24,7 @@ func openTaskOutput(path string) (*taskOutput, error) {
 	if err != nil {
 		return nil, fmt.Errorf("--stdout-file: %w", err)
 	}
-	return &taskOutput{file: f}, nil
+	return &taskOutput{path: path, file: f}, nil
 }
 
 func (w *taskOutput) Write(p []byte) (int, error) {
@@ -35,6 +36,20 @@ func (w *taskOutput) Write(p []byte) (int, error) {
 		w.err = err
 	}
 	return len(p), nil
+}
+
+// discard closes the file of a task that never started, and removes it so
+// that the same path can be used again. Only this run's own empty file goes:
+// the wait can be long, and the path may by then hold something else.
+func (w *taskOutput) discard() {
+	own, err := w.file.Stat()
+	_ = w.file.Close()
+	if err != nil || own.Size() != 0 {
+		return
+	}
+	if at, err := os.Lstat(w.path); err == nil && os.SameFile(own, at) {
+		_ = os.Remove(w.path)
+	}
 }
 
 func (w *taskOutput) close() error {

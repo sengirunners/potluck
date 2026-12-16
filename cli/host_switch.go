@@ -292,7 +292,7 @@ func servedViewsOn(ctx context.Context, c *client.Client, live bool) (out []comp
 func ownViews(l computeapi.RunTargetList, machine string) []computeapi.RunTargetView {
 	var out []computeapi.RunTargetView
 	for _, v := range l.Targets {
-		if v.HostBinding == "" && v.RunTarget.Host == "" && (v.Host == "" || v.Host == machine) {
+		if !v.Elsewhere() && (v.Host == "" || v.Host == machine) {
 			out = append(out, v)
 		}
 	}

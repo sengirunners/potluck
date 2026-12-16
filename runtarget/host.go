@@ -126,7 +126,7 @@ func (s *Service) bindHost(ctx context.Context, req computeapi.BindRunTargetRequ
 	if err := s.hostReady(); err != nil {
 		return nil, err
 	}
-	share, err := s.resolveShare(req.Share)
+	share, err := s.resolveShare(ctx, req.Share)
 	if err != nil {
 		return nil, err
 	}

@@ -36,6 +36,9 @@ type SetupFacts struct {
 	Run     *hostsetup.Run
 	RunErr  string
 	RunLive bool
+	// RunEmpty is that RunErr is an empty record: the last run could not
+	// write it, as on a full disk.
+	RunEmpty bool
 	// Pools are the pools this machine is in now, when PoolsRead: the
 	// record says what a run did, and they what still stands.
 	Pools     []Pool
@@ -270,6 +273,9 @@ type Check struct {
 	Detail string `json:"detail"`
 	Action string `json:"action,omitempty"`
 	Do     *Do    `json:"do,omitempty"`
+	// NoReason is a check that says it stopped but holds no reason why (a
+	// setup cut off): the app keeps the error it has from its own press.
+	NoReason bool `json:"no_reason,omitempty"`
 
 	// For the setup window (SetupView), whose reader may never have used a
 	// terminal: words is the check's line there ("": it has none), help
@@ -629,7 +635,11 @@ func setupCheck(f Facts, state string, shares bool) Check {
 			return c(Unknown, detail, "", nil).say(words, "")
 		}
 		lost := newRun(f.Setup)
-		return c(Todo, detail, f.Share, againDo(lost, "Set up again")).say(words, "Potluck couldn't read the last setup. Set up this Mac again to reuse what's already downloaded."+inviteAgain(lost)+" "+tellSomeone)
+		cause := "Potluck couldn't read the last setup."
+		if f.Setup.RunEmpty {
+			cause = "Potluck couldn't write down how the last setup went. Check that this Mac's disk has free space."
+		}
+		return c(Todo, detail, f.Share, againDo(lost, "Set up again")).say(words, cause+" Set up this Mac again to reuse what's already downloaded."+inviteAgain(lost)+" "+tellSomeone)
 	case SetupNone:
 		if shares { // set up before a run kept a record, or the record is gone
 			return c(Done, "this machine lends; it has no record of how it was set up", "", nil).say("Set up to lend", "")
@@ -682,7 +692,9 @@ func setupCheck(f Facts, state string, shares bool) Check {
 		if n := len(r.Stages); n > 0 {
 			at = "at " + hostsetup.Label(r.Stages[n-1].Name)
 		}
-		return c(Blocked, "the last setup stopped "+at+" before it finished (a pull that stopped resumes)", again, againDo(pressRun(f.Setup), "Continue setup")).
+		cut := c(Blocked, "the last setup stopped "+at+" before it finished (a pull that stopped resumes)", again, againDo(pressRun(f.Setup), "Continue setup"))
+		cut.NoReason = true
+		return cut.
 			say("Setup was interrupted", "Choose Continue setup to pick up where it stopped."+inviteAgain(pressRun(f.Setup)))
 	}
 	return c(Done, fmt.Sprintf("set up: all %d stages succeeded (%s)", len(hostsetup.Order), strings.Join(stageNames(), ", ")), "", nil).say("Set up to lend", "")
@@ -709,12 +721,20 @@ func lendingCheck(out *Setup, f Facts, st Status) {
 		}
 		out.Checks = append(out.Checks, c)
 		return
+	case noDriver(l): // shared, and nothing can use it: how much or when it lends is not so
+		c := Check{ID: "lending", State: Blocked, Detail: "no driver answers for what this machine shares (" + unanswered(f.Targets, l.Unknown) + "): restart this machine; if it stays, send these details to whoever invited you"}
+		if st.Mode == protocol.HostClosed || st.Mode == protocol.HostDrain {
+			c.State = Unknown // the person stopped lending: as in needsAttention, nothing to mark
+		}
+		out.Checks = append(out.Checks, c.say("Potluck can't reach what this Mac lends",
+			"Restart your Mac and open Potluck again. If this stays, copy details and send them to the person who invited you."))
+		return
 	}
 	out.Checks = append(out.Checks, Check{ID: "lending", State: Done, Detail: fmt.Sprintf("shares %s with its pools, up to %s at once", plural(l.Sizes, "size"), plural(l.Lent, "core"))}.
 		say(fmt.Sprintf("Lends up to %s at once", plural(l.Lent, "processor core")), ""))
 	idle := 0
 	for _, t := range f.Targets {
-		if t.Kind == "box" && t.RunTarget.Host == "" {
+		if t.Kind == "box" && !t.Elsewhere() {
 			var n int
 			if _, err := fmt.Sscan(t.Config["reclaim_idle_s"], &n); err == nil {
 				idle = max(idle, n)
@@ -737,6 +757,21 @@ func lendingCheck(out *Setup, f Facts, st Status) {
 		now = "now it waits: someone is using this machine, or your lending rules say not now"
 	}
 	out.Checks = append(out.Checks, Check{ID: "when", State: Info, Detail: when + "; " + now}.say(words, ""))
+}
+
+// unanswered names the shared sizes whose driver did not answer, each with
+// the error it gave (a driver that answered with an error, such as a missing
+// image, says what to do in it).
+func unanswered(targets []computeapi.RunTargetView, names []string) string {
+	var out []string
+	for _, n := range names {
+		why := ""
+		if i := slices.IndexFunc(targets, func(t computeapi.RunTargetView) bool { return t.Name == n && !t.Elsewhere() }); i >= 0 {
+			why = targets[i].Error
+		}
+		out = append(out, strings.TrimSuffix(n+": "+why, ": "))
+	}
+	return strings.Join(out, ", ")
 }
 
 func stageNames() []string {

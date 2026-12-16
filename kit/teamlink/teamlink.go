@@ -172,6 +172,9 @@ type Service struct {
 
 	keyMu sync.Mutex // a join's bind and save of a project key, a forget (project_keys.go), and a repoint (successor.go)
 
+	joinMu  sync.Mutex
+	joining map[string]chan struct{} // the project ids a join is finishing or a leave is ending, closed when done (lockJoin, join.go)
+
 	limMu sync.Mutex
 	lims  map[string]*limiter // redemption limits, per transport
 

@@ -12,7 +12,7 @@ import (
 	"github.com/sengirunners/potluck/vmhost"
 )
 
-const tartHelp = `--no-graphics --no-audio --no-clipboard --no-usb-accessories --net-softnet --net-softnet-block --net-softnet-allow`
+const tartHelp = `--no-graphics --no-audio --no-clipboard --no-usb-accessories --net-softnet --net-softnet-block --net-softnet-allow --net-softnet-control-fd`
 
 // softnetProbeLine is the rule probe's command line on this machine, whose
 // own addresses are in the block rules. The probe asks the internet nothing:
@@ -153,7 +153,7 @@ func TestTartRequiresRulePassthrough(t *testing.T) {
 // flag gets no warning.
 func TestTartWithoutUSBFlagWarnsNotRefuses(t *testing.T) {
 	run := macRunner("-rwsr-xr-x root", "")
-	run.out["/fake/tart run --help"] = ok("--net-softnet --net-softnet-block --net-softnet-allow --no-graphics --no-audio --no-clipboard")
+	run.out["/fake/tart run --help"] = ok("--net-softnet --net-softnet-block --net-softnet-allow --net-softnet-control-fd --no-graphics --no-audio --no-clipboard")
 	report := Detect(context.Background(), run, mac(true), "/state")
 	l, _ := report.Layer("tart")
 	if !l.Available || len(l.Problems) != 0 {
@@ -259,6 +259,25 @@ func TestTartWordsNameTheHostsCommand(t *testing.T) {
 	for _, s := range []string{tartInstallWords(), vmhost.TartUpdateHint()} {
 		if !strings.Contains(s, "`zm potluck tart install`") {
 			t.Error(s)
+		}
+	}
+}
+
+// A Tart without --net-softnet-control-fd (older than 2.34.0) still lends:
+// its boxes boot with their boot-time rules, as before the option. Preflight
+// warns, naming the Tart that has it and how to get it.
+func TestTartWithoutSoftnetControlWarnsNotRefuses(t *testing.T) {
+	run := macRunner("-rwsr-xr-x root", "")
+	run.out["/fake/tart run --help"] = ok("--net-softnet --net-softnet-block --net-softnet-allow --no-graphics --no-audio --no-clipboard --no-usb-accessories")
+	report := Detect(context.Background(), run, mac(true), "/state")
+	l, _ := report.Layer("tart")
+	if !l.Available || len(l.Problems) != 0 {
+		t.Fatalf("refused a Tart that only lacks --net-softnet-control-fd: %+v", l)
+	}
+	w := strings.Join(l.Warnings, ";")
+	for _, want := range []string{"--net-softnet-control-fd", "Tart 2.34.0 or newer", "boot-time Softnet rules", "releases/latest"} {
+		if !strings.Contains(w, want) {
+			t.Errorf("warnings %q lack %q", w, want)
 		}
 	}
 }

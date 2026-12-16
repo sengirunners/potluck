@@ -697,7 +697,7 @@ func awaitListed(ctx context.Context, c *client.Client, pool string, want []stri
 func targetsOf(l computeapi.RunTargetList) []computeapi.RunTarget {
 	var out []computeapi.RunTarget
 	for _, v := range l.Targets {
-		if v.RunTarget.Host == "" {
+		if !v.Elsewhere() {
 			out = append(out, v.RunTarget)
 		}
 	}
@@ -737,6 +737,9 @@ sandboxes is always refused.`,
 					w = a.host.Stderr
 				}
 				was, err = unpauseAfterStop(w)
+				if err == nil {
+					a.forgetBlockedSetup()
+				}
 			}
 			if a.asJSON() {
 				ans := map[string]any{"removed": removed}
@@ -780,7 +783,7 @@ func hostStop(ctx context.Context, c *client.Client, only string, force bool, wa
 		return nil, err
 	}
 	for _, t := range l.Targets {
-		if t.RunTarget.Host != "" || t.Kind != "box" || (only != "" && !slices.Contains(t.Shared, only)) {
+		if t.Elsewhere() || t.Kind != "box" || (only != "" && !slices.Contains(t.Shared, only)) {
 			continue
 		}
 		switch {

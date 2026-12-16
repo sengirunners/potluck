@@ -62,6 +62,8 @@ type imagesDaemon struct {
 	host  []computeapi.RunTargetView
 	pools map[string][]computeapi.RunTargetView
 	fail  map[string]bool
+	// unbound are the sizes DELETEd, as "name" (machine-level) or "name in pool".
+	unbound []string
 }
 
 func (d *imagesDaemon) serve(t *testing.T, sock string) {
@@ -82,6 +84,13 @@ func (d *imagesDaemon) serve(t *testing.T, sock string) {
 				ps = append(ps, api.Project{Slug: p})
 			}
 			v = api.ProjectList{Projects: ps}
+		case r.Method == http.MethodDelete:
+			name := strings.TrimPrefix(r.URL.Path, "/v0/run_targets/")
+			if pool != "" {
+				name += " in " + pool
+			}
+			d.unbound = append(d.unbound, name)
+			v = struct{}{}
 		case r.URL.Path == "/v0/run_targets" && r.URL.Query().Get("host") == "1":
 			v = computeapi.RunTargetList{Targets: d.host}
 		case r.URL.Path == "/v0/run_targets" && d.fail[pool]:

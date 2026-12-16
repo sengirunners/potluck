@@ -396,7 +396,7 @@ func (s *Service) collectGitHub(base, ctx context.Context, j *ghJoin) (any, erro
 			j.finishing = true
 			req := api.JoinRequest{Project: j.project, Paths: j.paths, Cwd: j.cwd}
 			j.mu.Unlock()
-			fctx, cancel := context.WithTimeout(base, 2*time.Minute)
+			fctx, cancel := context.WithTimeout(base, joinLimit)
 			defer cancel()
 			return s.finishJoin(fctx, req, *out.Join, j.hc, j.base, j.fp, j.owner, j.via, j.extra)
 		case err == nil && out.Link != nil && j.remote != nil: // linked; no GitHub grant here wider than the invite
@@ -468,24 +468,31 @@ func (s *Service) takeSignIn(base context.Context, j *ghJoin, red api.RedeemResp
 		defer cancel()
 		_ = s.call(cctx, j.via, j.hc, http.MethodPost, j.base+"/v0/team/leave", token, struct{}{}, nil)
 	}
-	// The check, the token file and the swap under x's lock: a leave or a
-	// purge (RetireRole sets Left under it) comes wholly before (the new
-	// token goes back) or wholly after (it takes the new token with it).
-	current := s.ByName(red.Cap.Project) == x
-	x.Mu.Lock()
-	if !current || x.Left || x.R.State != api.RemoteOK || red.Cap.Project != x.R.Project.ID {
-		x.Mu.Unlock()
-		giveBack(red.Token) // left or replaced while the person approved
-		return j.signedIn("GitHub sign-in admitted this machine, but it left " + j.project + " meanwhile"), nil
+	old, ok, err := "", false, error(nil)
+	if red.Cap.Project == x.Snapshot().Project.ID {
+		// A by-name join pending beside the invite may have been approved
+		// later at the home, which ended the token of this earlier admission;
+		// the answers can arrive here in the other order. So red's token is
+		// tried before it replaces the live one, and the try and the swap
+		// are held under the project's id: another join's swap cannot land
+		// between them.
+		unlock, lerr := s.lockJoin(ctx, red.Cap.Project)
+		if lerr != nil { // red's token may be the live one: neither is given back
+			return j.signedIn("GitHub sign-in did not bind (" + lerr.Error() + "): this machine keeps what the invite gave"), nil
+		}
+		if !s.tokenRefused(ctx, j.via, j.hc, j.base, red) {
+			old, ok, err = s.swapToken(x, red.Token)
+		}
+		unlock()
 	}
-	if err := WriteFileAtomic(s.TokenPath(red.Cap.Project), []byte(red.Token+"\n")); err != nil {
-		x.Mu.Unlock()
+	if err != nil {
 		giveBack(red.Token)
 		return j.signedIn("GitHub sign-in did not bind (the token file: " + err.Error() + "): this machine keeps what the invite gave"), nil
 	}
-	old := x.Token
-	x.Token = red.Token
-	x.Mu.Unlock()
+	if !ok {
+		giveBack(red.Token) // left or replaced while the person approved, or a later sign-in's admission ended it
+		return j.signedIn("GitHub sign-in admitted this machine, but it did not take the access: it left " + j.project + " meanwhile, or a later sign-in of this machine replaced it"), nil
+	}
 	giveBack(old)
 	// A first call with the new token: its header moves the cap, the areas
 	// and the copy now (remote_observe), not at the next sync.

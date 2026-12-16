@@ -29,6 +29,7 @@ import (
 
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/imagepins"
+	"github.com/sengirunners/potluck/kit/authz"
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/runtarget/rt"
 )
@@ -260,7 +261,7 @@ func (s *Service) refreshImages(ctx context.Context, st imageSite, m imagepins.M
 	if why := ownerWhy(b, m); why != "" {
 		return why
 	}
-	if why := s.liveWhy(ctx, b); why != "" { // before a pull: a binding in use waits anyway
+	if why := s.liveWhy(ctx, st); why != "" { // before a pull: a binding in use waits anyway
 		return why
 	}
 	cli := b.Config["oci_cli"]
@@ -299,7 +300,7 @@ func (s *Service) refreshImages(ctx context.Context, st imageSite, m imagepins.M
 	if !idle {
 		return starting
 	}
-	if why := s.liveWhy(ctx, b); why != "" {
+	if why := s.liveWhy(ctx, st); why != "" {
 		return why
 	}
 	if s.images.listed != nil {
@@ -380,11 +381,16 @@ func (s *Service) rebindProjectImages(ctx context.Context, project string, b, nb
 	return ""
 }
 
-// liveWhy is why b cannot be rebound now: its live handles (stopped boxes
-// among them keep disks it must not drop), or that they cannot be listed.
-func (s *Service) liveWhy(ctx context.Context, b computeapi.RunTarget) string {
+// liveWhy is why st's binding cannot be rebound now: its live handles (stopped
+// boxes among them keep disks it must not drop), or that they cannot be
+// listed. A driver lists by binding name, so the handles of another project's
+// binding of the same name, or the machine-level one's, are left out.
+func (s *Service) liveWhy(ctx context.Context, st imageSite) string {
 	var v computeapi.RunTargetView
-	s.addLive(ctx, &v, b)
+	s.addLive(ctx, &v, st.b)
+	others := func(h string) bool { return s.heldElsewhere(ctx, st.project, h) }
+	v.Live = slices.DeleteFunc(v.Live, others)
+	v.Stopped = slices.DeleteFunc(v.Stopped, others)
 	switch {
 	case v.Error != "":
 		return "its boxes could not be listed, so it is not rebound yet: " + oneLine(v.Error)
@@ -394,6 +400,46 @@ func (s *Service) liveWhy(ctx context.Context, b computeapi.RunTarget) string {
 		return "waiting for " + boxes(len(v.Live)) + " to end"
 	}
 	return ""
+}
+
+// heldElsewhere reports whether handle, which a driver lists under a binding's
+// name, is on record for a binding other than project's ("": the
+// machine-level one) and not for project's own: a machine-level binding's
+// handles are in the host's ledger, a project binding's in its project's
+// rows, and one request id used in two projects puts one box on both. A
+// handle on no record, or a record that cannot be read, is not known to be
+// another's: false, so the caller counts it.
+func (s *Service) heldElsewhere(ctx context.Context, project, handle string) bool {
+	led, err := s.ledgerRead()
+	inLedger := false
+	if err == nil {
+		_, inLedger = led.Handles[handle]
+	}
+	if project == "" {
+		if err != nil || inLedger {
+			return false
+		}
+	} else {
+		db, err := s.d.Store.Project(s.d.System().Scope, authz.Read, project)
+		if err != nil {
+			return false
+		}
+		if _, ok, err := byHandle(ctx, db, handle); err != nil || ok {
+			return false
+		}
+		if inLedger {
+			return true
+		}
+	}
+	for _, p := range s.d.Store.Projects(s.d.System().Scope, authz.Read) {
+		if p.ID == project {
+			continue
+		}
+		if _, ok, err := byHandle(ctx, p.DB, handle); err == nil && ok {
+			return true
+		}
+	}
+	return false
 }
 
 func boxes(n int) string {

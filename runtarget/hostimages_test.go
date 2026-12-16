@@ -66,6 +66,7 @@ func newImagesHost(t *testing.T, bindings map[string]map[string]string) *imagesH
 			h.svc = s
 		}
 	}
+	h.svc.JoinForTest(h.team, "team")
 	h.svc.SetLookPath(func(string) (string, error) { return drv, nil })
 	pins, err := imagepins.ParsePins("oci linux " + refImage("aa") + "\noci linux " + refAgent("bb") + " template=agent\ntart linux " + refImage("aa") + "\ntart linux " + refAgent("bb") + " template=agent")
 	if err != nil {
@@ -134,7 +135,7 @@ func TestHostBindingMovesToTheBuildsPins(t *testing.T) {
 	}
 	after := h.view(t, "pool-c1m2")
 	if after.ImagesBehind != nil || !slices.Equal(after.Images, []string{refImage("aa"), refAgent("bb")}) ||
-		after.Config["oci_cli"] != "docker" || !slices.Equal(after.Shared, []string{h.team}) {
+		after.Config["oci_cli"] != "docker" || !slices.Equal(after.Shared, []string{"team"}) {
 		t.Errorf("after the refresh: images %v behind %+v config %v share %v", after.Images, after.ImagesBehind, after.Config, after.Shared)
 	}
 }

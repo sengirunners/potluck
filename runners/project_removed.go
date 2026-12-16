@@ -15,12 +15,12 @@ import (
 // GitHub Actions still runs on: the broker's pool in config.json, or a
 // GitHub account linked to it. Each is the owner's to end first, and each
 // refusal says how.
-func (s *Service) refuseRemove(ctx context.Context, tx *sql.Tx, project string, _ projectpkg.RemoveOptions) error {
-	if p, ok := s.d.Projects.Lookup(s.conf().Pool.Project); ok && p.ID == project {
-		return api.Errorf(api.CodeConflict, "pool %s is the pool GitHub Actions jobs run on (runners.pool.project in config.json)", p.Slug).
+func (s *Service) refuseRemove(ctx context.Context, tx *sql.Tx, target projectpkg.RemoveTarget, _ projectpkg.RemoveOptions) error {
+	if pool := s.conf().Pool.Project; pool != "" && target.Names(pool) {
+		return api.Errorf(api.CodeConflict, "pool %s is the pool GitHub Actions jobs run on (runners.pool.project in config.json)", target.Slug).
 			WithHint("take the runners block out of config.json and restart the daemon, then remove the pool")
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT installation, account FROM runners_links WHERE project = ? ORDER BY installation`, project)
+	rows, err := tx.QueryContext(ctx, `SELECT installation, account FROM runners_links WHERE project = ? ORDER BY installation`, target.ID)
 	if err != nil {
 		return err
 	}

@@ -102,6 +102,20 @@ func (s *Service) remoteByName(ctx context.Context, projectID, name string, db *
 	return computeapi.RunTarget{}, false
 }
 
+// filling says whether project's remote targets may still be coming back:
+// this daemon is project's authority, started less than advertStale ago,
+// and another machine has joined project (only a joined replica beats, so
+// a pool of one has nothing to come back). Adverts live in memory only, so
+// a host that is up has not necessarily beaten since the start; after
+// advertStale one that has not is as gone as a host that stopped beating.
+func (s *Service) filling(ctx context.Context, project string) bool {
+	if s.link == nil || !s.d.Store.IsTeam(project) || time.Since(s.startedAt) >= advertStale {
+		return false
+	}
+	n, err := s.d.Projects.JoinedNodes(ctx, project)
+	return err != nil || n > 0 // a registry that does not answer cannot say the list is whole
+}
+
 // notAdvertised is the answer for a binding another machine serves whose
 // host has no advert now: marked TargetNotListed, as a host out of touch
 // for a moment may be back on the next ask.

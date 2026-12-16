@@ -46,9 +46,13 @@ case $h in /?*) base=${h%/}/$base ;; *) echo "potluck-driver-tart: no HOME for $
 // checkout in, runs the script, and ends the VM at expires_at, on reclaim, on
 // release, or when the script exits. It is detached from zm and the driver,
 // so the deadline holds while zm is down. It always deletes the clone.
+//
+// It records its own pid before anything else, and goes no further if it
+// cannot: the driver that spawned it may die before saving that pid, and a
+// sweep ends a starting record with none once its boot wait is past (driver.go).
 func supervise(dir, id string) int {
 	st := store{dir}
-	r, err := st.load(id)
+	r, err := st.update(id, func(r *record) error { r.Supervisor = os.Getpid(); return nil })
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "supervise:", err)
 		return 1
@@ -211,6 +215,8 @@ func (s *sup) run(r record) int {
 		s.failStarted(r, err)
 		return 1
 	}
+	// softnetwatch.go: from the set the boot used, so an address gained while it booted is caught
+	go s.keepRules(exited)
 	if v, ok := s.vm.(volumer); ok && len(r.Volumes) > 0 { // volume.go: the guest's user writes its rw and cow mounts
 		if err := v.OwnMounts(r.Image, r.VM, r.mounts()); err != nil {
 			s.failStarted(r, err)

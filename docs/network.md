@@ -134,17 +134,22 @@ The router in front of the machine also answers at the machine's public address,
   addresses as the driver writes them, none in the ranges of "The filter unit". A file that is not that changes
   nothing: the set keeps what it held. Once the kernel holds them, it writes them to
   `/run/potluck-box-public/potluck-box`, one a line, which anyone can read.
-- Every 15 s it loads the table again, so a flushed ruleset comes back. The unit restarts whenever the script ends,
-  and its table stays in the kernel while it is stopped.
+- Each second it checks that its set is there. When it is gone (an `nft flush ruleset`, as Debian's `nftables` unit
+  runs on restart), it removes the stamp, loads the table again at once, and writes the stamp again once the kept
+  file's addresses are back in the set. So the driver starts no box while the set is empty. It also loads the table
+  again every 15 s. The unit restarts whenever the script ends, and its table stays in the kernel while it is stopped.
 - Before a box starts on the network, `potluck-driver-tart` learns the address (as for Tart and cloudhv) and waits up
   to 5 s for the unit to list it as loaded. Not known, not loaded, or the unit installed and not `active`: the box
   does not start (it fails closed). An empty set blocks nothing more than the filter unit, never less.
 - A machine whose network was set up before this unit existed has no file for it: the driver starts boxes there as
   before, kept from what the filter unit names and not from this address. `potluck doctor` warns of it, and of an
-  installed unit that is not this Potluck's (an older script or unit, or another user's file), stopped or failed,
-  and prints the root line that installs or rolls it, under whichever names the machine has. `potluck host`, sharing
+  installed unit that is not this Potluck's (an older unit, an unknown script, or another user's file), stopped or
+  failed, and prints the root line that installs or rolls it, under whichever names the machine has. `potluck host`, sharing
   runner boxes on that network, adds the same steps to its root line. A network made now gets the unit in the same
-  root line that makes it.
+  root line that makes it. A unit running an earlier release's script (`boxPublicOlder` in `hostprobe/boxpublic.go`)
+  blocks while its table is in place, so doctor counts it, but after a firewall reset it can leave boxes unprotected
+  for a while: doctor warns it is an older version with the root line that updates it, and `potluck host` adds the
+  same steps.
 
 ### Fail closed, and what goes unseen
 
@@ -154,6 +159,16 @@ The router in front of the machine also answers at the machine's public address,
 - Potluck cannot read the rules without root, so what removes them while the unit stays active goes unseen: a
   firewalld reload on firewalld's iptables backend, an `nft flush ruleset` (iptables-nft keeps its tables in
   nftables), an `iptables -t raw -F`. Restart the unit after one.
+- The same resets remove Docker's own forwarding and NAT rules for the network, and then no box on it reaches the
+  internet. `potluck doctor`, and `potluck host` after its pulls, run one short box on the network: the default
+  image, the binding's runtime, and the default resolvers a box gets (1.1.1.1 and 8.8.8.8; the check does not read
+  `oci_dns`). A box that fails is tried once more. If it still cannot open `github.com:443`, this machine opens it
+  itself and asks those resolvers for it (an NS query, which `/etc/hosts` cannot answer). If both work, they say so,
+  with the fix: as root, `systemctl restart docker`. That ends every running container, boxes included, puts back
+  Docker's rules and, through `PartOf=`, re-runs the network's unit. If this machine cannot open the address, they say
+  to fix its own connection; if it can but those resolvers do not answer, they say its network most likely blocks
+  them, and name no restart. The check only reports: it pauses and stops nothing, and
+  conformance still decides what `potluck host` binds (`hostprobe/boxreach.go`).
 - A machine shared without the network binds network `none`, so its sandboxes have no internet, and `doctor` says
   so.
 
@@ -236,10 +251,22 @@ global address, so without that last rule a Mac with a public address on one of 
 Mac, or one plugged straight into a modem) would be reached at it on every port. Softnet lets no IPv6 out of a box,
 so the Mac's IPv6 addresses need no rule.
 
-The addresses are read when each box boots; a box does not boot when they cannot be read. An address the Mac gains
-while a box runs (a new DHCP lease on a Mac with a public address, an alias added by hand) is not blocked for that
-box: it is blocked for every box that boots after. Restart the boxes after giving a lending Mac a new public address. Restarting the daemon does not
-restart existing boxes or refresh their rules.
+The addresses are read when each box boots; a box does not boot when they cannot be read. While a box runs, its
+supervisor reads them again every second, and blocks any address the Mac has gained since (a new DHCP lease on a Mac
+with a public address, an alias added by hand) for that box, in place: tart hands Softnet a control channel
+(`--net-softnet-control-fd`), and Softnet replaces the running box's rules whole (`vmhost/softnetwatch.go`). When
+the Mac's addresses change, the address the internet sees it at is asked for again and blocked too; when no one can
+say it, it is asked again a minute later. A box's rules only grow: an address the Mac drops stays blocked for that
+box until it ends. A daemon restart does not touch this, since the supervisor, not the daemon, holds the channel.
+When the addresses cannot be read or Softnet does not take the rules, the box keeps the rules it has, the read is
+tried again a second later, and the box's `status` says why under `isolation` until it is fixed. If Softnet has
+closed the channel, the box's rules can no longer change: `status` says so until the box ends. A box is never
+stopped for any of these. A box booted by an older Potluck keeps its boot-time rules until it ends.
+
+Tart takes `--net-softnet-control-fd` from 2.34.0. A Mac with an older Tart still lends: each boot reads `tart run
+--help`, and a box on a Tart without the option boots with its boot-time rules alone, so an address the Mac gains
+while it runs is open to it until it ends. Its `status` says so under `isolation`, and preflight warns, naming how
+to update Tart.
 
 Each address the internet sees the Mac at is blocked too, as a /32: the router in front of the Mac answers there
 ("The public address", below). A box does not boot when no such address is known.
@@ -325,8 +352,9 @@ private one, the address leads back to the host itself, and what answers there i
 
 What it does not cover:
 
-- The addresses are read when a box boots. A Tart box keeps the rules it booted with, so an address the network
-  moves to while the box runs is not blocked for that box. A cloudhv VM is behind that address's block from the
+- The addresses are read when a box boots. A running Tart box's supervisor asks again only when the Mac's own
+  addresses change (on a Tart older than 2.34.0, never), so an address the network moves to while the box runs and
+  the Mac's own addresses stay the same is not blocked for that box. A cloudhv VM is behind that address's block from the
   next boot on its host that has learned it, and a box on `potluck-box` within a second of the next box's start
   there.
 - An answer is used for 5 minutes. A box that boots inside them, after the router moved to another address, is not

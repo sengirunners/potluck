@@ -134,6 +134,40 @@ func TestCloudHVEventsAreBounded(t *testing.T) {
 	}
 }
 
+// A nap's or a wake's record is written before the state that says so:
+// whoever reads the VM napping finds the nap in its record, and whoever reads
+// it awake again finds the wake. The state is read as often as it can be, as
+// a reader on a busy host may read it at any moment.
+func TestCloudHVRecordComesBeforeTheState(t *testing.T) {
+	c := cloudhvFixture(t, 1)
+	c.boot("vm1", false)
+	reads := func(what string, ok func(cloudhvState) bool) {
+		t.Helper()
+		for end := time.Now().Add(untilFor); !ok(c.state("vm1")); {
+			if time.Now().After(end) {
+				t.Fatalf("never happened: %s", what)
+			}
+		}
+	}
+	for n := 1; n <= 2; n++ {
+		reads("the VM naps", func(st cloudhvState) bool { return st.State == "napping" && st.Naps == n })
+		if e := c.events("vm1", "nap"); len(e) != n {
+			t.Errorf("the VM reads as napping after nap %d, and its record holds %d naps", n, len(e))
+		}
+		cmd := c.l.Exec("vm1", nil, io.Discard, io.Discard, "true")
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		reads("the VM wakes", func(st cloudhvState) bool { return st.State == "awake" })
+		if e := c.events("vm1", "wake"); len(e) != n {
+			t.Errorf("the VM reads as awake after wake %d, and its record holds %d wakes", n, len(e))
+		}
+		if err := cmd.Wait(); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // A log that cannot be written is dropped: the hypervisor that says it is
 // neither stopped nor ended, and its guest goes on.
 func TestCloudHVLogThatCannotBeWritten(t *testing.T) {

@@ -207,6 +207,27 @@ func TestWaitEndsWhileATargetIsUnlisted(t *testing.T) {
 	}
 }
 
+// An acquire refused because its target is not listed now made nothing, and
+// the wait's own answer for it still says so: a caller that read it as a box
+// that may exist would ask again only to release it.
+func TestWaitKeepsThatAnUnlistedAcquireMadeNothing(t *testing.T) {
+	c := &clock{t: time.Now()}
+	var lines []string
+	asks := 0
+	err := c.wait(5*time.Minute, &lines).Do(context.Background(), func(context.Context) error {
+		if asks++; asks == 1 {
+			return noRoom("h-c2m4@h", "uplink saturated", 0)
+		}
+		return computeapi.NotListedRefusal(computeapi.NotListedYet("h-c2m4@h"))
+	})
+	if why, ok := computeapi.RefusedBeforeRecord(err); !ok || why != computeapi.RefusedUnavailable {
+		t.Errorf("marked %q, %v; want %q", why, ok, computeapi.RefusedUnavailable)
+	}
+	if n, ok := computeapi.NotListed(err); !ok || n != "h-c2m4@h" || !strings.Contains(err.Error(), "is not listed now") {
+		t.Errorf("err %v, want the target not listed now", err)
+	}
+}
+
 func equal(a, b []time.Duration) bool {
 	if len(a) != len(b) {
 		return false

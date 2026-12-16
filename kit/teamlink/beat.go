@@ -24,10 +24,25 @@ import (
 	"github.com/sengirunners/potluck/kit/events"
 )
 
+// beatPeriod is the heartbeat period in nanoseconds (SPEC: 15 s). A daemon's
+// loop reads it while a test sets it, so it is atomic: see SetBeatEvery.
+var beatPeriod atomic.Int64
+
+func init() { beatPeriod.Store(int64(15 * time.Second)) }
+
+// BeatEvery is the heartbeat period.
+func BeatEvery() time.Duration { return time.Duration(beatPeriod.Load()) }
+
+// SetBeatEvery sets the heartbeat period (a test makes it long to beat by
+// hand) and returns the call that puts the old one back. Safe while daemons
+// run.
+func SetBeatEvery(d time.Duration) (restore func()) {
+	old := beatPeriod.Swap(int64(d))
+	return func() { beatPeriod.Store(old) }
+}
+
 // Tunables (tests shorten them).
 var (
-	// BeatEvery is the heartbeat period (SPEC: 15 s).
-	BeatEvery = 15 * time.Second
 	// FastBeatEvery is the period while BeatFast was called within the last
 	// two BeatEvery (a part asked, or an op runs here for an authority).
 	FastBeatEvery = 2 * time.Second
@@ -246,7 +261,7 @@ func (s *Service) beatLoop(ctx context.Context) {
 	}
 	subscribe()
 	defer func() { cancel() }()
-	t := time.NewTimer(BeatEvery)
+	t := time.NewTimer(BeatEvery())
 	defer t.Stop()
 	var last time.Time
 	s.KickBeat() // the first heartbeat right after start
@@ -277,10 +292,10 @@ func (s *Service) beatLoop(ctx context.Context) {
 // beatEvery is the heartbeat period: BeatEvery, or FastBeatEvery for two
 // BeatEvery after BeatFast.
 func (s *Service) beatEvery() time.Duration {
-	if at := s.beat.fastAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < 2*BeatEvery && FastBeatEvery < BeatEvery {
+	if at := s.beat.fastAt.Load(); at != 0 && time.Since(time.Unix(0, at)) < 2*BeatEvery() && FastBeatEvery < BeatEvery() {
 		return FastBeatEvery
 	}
-	return BeatEvery
+	return BeatEvery()
 }
 
 // waitKick waits beatKickDelay (and at least beatMinGap since the last

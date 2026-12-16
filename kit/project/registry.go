@@ -14,6 +14,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
@@ -73,12 +74,18 @@ type Registry struct {
 	st  *store.Store
 	cfg *config.Config
 
+	// mu is taken before registry.db's write lock: SetTeam, Create and Update
+	// write registry.db while they hold it. So nothing inside a registry.db
+	// transaction takes it (Slug, IsTeam and Lookup do): read the row through
+	// tx, or call them before the transaction. (Remove hands its hooks a
+	// RemoveTarget read before its transaction for the same reason.)
 	mu     sync.RWMutex
 	byID   map[string]*entry
 	bySlug map[string]string
 	local  api.Identity
 	guard  func(ctx context.Context, name string) error
-	fresh  func(ctx context.Context, tx *sql.Tx, project, machine string) error
+	// fresh is OnFreshJoin's hook; read inside transactions, so not under mu.
+	fresh atomic.Pointer[freshJoinHook]
 	// removers run in Remove's transaction (OnRemove).
 	removers []RemoveHook
 	// removedHooks run after Remove's transaction committed (OnRemoved).
@@ -101,6 +108,8 @@ func (r *Registry) SetIdentityGuard(f func(ctx context.Context, name string) err
 	r.mu.Unlock()
 }
 
+type freshJoinHook func(ctx context.Context, tx *sql.Tx, project, machine string) error
+
 // OnFreshJoin installs what runs inside the transaction of Admit and Redeem when a machine
 // joins a project (project is its ULID) with no live join by that node there
 // (a first join, or one after its token was revoked or expired, or its grant
@@ -108,9 +117,8 @@ func (r *Registry) SetIdentityGuard(f func(ctx context.Context, name string) err
 // host that left starts at its invite's or role's class, not at the one it
 // held before. Its error rolls the admission back. Set once before serving.
 func (r *Registry) OnFreshJoin(f func(ctx context.Context, tx *sql.Tx, project, machine string) error) {
-	r.mu.Lock()
-	r.fresh = f
-	r.mu.Unlock()
+	hook := freshJoinHook(f)
+	r.fresh.Store(&hook)
 }
 
 type entry struct {
@@ -398,8 +406,16 @@ func (r *Registry) Update(ctx context.Context, sub *authz.Subject, ref string, r
 	if other, taken := r.bySlug[f.Slug]; taken && other != id {
 		return api.Project{}, api.Errorf(api.CodeConflict, "project %q already exists", f.Slug)
 	}
-	if _, err := r.st.Registry().ExecContext(ctx, `UPDATE projects SET slug = ?, name = ? WHERE id = ?`, f.Slug, f.Name, id); err != nil {
+	res, err := r.st.Registry().ExecContext(ctx, `UPDATE projects SET slug = ?, name = ? WHERE id = ?`, f.Slug, f.Name, id)
+	if err != nil {
 		return api.Project{}, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return api.Project{}, err
+	} else if n == 0 {
+		// Remove committed while this waited for registry.db's write lock;
+		// it drops the entry once it takes r.mu.
+		return api.Project{}, api.NotFound("project", ref)
 	}
 	if err := r.rewrite(id, e, f); err != nil {
 		return api.Project{}, err
@@ -822,7 +838,9 @@ func (r *Registry) Grant(ctx context.Context, sub *authz.Subject, req api.GrantR
 	}
 	obj := authz.AreaObject(pid, area)
 	now := time.Now().UTC()
+	slug := r.Slug(pid) // for the refusals below: no r.mu inside the transaction
 	var also []string
+	var cancelled []api.CancelledInvite
 	if err = store.Tx(ctx, r.st.Registry(), func(tx *sql.Tx) error {
 		var prev string
 		var wasInviter bool
@@ -835,12 +853,12 @@ func (r *Registry) Grant(ctx context.Context, sub *authz.Subject, req api.GrantR
 			return nil
 		}
 		if inviter && !wasInviter {
-			if err := inviterGrantAllowed(sub, pid, r.Slug(pid)); err != nil {
+			if err := inviterGrantAllowed(sub, pid, slug); err != nil {
 				return err
 			}
 		}
 		if inviter && prev != string(authz.Member) {
-			return api.Errorf(api.CodeConflict, "%s is no member of %s%s: an inviter is a member an owner lets invite guests", who.Name, r.Slug(pid), areaSuffix(area)).
+			return api.Errorf(api.CodeConflict, "%s is no member of %s%s: an inviter is a member an owner lets invite guests", who.Name, slug, areaSuffix(area)).
 				WithHint("make them a member there first")
 		}
 		if err := guestRaise(ctx, tx, sub, who.ID, who.Name, rel); err != nil {
@@ -857,13 +875,15 @@ func (r *Registry) Grant(ctx context.Context, sub *authz.Subject, req api.GrantR
 		if prev == string(rel) {
 			return bumpScope(ctx, tx, who.ID) // only the inviter flag changed
 		}
-		if err := setCeiling(ctx, tx, who.ID, pid, area, authz.Relation(prev), rel, sub.Address, now); err != nil {
+		if cancelled, err = setCeiling(ctx, tx, who.ID, pid, area, authz.Relation(prev), rel, sub.Address, now); err != nil {
 			return err
 		}
 		if authz.Max(authz.Relation(prev), rel) != rel {
-			if also, err = lowerSameAccount(ctx, tx, who.ID, []string{r.local.ID, sub.Identity.ID}, pid, area, rel, sub.Address, now); err != nil {
+			var more []api.CancelledInvite
+			if also, more, err = lowerSameAccount(ctx, tx, who.ID, []string{r.local.ID, sub.Identity.ID}, pid, area, rel, sub.Address, now); err != nil {
 				return err
 			}
+			cancelled = append(cancelled, more...)
 		}
 		return bumpScope(ctx, tx, who.ID)
 	}); err != nil {
@@ -871,7 +891,7 @@ func (r *Registry) Grant(ctx context.Context, sub *authz.Subject, req api.GrantR
 	}
 	r.forgetMachines() // a replica's node-bound token whose last grant went may count again
 	return api.Grant{Identity: who.Name, Role: string(rel), Inviter: inviter, Project: r.Slug(pid), Area: area, Object: obj, Created: store.FromMillis(store.Millis(now)),
-		AlsoLowered: also}, nil
+		AlsoLowered: also, CancelledInvites: visibleInvites(sub, pid, cancelled)}, nil
 }
 
 // Revoke removes a tuple. Admin on the object. The local identity's owner
@@ -894,6 +914,7 @@ func (r *Registry) Revoke(ctx context.Context, sub *authz.Subject, req api.Grant
 	}
 	var rel string
 	var also []string
+	var cancelled []api.CancelledInvite
 	err = store.Tx(ctx, r.st.Registry(), func(tx *sql.Tx) error {
 		if err := tx.QueryRowContext(ctx, `DELETE FROM grants WHERE subject = ? AND object = ? RETURNING relation`, who.ID, obj).Scan(&rel); err != nil {
 			return err
@@ -902,13 +923,15 @@ func (r *Registry) Revoke(ctx context.Context, sub *authz.Subject, req api.Grant
 			return err
 		}
 		now := time.Now().UTC()
-		if err := setCeiling(ctx, tx, who.ID, pid, area, authz.Relation(rel), authz.None, sub.Address, now); err != nil {
-			return err
-		}
 		var err error
-		if also, err = lowerSameAccount(ctx, tx, who.ID, []string{r.local.ID, sub.Identity.ID}, pid, area, authz.None, sub.Address, now); err != nil {
+		if cancelled, err = setCeiling(ctx, tx, who.ID, pid, area, authz.Relation(rel), authz.None, sub.Address, now); err != nil {
 			return err
 		}
+		var more []api.CancelledInvite
+		if also, more, err = lowerSameAccount(ctx, tx, who.ID, []string{r.local.ID, sub.Identity.ID}, pid, area, authz.None, sub.Address, now); err != nil {
+			return err
+		}
+		cancelled = append(cancelled, more...)
 		return bumpScope(ctx, tx, who.ID)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
@@ -918,7 +941,8 @@ func (r *Registry) Revoke(ctx context.Context, sub *authz.Subject, req api.Grant
 		return api.Grant{}, err
 	}
 	r.forgetMachines() // a replica's node-bound token may have lost its last grant
-	return api.Grant{Identity: who.Name, Role: rel, Project: r.Slug(pid), Area: area, Object: obj, AlsoLowered: also}, nil
+	return api.Grant{Identity: who.Name, Role: rel, Project: r.Slug(pid), Area: area, Object: obj, AlsoLowered: also,
+		CancelledInvites: visibleInvites(sub, pid, cancelled)}, nil
 }
 
 func areaSuffix(a string) string {

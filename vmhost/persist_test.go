@@ -111,6 +111,30 @@ func TestKeptDisksOverAFakeLayer(t *testing.T) {
 	}
 }
 
+// A kept box started again is a new life of its VM: what its last life's
+// rule watcher said about its isolation is not said of this one.
+func TestKeptBoxStartForgetsItsLastIsolation(t *testing.T) {
+	m := fakePersistBox(t)
+	a, err := call(t, m, "acquire", "", map[string]any{"request_id": "k1", "ttl_s": 120, "persist": true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := a["handle"].(string)
+	if _, err := call(t, m, "stop", h, nil); err != nil {
+		t.Fatal(err)
+	}
+	st := store{m["state_dir"]}
+	if _, err := st.update(h[strings.LastIndex(h, "/")+1:], func(r *record) error { r.Rules = "the last life's"; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(t, m, "start", h, nil); err != nil {
+		t.Fatal(err)
+	}
+	if s, err := call(t, m, "status", h, nil); err != nil || s["isolation"] != nil {
+		t.Fatalf("status of the started box: %v %v", s, err)
+	}
+}
+
 // Secrets never land on a disk, a kept one or not: execWrap is told the
 // guest's memory filesystem and its mount table, and takes secrets there or
 // nowhere (no TMPDIR fallback).
@@ -273,5 +297,53 @@ func TestOCIKeptBootErrNamesRunsc(t *testing.T) {
 	err := o.KeptBootErr(boot)
 	if !strings.Contains(err.Error(), ociRunscKeepRoot) || !strings.Contains(err.Error(), "runsc (") || !errors.Is(err, boot) {
 		t.Errorf("runsc: %v", err)
+	}
+}
+
+// A box's volumes mount under the HOME its guest gets: an image with a user
+// and no HOME variable gets HOME from its own /etc/passwd, so its volumes go
+// under that home, read once per image, and the container's HOME is left to
+// the runtime. An image whose passwd cannot be read keeps /home/<user>.
+func TestOCIVolumesMountUnderTheImagesPasswdHome(t *testing.T) {
+	o, dir := newFakeOCI(t, "none")
+	o.stateDir = t.TempDir()
+	img := filepath.Join(dir, "images")
+	for f, body := range map[string]string{
+		"pg-img":            "",
+		"pg-img.inspect":    "postgres\nPATH=/usr/bin\n",
+		"pg-img.id":         "sha256:" + strings.Repeat("ab", 32) + "\n",
+		"pg-img.passwd":     "root:x:0:0:root:/root:/bin/bash\npostgres:x:999:999::/var/lib/postgresql:/bin/bash\n",
+		"agent-img":         "",
+		"agent-img.inspect": "agent\nPATH=/usr/bin\n",
+	} {
+		if err := os.WriteFile(filepath.Join(img, f), []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	args := func(vm string) string { b, _ := os.ReadFile(filepath.Join(dir, "c", vm, "args")); return string(b) }
+	if err := o.CloneKept("pg-img", "zmrt-x-k1", 1, 512); err != nil {
+		t.Fatal(err)
+	}
+	if a := args("zmrt-x-k1"); !strings.Contains(a, "target=/var/lib/postgresql\n") || strings.Contains(a, "HOME=") {
+		t.Errorf("a kept box's home volume is not at the user's passwd home, or HOME was forced:\n%s", a)
+	}
+	if err := o.CloneVolumes("pg-img", "zmrt-x-v1", 1, 512, []mount{{Vol: "w", Path: "data", Mode: volRW}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := args("zmrt-x-v1"); !strings.Contains(a, "target=/var/lib/postgresql/data,") || strings.Contains(a, "HOME=") {
+		t.Errorf("a volume is not under the user's passwd home, or HOME was forced:\n%s", a)
+	}
+	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+	if n := strings.Count(string(calls), "\ncp "); n != 1 {
+		t.Errorf("the image's /etc/passwd was copied %d times, not once:\n%s", n, calls)
+	}
+	if n, m := strings.Count(string(calls), "\ncreate --name "+ociHomePrefix), strings.Count(string(calls), "\nrm -f -v "); n != 1 || m != n {
+		t.Errorf("%d passwd containers made, %d removed:\n%s", n, m, calls)
+	}
+	if err := o.CloneVolumes("agent-img", "zmrt-x-v2", 1, 512, []mount{{Vol: "w", Path: "c", Mode: volRW}}); err != nil {
+		t.Fatal(err)
+	}
+	if a := args("zmrt-x-v2"); !strings.Contains(a, "target=/home/agent/c,") {
+		t.Errorf("an image with no readable passwd did not keep /home/<user>:\n%s", a)
 	}
 }

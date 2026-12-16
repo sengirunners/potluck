@@ -30,13 +30,17 @@ import (
 //     router that is the router's own address, global too, where the router
 //     answers a box as it answers the LAN.
 //
-// The addresses are read when a box boots. One this Mac gains while a box
-// runs is not blocked for that box until it boots again (docs/network.md).
+// The addresses are read when a box boots, and again every second while it
+// runs: the box's supervisor adds any this Mac gains to the box's rules
+// through Softnet's control channel (softnetwatch.go), on a Tart that hands
+// Softnet one.
 
 // softnetArgs isolate a Tart guest with block, this Mac's block rules now.
 // Softnet's rule syntax, which tart passes through as --block/--allow: "out
 // proto tcp port 25" (target 0.0.0.0/0 when omitted), "1.2.3.4/32"; a rule
-// with a port wins over one without, and block wins ties.
+// with a port wins over one without, and block wins ties. The control
+// channel the box's supervisor updates them through is a boot's to add, on a
+// Tart that knows it (tartSoftnetControl).
 func softnetArgs(block string) []string {
 	return []string{"--net-softnet", "--net-softnet-block=" + block, "--net-softnet-allow=" + SoftnetAllowRules()}
 }
@@ -48,15 +52,24 @@ func softnetArgs(block string) []string {
 // cannot be read or its public address is not known: a box must not boot
 // without them.
 func SoftnetBlockRules() (string, error) {
-	as, err := HostAddresses()
+	block, err := softnetBlockAddrs()
 	if err != nil {
 		return "", err
+	}
+	return softnetBlockRulesOf(block), nil
+}
+
+// softnetBlockAddrs is the addresses SoftnetBlockRules blocks one by one.
+func softnetBlockAddrs() ([]netip.Addr, error) {
+	as, err := HostAddresses()
+	if err != nil {
+		return nil, err
 	}
 	pub, err := publicBlock(context.Background())
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return softnetBlockRulesFor(as, pub), nil
+	return blockAddrsFor(as, pub), nil
 }
 
 // softnetProbePublic stands for this Mac's public address in
@@ -88,18 +101,35 @@ const softnetGatewayBlock = "@host,224.0.0.0/4"
 // softnetBlockRulesFor is the block rules for a Mac holding as that the
 // internet sees at pub.
 func softnetBlockRulesFor(as []netip.Prefix, pub []netip.Addr) string {
-	rs := []string{softnetGatewayBlock}
+	return softnetBlockRulesOf(blockAddrsFor(as, pub))
+}
+
+// blockAddrsFor is the addresses blocked one by one for a Mac holding as
+// that the internet sees at pub, sorted, each once.
+func blockAddrsFor(as []netip.Prefix, pub []netip.Addr) []netip.Addr {
 	block := hostBlockAddrs(as)
 	for _, a := range pub {
 		if PublicAddressOK(a) {
 			block = append(block, a)
 		}
 	}
-	slices.SortFunc(block, func(x, y netip.Addr) int { return x.Compare(y) })
-	for _, a := range slices.Compact(block) {
+	return sortedAddrs(block)
+}
+
+// softnetBlockRulesOf is the block rules that block each of block (sorted,
+// each once) as a /32, besides the gateway, multicast and outbound mail.
+func softnetBlockRulesOf(block []netip.Addr) string {
+	rs := []string{softnetGatewayBlock}
+	for _, a := range block {
 		rs = append(rs, a.String()+"/32")
 	}
 	return strings.Join(append(rs, softnetMailBlock), ",")
+}
+
+// sortedAddrs is as sorted, each once.
+func sortedAddrs(as []netip.Addr) []netip.Addr {
+	slices.SortFunc(as, func(x, y netip.Addr) int { return x.Compare(y) })
+	return slices.Compact(as)
 }
 
 // hostBlockAddrs is every IPv4 address in as but loopback, with its
@@ -120,8 +150,7 @@ func hostBlockAddrs(as []netip.Prefix) []netip.Addr {
 			out = append(out, netip.AddrFrom4(n), netip.AddrFrom4(b))
 		}
 	}
-	slices.SortFunc(out, func(x, y netip.Addr) int { return x.Compare(y) })
-	return slices.Compact(out)
+	return sortedAddrs(out)
 }
 
 // interfaceAddrs is the host's interface addresses (a test replaces it).

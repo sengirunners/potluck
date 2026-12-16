@@ -9,9 +9,12 @@
 // what this run made.
 //
 // Nothing here needs a Cloudflare API token: the login certificate creates
-// the tunnel and its DNS record; zm's answers carry Cache-Control: no-store
-// (no cache rule); the edge secret rides in the Host cloudflared sets
-// (originRequest.httpHostHeader, no Transform Rule). The one zone setting
+// the tunnel and its DNS record. Setup deletes it once they exist (it can
+// make and delete any tunnel and DNS route in the zone; running needs only
+// the one tunnel's credentials), so a re-run or a remove logs in again.
+// zm's answers carry Cache-Control: no-store (no cache rule); the edge
+// secret rides in the Host cloudflared sets (originRequest.httpHostHeader,
+// no Transform Rule). The one zone setting
 // zm cannot change is Bot Fight Mode: verification detects its challenge and
 // prints the dashboard steps.
 //
@@ -41,9 +44,10 @@ import (
 	"github.com/sengirunners/potluck/kit/tunnel"
 )
 
-// Dir is the setup's directory under $ZM_HOME (0700): cloudflared's login
-// certificate (an account credential for the zone, under home/), the
-// tunnel's credentials, its config, its log and the state file.
+// Dir is the setup's directory under $ZM_HOME (0700): the tunnel's
+// credentials, its config, its log and the state file, and, only while a
+// setup or remove runs, cloudflared's login certificate (an account
+// credential for the zone, under home/).
 func Dir(zmHome string) string { return filepath.Join(zmHome, "tunnel", "cloudflared") }
 
 // DefaultListen is the tunnel listener's address when none is given.
@@ -284,21 +288,11 @@ func (s *Setup) Run(ctx context.Context) (err error) {
 		}
 	}()
 
-	// 1. Log in (once per home): cloudflared prints a URL; open it on any
-	// device, pick the zone, and it writes the certificate here.
-	if _, err := os.Stat(s.cert()); err != nil {
-		s.printf(config.Program+": log in to Cloudflare and pick the zone for %s (open this URL on any device; waiting):\n", host)
-		if err := os.MkdirAll(s.cfHome(), 0o700); err != nil {
-			return err
-		}
-		if _, err := s.CF.Run(ctx, s.env(), loginPrinter{s.Out}, "tunnel", "login"); err != nil {
-			return fmt.Errorf("cloudflared login: %w", err)
-		}
-		if _, err := os.Stat(s.cert()); err != nil {
-			return fmt.Errorf("cloudflared login wrote no certificate at %s", s.cert())
-		}
-		_ = os.Chmod(s.cert(), 0o600)
-		s.printf(config.Program+": logged in (certificate %s, 0600)\n", s.cert())
+	// 1. Log in: cloudflared prints a URL; open it on any device, pick the
+	// zone, and it writes the certificate here. A setup that stopped before
+	// its local half left one; a finished setup deleted it.
+	if err := s.login(ctx, "pick the zone for "+host); err != nil {
+		return err
 	}
 
 	zone, err := s.CF.Zone(ctx, s.cert())
@@ -428,11 +422,62 @@ func (s *Setup) Run(ctx context.Context) (err error) {
 		return err
 	}
 
-	// 7. Check from outside. A failure here leaves the setup in place: the
+	// 7. The tunnel and its routes exist and nothing is left to undo: the
+	// login goes (cloudflared runs on credentials.json alone).
+	undo = nil
+	if err := s.dropLogin(); err != nil {
+		return err
+	}
+
+	// 8. Check from outside. A failure here leaves the setup in place: the
 	// cause is outside this machine (DNS, the zone), and zm tunnel status
 	// looks again.
-	undo = nil
 	return s.Verify(ctx, host)
+}
+
+// login runs cloudflared's login when there is no certificate (why says
+// what it is for) and leaves the certificate 0600.
+func (s *Setup) login(ctx context.Context, why string) error {
+	if fileExists(s.cert()) {
+		return nil
+	}
+	s.printf(config.Program+": log in to Cloudflare to %s (open this URL on any device; waiting):\n", why)
+	if err := os.MkdirAll(s.cfHome(), 0o700); err != nil {
+		return err
+	}
+	if _, err := s.CF.Run(ctx, s.env(), loginPrinter{s.Out}, "tunnel", "login"); err != nil {
+		return fmt.Errorf("cloudflared login: %w", err)
+	}
+	if !fileExists(s.cert()) {
+		return fmt.Errorf("cloudflared login wrote no certificate at %s", s.cert())
+	}
+	_ = os.Chmod(s.cert(), 0o600)
+	s.printf(config.Program+": logged in (certificate %s, 0600, until this step is done)\n", s.cert())
+	return nil
+}
+
+// dropLogin deletes the login certificate, if any.
+func (s *Setup) dropLogin() error {
+	if err := os.Remove(s.cert()); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("deleting cloudflared's login certificate %s: %w", s.cert(), err)
+	}
+	s.printf("%s: deleted the Cloudflare login (it can make and delete tunnels and DNS routes in the zone); the tunnel runs on its own credentials\n", config.Program)
+	return nil
+}
+
+// LeftoverLogin is the path of cloudflared's login certificate when one is
+// on disk, else "". Setup and remove delete it when they finish, so one here
+// is left over: a setup or remove that stopped part way, or a home set up
+// before setup deleted it. A re-run of either deletes it; so does deleting
+// the file (the tunnel keeps running).
+func (s *Setup) LeftoverLogin() string {
+	if fileExists(s.cert()) {
+		return s.cert()
+	}
+	return ""
 }
 
 // QuickWait bounds waiting for cloudflared to print its trycloudflare name.
@@ -682,8 +727,9 @@ func (s *Setup) Status(ctx context.Context) (State, api.TunnelStatus, *Answer, e
 }
 
 // Remove is zm tunnel remove: zm's listener off, the service gone, and the
-// tunnel deleted unless keep. The DNS record cannot be deleted with the
-// login certificate: it prints the dashboard step.
+// tunnel deleted unless keep. Deleting the tunnel takes a login (setup
+// deleted its own), deleted again once remove is done. The DNS record cannot
+// be deleted with the login certificate: it prints the dashboard step.
 func (s *Setup) Remove(ctx context.Context, keepTunnel bool) error {
 	st, err := LoadState(s.ZmHome)
 	if err != nil {
@@ -711,7 +757,9 @@ func (s *Setup) Remove(ctx context.Context, keepTunnel bool) error {
 		s.printf(config.Program+": kept tunnel %s (%s) and its DNS record in Cloudflare; this machine no longer runs it\n", st.Name, st.TunnelID)
 		keepTunnel = true
 	default:
-		if _, err := s.CF.Run(ctx, s.env(), io.Discard, append(s.origin(), "delete", "-f", st.TunnelID)...); err != nil {
+		if err := s.login(ctx, "delete tunnel "+st.Name); err != nil {
+			errs = append(errs, err)
+		} else if _, err := s.CF.Run(ctx, s.env(), io.Discard, append(s.origin(), "delete", "-f", st.TunnelID)...); err != nil {
 			errs = append(errs, fmt.Errorf("deleting tunnel %s: %w", st.Name, err))
 		} else {
 			_ = os.Remove(s.creds())
@@ -722,18 +770,18 @@ func (s *Setup) Remove(ctx context.Context, keepTunnel bool) error {
 		}
 	}
 	if len(errs) > 0 {
+		// The login stays for the re-run (LeftoverLogin names it).
 		return errors.Join(errs...)
+	}
+	if err := s.dropLogin(); err != nil {
+		return err
 	}
 	if keepTunnel && st.Created {
 		st.Label = ""
 		return s.save(&st) // a later setup reuses the tunnel this machine made
 	}
 	_ = os.Remove(s.statePath())
-	if fileExists(s.cert()) {
-		s.printf(config.Program+": removed (the Cloudflare login stays in %s; delete it to log out)\n", s.cfHome())
-	} else {
-		s.printf("%s: removed\n", config.Program)
-	}
+	s.printf("%s: removed\n", config.Program)
 	return nil
 }
 

@@ -225,7 +225,11 @@ own
 cd "$dest"
 # The base's objects are borrowed (alternates), once per git directory. git
 # never runs in the base: fetch would list its refs with git for-each-ref
-# there (reading its config), and alternateRefsCommand true lists none.
+# there (reading its config), and alternateRefsCommand true lists none. The
+# key is passed to that fetch with -c and never kept in the config: the agent's
+# checkout reads this config, and a *command key there trips tools that refuse
+# one. An earlier run's copy is removed.
+git --git-dir="$g" config --unset-all core.alternateRefsCommand || :
 basedir "$7"
 # An alternate whose directory is gone (a base no longer mounted) is dropped:
 # git refuses a repository naming one.
@@ -235,7 +239,6 @@ if [ -f "$a" ]; then
   mv -f "$a.$$" "$a"
 fi
 if [ -n "$base" ]; then
-  git --git-dir="$g" config core.alternateRefsCommand true
   if [ ! -d "$base/objects" ]; then
     [ -z "$8" ] || refuse "the base $7 is no git directory in the box (it has no objects/)"
     echo "the base $7 is no git directory in the box (it has no objects/)" >&2; exit 64
@@ -259,7 +262,7 @@ for s in $5; do grep -qx "$s" "$g/shallow" 2>/dev/null || echo "$s" >>"$g/shallo
 # A bundle built on commits the box holds can still lack what they lead to
 # (a base without its blobs): any failure of its fetch or checkout is a
 # refusal, so the whole commit goes in instead.
-if git -c maintenance.auto=false fetch -q "$b" "+refs/zm/push:refs/zm/push" && git -c advice.detachedHead=false checkout -q -f --detach "$6"; then :; else
+if git -c maintenance.auto=false -c core.alternateRefsCommand=true fetch -q "$b" "+refs/zm/push:refs/zm/push" && git -c advice.detachedHead=false checkout -q -f --detach "$6"; then :; else
   git for-each-ref --format='delete %(refname)' refs/zm/base | git update-ref --stdin
   [ -z "$8" ] || refuse "the bundle built on what the box holds did not check out"
   echo "the bundle did not check out" >&2; exit 1

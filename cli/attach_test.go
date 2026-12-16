@@ -127,11 +127,11 @@ func okAs(t *testing.T, potluckHome string, args ...string) string {
 // program's home. With POTLUCK_HOME set, potluck runs its own daemon beside
 // it, and both are in the machine's records.
 func TestPotluckUsesAnotherProgramsDaemon(t *testing.T) {
-	oldBeat, oldRunner, oldDetect, oldDriver := teamlink.BeatEvery, shareRunner, detectHost, shareDriver
+	oldRunner, oldDetect, oldDriver := shareRunner, detectHost, shareDriver
 	t.Cleanup(func() {
-		teamlink.BeatEvery, shareRunner, detectHost, shareDriver = oldBeat, oldRunner, oldDetect, oldDriver
+		shareRunner, detectHost, shareDriver = oldRunner, oldDetect, oldDriver
 	})
-	teamlink.BeatEvery = time.Hour // beaten by hand, below
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // beaten by hand, below
 	shareRunner = runnerFunc(func(context.Context, string, ...string) (hostprobe.Result, error) {
 		return hostprobe.Result{Stdout: "PASS"}, nil
 	})

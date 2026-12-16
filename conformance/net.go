@@ -426,11 +426,17 @@ func (r *run) netControls(in func(...string) (int, error)) bool {
 // (+4).
 const peerPortSpan = 5
 
+// DefaultPeerPort is NetPeerPort when it is unset. The span from it up
+// (peerPortSpan ports) is below Linux's ephemeral range (32768-60999) and
+// macOS's (49152-65535): an outbound connection cannot hold one of its ports,
+// which would make nc's listener exit and the probe answer 66 (zm-hj75).
+const DefaultPeerPort = 27123
+
 func (r *run) peerPort() int {
 	if r.opt.NetPeerPort != 0 {
 		return r.opt.NetPeerPort
 	}
-	return 47123
+	return DefaultPeerPort
 }
 
 const (

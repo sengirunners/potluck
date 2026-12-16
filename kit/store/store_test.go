@@ -251,3 +251,23 @@ func TestAddMigrations(t *testing.T) {
 		_ = s.AddMigrations(ctx, Migration{Kind: KindProject, Name: "addtest/0001_proj", Script: `CREATE TABLE x (k TEXT);`})
 	}()
 }
+
+// Work that has not ended when the daemon closes its store asks the closed
+// registry and gets an error: a nil handle there panicked in its goroutine.
+func TestRegistryAnswersAnErrorAfterClose(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(ctx, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.Close(); err != nil {
+		t.Fatal(err)
+	}
+	var n int
+	if err := st.Registry().QueryRowContext(ctx, `SELECT 1`).Scan(&n); err == nil {
+		t.Fatal("a closed registry answered")
+	}
+	if err := st.Close(); err != nil {
+		t.Fatalf("closed again: %v", err)
+	}
+}

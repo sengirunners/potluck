@@ -220,6 +220,31 @@ func NotFound(kind, id string) *Error {
 	return Errorf(CodeNotFound, "no %s %q", kind, id)
 }
 
+// noRoute is the Data of a NoRoute answer.
+type noRoute struct {
+	NoRoute bool `json:"no_route"`
+}
+
+// NoRoute is the answer to a request no route of this daemon matches. It is
+// not_found, marked so that a caller can tell it from a missing object.
+func NoRoute(method, path string) *Error {
+	return Errorf(CodeNotFound, "no route %s %s", method, path).WithHint("see API.md").WithData(noRoute{true})
+}
+
+// IsNoRoute reports whether err says the daemon asked has no such route. A
+// daemon from before the mark is known by the hint only that answer carried.
+func IsNoRoute(err error) bool {
+	var e *Error
+	if !errors.As(err, &e) || e.Code != CodeNotFound {
+		return false
+	}
+	var d noRoute
+	if json.Unmarshal(e.Data, &d) == nil && d.NoRoute {
+		return true
+	}
+	return e.Hint == "see API.md" && strings.HasPrefix(e.Message, "no route ")
+}
+
 // ErrNotImplemented is what module stubs return until a builder fills them.
 func ErrNotImplemented(what string) *Error {
 	return Errorf(CodeNotImplemented, "%s is not implemented yet", what)

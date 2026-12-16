@@ -28,7 +28,7 @@ func TestShelfBindings(t *testing.T) {
 		box("e", map[string]string{"vm": "oci", "state_dir": "/s4"}),
 		box("f", map[string]string{"vm": "tart", "shelf_max_gb": "10", "state_dir": "/s5"}),
 		{Name: "g", Kind: "job", Config: map[string]string{"vm": "oci", "shelf_max_gb": "10", "state_dir": "/s6"}},
-		{Name: "h@m", Kind: "box", Host: "m", Config: map[string]string{"vm": "oci", "shelf_max_gb": "10", "state_dir": "/s7"}},
+		{Name: "h@m", Kind: "box", Host: "m", HostBinding: "h", Config: map[string]string{"vm": "oci", "shelf_max_gb": "10", "state_dir": "/s7"}},
 	}
 	got := shelfBindings(ts)
 	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "c" {
@@ -45,7 +45,7 @@ func TestOCIBindings(t *testing.T) {
 		box("b", map[string]string{"vm": "oci", "shelf_max_gb": "10", "state_dir": "/s1"}), // same state directory as a
 		box("c", map[string]string{"vm": "oci", "shelf_max_gb": "0", "state_dir": "/s2"}),
 		box("d", map[string]string{"vm": "tart", "state_dir": "/s3"}),
-		{Name: "h@m", Kind: "box", Host: "m", Config: map[string]string{"vm": "oci", "state_dir": "/s4"}},
+		{Name: "h@m", Kind: "box", Host: "m", HostBinding: "h", Config: map[string]string{"vm": "oci", "state_dir": "/s4"}},
 	}
 	got := ociBindings(ts)
 	if len(got) != 2 || got[0].Name != "a" || got[1].Name != "c" {

@@ -318,8 +318,15 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		res.jobResult = r
 		return res, err
 	}
+	started := false // the task's command may have started in a box: the file may hold its output
 	if capture != nil {
-		defer func() { err = errors.Join(err, capture.close()) }()
+		defer func() {
+			if !started {
+				capture.discard()
+				return
+			}
+			err = errors.Join(err, capture.close())
+		}()
 		o.out = io.MultiWriter(capture, o.out)
 		o.stdoutDropped = func(n int64) { capture.dropped += n }
 	}
@@ -330,6 +337,9 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 	o.errw = io.MultiWriter(o.errw, stderr)
 	o.finishGrace = time.Minute
 	o.drain = o.finishGrace
+	if o.want.BoxSecrets {
+		o.roomNote = "the sandbox-scope secret grant is checked only once a sandbox is made, after this wait; without one the task fails then"
+	}
 
 	o.collect = func(ctx context.Context, bx acquiredBox, r jobResult, ferr error) (jobResult, bool, error) {
 		if *r.Exit == agenttasks.ExitNotStarted {
@@ -420,7 +430,7 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		}
 		fmt.Fprintf(o.errw, "%s: %s: starting %s\n", o.p.name(), sandboxID(bx.handle), o.adapter.About)
 		spawnArgv := append([]string{"sh", "-c", agenttasks.Entry, "potluck-agent-task", dir, pushed.Dir, b.Head, o.secretName, strconv.FormatFloat(o.timeout.Seconds(), 'f', -1, 64)}, taskArgv...)
-		return spawnAgentTask(ctx, box, o.timing, spawnArgv, o.secretName, o.secret, int((o.timeout+o.finishGrace+time.Second-1)/time.Second), bx.key)
+		return spawnAgentTask(ctx, box, o.timing, spawnArgv, o.secretName, o.secret, int((o.timeout+o.finishGrace+time.Second-1)/time.Second), bx.key, func() { started = true })
 	})
 	res.Last = tail.lines(agentTaskLast)
 	res.Diagnostic = res.diagnostic(err, stderr.lines(agentTaskLast))

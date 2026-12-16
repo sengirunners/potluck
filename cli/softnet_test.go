@@ -87,7 +87,7 @@ func (m *softnetMac) run(_ context.Context, name string, args ...string) (hostpr
 	case line == "/fake/tart --version":
 		return hostprobe.Result{Stdout: "2.42.0\n"}, nil
 	case line == "/fake/tart run --help":
-		return hostprobe.Result{Stdout: "--no-graphics --no-clipboard --no-audio --net-softnet --net-softnet-allow --net-softnet-block --root-disk-opts\n"}, nil
+		return hostprobe.Result{Stdout: "--no-graphics --no-clipboard --no-audio --net-softnet --net-softnet-allow --net-softnet-block --net-softnet-control-fd --root-disk-opts\n"}, nil
 	case strings.HasSuffix(name, "/softnet") && line == name+" --version":
 		if sum, _, err := softnet.FileSHA256(name); err == nil {
 			if b, ok := softnet.BySHA256(sum); ok {

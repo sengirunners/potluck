@@ -41,13 +41,14 @@ func TestAgentTaskDoorBeforeSpawn(t *testing.T) {
 				t.Errorf("unexpected route %s", r.URL.Path)
 			}
 		}))
-		pid, err := spawnAgentTask(context.Background(), daemonBox{c: c, target: "box", id: "h1"}, nil, []string{"agent"}, "CLAUDE_CODE_OAUTH_TOKEN", "sentinel", 60, "request")
+		started := -1 // how many calls the box had when the command was about to start
+		pid, err := spawnAgentTask(context.Background(), daemonBox{c: c, target: "box", id: "h1"}, nil, []string{"agent"}, "CLAUDE_CODE_OAUTH_TOKEN", "sentinel", 60, "request", func() { started = len(calls) })
 		if refuse {
-			if err == nil || pid != "" || len(calls) != 1 {
-				t.Fatalf("refusal: pid=%s err=%v calls=%v", pid, err, calls)
+			if err == nil || pid != "" || len(calls) != 1 || started != -1 {
+				t.Fatalf("refusal: pid=%s err=%v calls=%v started=%d", pid, err, calls, started)
 			}
-		} else if err != nil || pid != "p1" || len(calls) != 2 {
-			t.Fatalf("spawn: pid=%s err=%v calls=%v", pid, err, calls)
+		} else if err != nil || pid != "p1" || len(calls) != 2 || started != 1 {
+			t.Fatalf("spawn: pid=%s err=%v calls=%v started=%d", pid, err, calls, started)
 		}
 	}
 }

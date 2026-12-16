@@ -102,9 +102,10 @@ They cannot, by the design and the checks below:
   sandbox running at the same time;
 - reach your router by the address the internet sees your home at, where many routers show their admin page. To block
   that address your Mac asks two public services what it is when a sandbox starts, and uses an answer for 5 minutes. A
-  sandbox is blocked from the address your Mac last learned before it started: when your provider gives your home
-  another while a sandbox runs, that sandbox can reach the router at it ([network.md](network.md), "The public address",
-  lists this and the other limits). Where neither service answers from your network (a firewall that blocks both) and
+  running sandbox is blocked from the address your Mac learned before it started, and from any it learns while it
+  runs; your Mac asks again whenever its own addresses change. When your provider gives your home another address
+  while a sandbox runs and your Mac's own addresses stay the same, that sandbox can reach the router at it
+  ([network.md](network.md), "The public address", lists this and the other limits). Where neither service answers from your network (a firewall that blocks both) and
   none has answered there before, no sandbox starts on your Mac;
 - send mail (ports 25, 465 and 587 are blocked);
 - read your files: a sandbox is started with no shared folder, window, audio or clipboard

@@ -91,7 +91,7 @@ func TestHostRunChild(t *testing.T) {
 	if err := json.Unmarshal([]byte(os.Getenv("POTLUCK_TEST_KILLED_ARGS")), &args); err != nil {
 		t.Fatal(err)
 	}
-	fakeHost()
+	fakeHost(t)
 	stop := func() {
 		if err := os.WriteFile(filepath.Join(os.Getenv(envKilledDir), "reached"), nil, 0o600); err != nil {
 			t.Error(err)

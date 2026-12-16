@@ -34,9 +34,7 @@ func TestDepsForwardedAcrossMachines(t *testing.T) {
 }
 
 func depsForwarded(t *testing.T, via string) {
-	old := teamlink.BeatEvery
-	teamlink.BeatEvery = time.Hour // the test beats by hand
-	t.Cleanup(func() { teamlink.BeatEvery = old })
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // the test beats by hand
 	// The reference driver's boxes run sh here: an npm on PATH stands in
 	// for the real one, so the recipe builds node_modules from the lockfile.
 	bin := t.TempDir()

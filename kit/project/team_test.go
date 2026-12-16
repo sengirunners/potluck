@@ -1,9 +1,14 @@
 package project
 
 import (
+	"context"
+	"database/sql"
 	"slices"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/sengirunners/potluck/internal/parked"
 	"github.com/sengirunners/potluck/kit/api"
 )
 
@@ -26,6 +31,109 @@ func TestSetTeamFailedUpdateKeepsPool(t *testing.T) {
 	}
 	if err := f.reg.SetTeam(f.ctx, f.orchid.ID, true); err != nil || !f.reg.IsTeam(f.orchid.ID) || !f.st.IsTeam(f.orchid.ID) {
 		t.Fatalf("SetTeam: %v", err)
+	}
+}
+
+// A switch waits for solo writes in flight in every project (store.WithPool:
+// an event publish), and holds the registry lock only once they are done:
+// meanwhile the registry's readers (IsTeam, Slug) answer at once.
+func TestSetTeamWaitHoldsNoRegistryLock(t *testing.T) {
+	f := newFixture(t)
+	inFn, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	free := func() { once.Do(func() { close(release) }) }
+	defer free()
+	writing := make(chan error, 1)
+	go func() {
+		writing <- f.st.WithPool(f.side.ID, func(*sql.DB, bool) error { close(inFn); <-release; return nil })
+	}()
+	<-inFn
+	switched := make(chan error, 1)
+	go func() { switched <- f.reg.SetTeam(f.ctx, f.orchid.ID, true) }()
+	parked.Wait(t, "project.(*Registry).SetTeam", "sync.(*RWMutex).Lock")
+
+	read := make(chan bool, 1)
+	go func() { read <- f.reg.IsTeam(f.orchid.ID) }()
+	select {
+	case team := <-read:
+		if team {
+			t.Fatal("IsTeam says team before the switch could run")
+		}
+	case <-time.After(2 * time.Second):
+		free()
+		t.Fatal("a registry read waited for a switch that waits on a solo write in another project")
+	}
+	free()
+	if err := <-writing; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-switched; err != nil || !f.reg.IsTeam(f.orchid.ID) || !f.st.IsTeam(f.orchid.ID) {
+		t.Fatalf("SetTeam: %v", err)
+	}
+}
+
+// Redeem and Grant take no registry lock inside their registry.db
+// transaction: SetTeam (Create and Update too) holds that lock while it waits
+// for the database, so each would wait for the other until the busy timeout
+// fails SetTeam. Here each waits for its transaction when the test takes the
+// lock: the transaction must commit while the lock is held.
+func TestRegistryTransactionsTakeNoRegistryLock(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		call  func(f *fixture, secret string) error
+		wrote string // counts what the transaction wrote
+	}{
+		{"Redeem", func(f *fixture, secret string) error {
+			_, err := f.reg.Redeem(f.ctx, RedeemInput{Secret: secret, Node: "nPAT", Machine: "pat-mac"})
+			return err
+		}, `SELECT count(*) FROM invites WHERE node = 'nPAT'`},
+		{"Grant", func(f *fixture, _ string) error {
+			_, err := f.reg.Grant(f.ctx, f.local, api.GrantRequest{Identity: "pat", Role: "inviter", Project: "orchid"})
+			return err
+		}, `SELECT count(*) FROM grants WHERE inviter = 1`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.reg.OnFreshJoin(func(context.Context, *sql.Tx, string, string) error { return nil })
+			if err := f.reg.SetTeam(f.ctx, f.orchid.ID, true); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.reg.Grant(f.ctx, f.local, api.GrantRequest{Identity: "pat", Role: "member", Project: "orchid"}); err != nil {
+				t.Fatal(err)
+			}
+			secret := inviteSecret(t, f, "pat", "", "guest")
+
+			before, err := f.st.Registry().BeginTx(f.ctx, nil) // holds the write lock (BEGIN IMMEDIATE)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer before.Rollback()
+			done := make(chan error, 1)
+			go func() { done <- tc.call(f, secret) }()
+			parked.Wait(t, "project.(*Registry)."+tc.name+"(", "store.Tx(")
+			f.reg.mu.Lock()
+			free := sync.OnceFunc(f.reg.mu.Unlock)
+			defer free()
+			if err := before.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			for deadline := time.Now().Add(10 * time.Second); ; time.Sleep(time.Millisecond) {
+				var n int
+				if err := f.st.Registry().QueryRowContext(f.ctx, tc.wrote).Scan(&n); err != nil {
+					t.Fatal(err)
+				}
+				if n == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("the transaction did not commit while the registry lock was held")
+				}
+			}
+			free()
+			if err := <-done; err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

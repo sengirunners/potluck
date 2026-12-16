@@ -149,6 +149,9 @@ ALTER TABLE runners_jobs ADD COLUMN stop_cause TEXT NOT NULL DEFAULT '' CHECK (s
 	// as open, the safe direction: every job that starts on it is decided
 	// again, and it is retired when fork serving stops.
 	{Kind: store.KindRegistry, Name: "runners/0010_open_guard", Script: `ALTER TABLE runners_jobs ADD COLUMN open_guard INTEGER NOT NULL DEFAULT 1;`},
+	// gen: bumped when what a delivery still to be applied acts on changed
+	// (lostEnded); settle ends an item only at the gen its worker took.
+	{Kind: store.KindRegistry, Name: "runners/0017_inbox_gen", Script: `ALTER TABLE runners_inbox ADD COLUMN gen INTEGER NOT NULL DEFAULT 0;`},
 }
 
 // Job states.

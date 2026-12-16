@@ -63,7 +63,11 @@ func resolveRunTarget(ctx context.Context, c *client.Client, kind, name, size st
 			return computeapi.RunTargetView{}, err
 		}
 	}
-	return matchRunTarget(l.Targets, kind, name, size, exact)
+	t, err := matchRunTarget(l.Targets, kind, name, size, exact)
+	if _, miss := computeapi.NotListed(err); miss && l.Filling {
+		return t, computeapi.NotListedYet(name)
+	}
+	return t, err
 }
 
 // matchRunTarget is the resolution over a list.

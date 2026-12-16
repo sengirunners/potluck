@@ -105,11 +105,11 @@ func (s supper) root(stdout, stderr *bytes.Buffer, pool, top prefix) (*cobra.Com
 // hints name its words, --json is its flag, and nothing of the potluck
 // program's (its home, its record, config.Program) is made or touched.
 func TestAProgramMountsPotlucksCommands(t *testing.T) {
-	oldBeat, oldRunner, oldDetect, oldDriver := teamlink.BeatEvery, shareRunner, detectHost, shareDriver
+	oldRunner, oldDetect, oldDriver := shareRunner, detectHost, shareDriver
 	t.Cleanup(func() {
-		teamlink.BeatEvery, shareRunner, detectHost, shareDriver = oldBeat, oldRunner, oldDetect, oldDriver
+		shareRunner, detectHost, shareDriver = oldRunner, oldDetect, oldDriver
 	})
-	teamlink.BeatEvery = time.Hour // beaten by hand, below
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour)) // beaten by hand, below
 	shareRunner = runnerFunc(func(context.Context, string, ...string) (hostprobe.Result, error) {
 		return hostprobe.Result{Stdout: "PASS"}, nil
 	})

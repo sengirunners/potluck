@@ -725,7 +725,7 @@ func (s *Service) Follow(ctx context.Context, project string, succ Successor, bo
 	if err := joinEnded(x); err != nil { // after the lock: a leave may have finished while it waited
 		return api.Remote{}, err
 	}
-	if k, err := s.projectKey(ctx, snap.Project.ID); err != nil {
+	if k, err := s.ProjectKey(ctx, snap.Project.ID); err != nil {
 		return api.Remote{}, err
 	} else if k.Fingerprint != bound {
 		return api.Remote{}, api.Errorf(api.CodeConflict, "project %s is bound to key %s over %s, not %s; nothing was repointed", snap.Project.ID, k.Fingerprint, k.Via, bound)
@@ -802,7 +802,7 @@ func (s *Service) rebind(ctx context.Context, x *Remote, succ Successor, machine
 		return old, err
 	}
 	oldVia := cmp.Or(old.Via, api.ViaTailnet)
-	k, err := s.projectKey(ctx, old.Project.ID)
+	k, err := s.ProjectKey(ctx, old.Project.ID)
 	if err != nil {
 		return old, err
 	}

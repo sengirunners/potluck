@@ -56,6 +56,10 @@ func boundedHostCommandEnv(wait time.Duration, env []string, name string, args .
 	if output.overflow {
 		return nil, fmt.Errorf("%s: native command output exceeded 4MiB", name)
 	}
+	if ctx.Err() != nil {
+		// The kill below is ours; "signal: killed" would read as a crash.
+		return b, fmt.Errorf("%s: timed out after %v: %s", name, wait, strings.TrimSpace(string(b)))
+	}
 	if err != nil {
 		return b, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(b)))
 	}

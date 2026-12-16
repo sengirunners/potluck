@@ -43,6 +43,7 @@ import (
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/atomicfile"
+	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/ids"
 	"github.com/sengirunners/potluck/kit/store"
 	"github.com/sengirunners/potluck/kit/teamlink"
@@ -73,9 +74,12 @@ func (s *Service) joinedProjects(live bool) map[string]string {
 	return out
 }
 
-// resolveShare is a bind's share list as project ids: an id is kept, a slug
-// must name a project this machine is in.
-func (s *Service) resolveShare(share []string) ([]string, error) {
+// resolveShare is a bind's share list as project ids: a slug must name a
+// project this machine is in; an id, one of its own projects or one it
+// records a join to or has bound to an authority's key (knownProject;
+// teamlink project_keys.go). Any other id is refused: the first authority
+// to answer a join with it would get the share.
+func (s *Service) resolveShare(ctx context.Context, share []string) ([]string, error) {
 	joined := s.joinedProjects(true)
 	var out []string
 	for _, p := range share {
@@ -83,17 +87,47 @@ func (s *Service) resolveShare(share []string) ([]string, error) {
 		// like an id (26 digits).
 		id := joined[p]
 		if id == "" && ids.Valid(p) {
+			known, err := s.knownProject(ctx, p)
+			if err != nil {
+				return nil, err
+			}
+			if !known {
+				return nil, api.Errorf(api.CodeBadRequest, "share %q: this machine has no join or authority key recorded for project %s; the first authority to answer a join with that id would get the share", p, p).
+					WithHint("join the project first (" + config.Command("join", "<code>") + "), then share with it")
+			}
 			id = p
 		}
 		if id == "" {
 			return nil, api.Errorf(api.CodeBadRequest, "share %q: this machine is not in a team project of that name", p).
-				WithHint("join the project first (potluck join <code>), then share with it")
+				WithHint("join the project first (" + config.Command("join", "<code>") + "), then share with it")
 		}
 		if !slices.Contains(out, id) {
 			out = append(out, id)
 		}
 	}
 	return out, nil
+}
+
+// knownProject is whether id is one of this machine's own projects (no
+// join takes one: teamlink checkProjectKey), or one this machine records a
+// join to, in any state, or has bound to an authority's key.
+func (s *Service) knownProject(ctx context.Context, id string) (bool, error) {
+	if s.d.Projects != nil {
+		if p, ok := s.d.Projects.Lookup(id); ok && p.ID == id {
+			return true, nil
+		}
+	}
+	if s.link == nil {
+		return false, nil
+	}
+	if x := s.link.ByName(id); x != nil && x.Snapshot().Project.ID == id {
+		return true, nil
+	}
+	_, err := s.link.ProjectKey(ctx, id)
+	if api.IsCode(err, api.CodeNotFound) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 // sharedNames is a share list as the owner reads it: the slug of each

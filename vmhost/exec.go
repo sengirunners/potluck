@@ -202,12 +202,17 @@ func asRefusal(err error) error {
 }
 
 // readyBox loads a box that takes commands now: SPEC 20's conflict otherwise.
+// A box still ready on record whose deadline has passed is one its
+// supervisor has not ended yet: its time ran out, and the refusal says so.
 func (d *drv) readyBox(handle string) (record, error) {
 	r, err := d.find(handle)
 	if err != nil {
 		return r, err
 	}
-	if r.State != stReady || time.Until(r.Deadline) <= 0 {
+	if r.State == stReady && time.Until(r.Deadline) <= 0 {
+		return r, refuse("conflict", "%s's time ran out at %s (expires_at: its lease was not renewed in time, or it reached its lifetime cap), so it takes no commands", r.Handle, r.Deadline.UTC().Format(time.RFC3339))
+	}
+	if r.State != stReady {
 		if r.Why != "" { // a lost box says why (boxEnd: out of memory, a signal)
 			return r, refuse("conflict", "%s is %s, not ready: %s", r.Handle, r.State, r.Why)
 		}

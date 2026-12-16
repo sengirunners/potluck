@@ -67,6 +67,7 @@ func (s *Service) persistentBox(r *http.Request, ownerToo bool) (string, compute
 		return "", b, nil, rw, holder(r.Context(), rw, ownerToo)
 	case !rw.Persist:
 		return "", b, nil, rw, api.Errorf(api.CodeBadRequest, "sandbox %s was created without persist: it has no disk to keep", sandboxID(rw.Handle)).
+			WithData(computeapi.NotPersistent{ID: sandboxID(rw.Handle)}).
 			WithHint(config.PotluckCommand("sandbox rm") + " ends it; " + config.PotluckCommand("sandbox create", "--persist") + " makes a box that stops and starts")
 	}
 	return pid, b, db, rw, nil

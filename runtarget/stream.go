@@ -165,7 +165,7 @@ func (s *Service) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	conn, err := s.openStream(r)
 	if err != nil {
-		api.WriteError(w, err)
+		api.WriteError(w, s.daemonFault(r, err))
 		return
 	}
 	defer conn.place.leave(conn.box, nil)

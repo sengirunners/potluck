@@ -308,16 +308,26 @@ func detachArgs(cmd *cobra.Command, arg string, asJSON bool) []string {
 	if asJSON {
 		skip = append(skip, "json")
 	}
-	invite := project.LooksLikeJoinCode(arg)
-	cmd.Flags().Visit(func(f *pflag.Flag) {
-		if invite && strings.TrimSpace(f.Value.String()) == strings.TrimSpace(arg) {
-			skip = append(skip, f.Name)
-		}
-	})
+	skip = append(skip, inviteFlags(cmd, arg)...)
 	for _, f := range givenFlags(cmd, skip...) {
 		out = append(out, f.Args...)
 	}
 	return append(out, "--no-sudo", "--"+flagInviteStdin)
+}
+
+// inviteFlags are the flags set on cmd whose value is the invite code arg
+// (none when arg is no invite): the pool flag, whatever the program calls it.
+// Nothing that writes the command down or puts it in an argv includes them.
+func inviteFlags(cmd *cobra.Command, arg string) (names []string) {
+	if !project.LooksLikeJoinCode(arg) {
+		return nil
+	}
+	cmd.Flags().Visit(func(f *pflag.Flag) {
+		if strings.TrimSpace(f.Value.String()) == strings.TrimSpace(arg) {
+			names = append(names, f.Name)
+		}
+	})
+	return names
 }
 
 // flagInviteStdin is host's --invite-stdin, by its name: givenFlags and

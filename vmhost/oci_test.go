@@ -23,7 +23,7 @@ d=$FAKE_OCI; echo "$*" >> "$d/calls"
 case "$1" in exec|start) ;; *) echo "WARN[0000] fake: a warning on stderr, as rootless podman prints on every command" >&2 ;; esac
 case "$1" in
 context) printf '"%s"\n' "${FAKE_DOCKER_CONTEXT_HOST:-$DOCKER_HOST}"; exit 0;;
-image) if [ "$3" = --format ]; then case "$4" in *Volumes*) cat "$d/images/$5.volumes" 2>/dev/null; exit 0 ;; esac; [ -e "$d/images/$5" ] || exit 1; cat "$d/images/$5.inspect" 2>/dev/null || echo; exit 0; fi
+image) if [ "$3" = --format ]; then case "$4" in *Volumes*) cat "$d/images/$5.volumes" 2>/dev/null; exit 0 ;; "{{.Id}}") cat "$d/images/$5.id" 2>/dev/null; exit 0 ;; esac; [ -e "$d/images/$5" ] || exit 1; cat "$d/images/$5.inspect" 2>/dev/null || echo; exit 0; fi
   [ -e "$d/images/$3" ]; exit ;;
 stop) n=$4; [ -d "$d/c/$n" ] || { echo "Error: No such container: $n" >&2; exit 1; }; rm -f "$d/c/$n/up"; exit 0 ;;
 volume) if [ "$*" = "volume ls -q" ]; then [ -e "$d/ls-fails" ] && { echo "Error: fake failure" >&2; exit 1; }; { grep -vx potluck-cache "$d/vols"; [ -e "$d/cache-volume" ] && echo potluck-cache; } 2>/dev/null | sort -u; exit 0; fi
@@ -40,12 +40,16 @@ container) if [ "$2 $3" = "inspect --format" ]; then [ -d "$d/c/$5" ] || exit 1
       printf '%s %s \n' "$o" "$(grep -A1 -x -- --network "$d/c/$5/args" | tail -n 1)"; exit 0 ;; esac
     grep '^type=volume,source=potluck-cache,' "$d/c/$5/args" | while read -r m; do case $m in *,readonly*) echo "potluck-cache /opt/potluck-cache false" ;; *) echo "potluck-cache /opt/potluck-cache true" ;; esac; done; exit 0; fi
   [ -d "$d/c/$3" ] || exit 1; cat "$d/c/$3/inspect" 2>/dev/null; exit 0 ;;
-create) n=$3; mkdir -p "$d/c/$n"; printf '%s\n' "$@" > "$d/c/$n/args"
+create) n=$3; p=; for a; do [ "$p" = --cidfile ] && { n=$(printf '%064d' "$(printf %s "$3" | cksum | cut -d' ' -f1)"); printf '%s\n' "$n" > "$a"; }; p=$a; done
+  mkdir -p "$d/c/$n"; printf '%s\n' "$@" > "$d/c/$n/args"
   for a; do case "$a" in type=volume,source=*) v=${a#type=volume,source=}; echo "${v%%,*}" >> "$d/vols" ;; esac; done; exit 0 ;;
 start) n=$3; [ -d "$d/c/$n" ] || exit 1; touch "$d/c/$n/up"; while [ -e "$d/c/$n/up" ]; do sleep 0.05; done; exit 0 ;;
 exec) shift; i=; [ "$1" = -i ] && { i=1; shift; }; [ "$1" = -t ] && shift; n=$1; shift
   [ -e "$d/c/$n/up" ] || { echo "container $n is not running" >&2; exit 1; }
   if [ -n "$i" ]; then exec "$@"; else exec "$@" </dev/null; fi ;;
+cp) c=${2%%:*}; [ -d "$d/c/$c" ] || { echo "Error: No such container: $c" >&2; exit 1; }; i=$(tail -n 1 "$d/c/$c/args")
+  [ -e "$d/images/$i.passwd" ] || { echo "Error: Could not find the file /etc/passwd in container $c" >&2; exit 1; }
+  t=$(mktemp -d); cp "$d/images/$i.passwd" "$t/passwd"; tar -cf - -C "$t" passwd; s=$?; rm -rf "$t"; exit $s ;;
 ps) if [ "$3" = -q ]; then v=${5#volume=}; [ -e "$d/inuse-$v" ] && echo c1; [ -e "$d/measuring-$v" ] && echo c2; exit 0; fi
   case "$4" in volume=*) v=${4#volume=}; [ -e "$d/inuse-$v" ] && echo box1; [ -e "$d/measuring-$v" ] && echo potluck-measure-ab12; exit 0 ;; esac; for c in "$d"/c/*; do [ -d "$c" ] || continue; n=$(basename "$c")
   if [ -e "$c/up" ]; then printf '%s\tUp 2 seconds\n' "$n"; else printf '%s\tCreated\n' "$n"; fi; done; exit 0 ;;

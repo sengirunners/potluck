@@ -78,10 +78,12 @@ func (t tartCLI) Clone(image, vm string, cpu, memory int) error {
 // deadman runs tart run under a guard: when the supervisor's end of stdin
 // closes (it exited or was killed), the guard kills the VM and deletes the
 // clone, so no VM outlives its supervisor. Its exit is tart run's.
-// (sh gives a background job /dev/null as stdin, hence fd 3.)
+// (sh gives a background job /dev/null as stdin, hence fd 3.) Only tart
+// keeps fd 4, Softnet's control channel (softnetwatch.go): a copy left open
+// in the guard would hide Softnet's end of it from the supervisor.
 const deadman = `vm=$1; bin=$2; shift 2; exec 3<&0
 "$bin" "$@" 3<&- & p=$!
-( cat <&3; kill -KILL $p; "$bin" delete "$vm" ) >/dev/null 2>&1 & g=$!; exec 3<&-
+( cat <&3; kill -KILL $p; "$bin" delete "$vm" ) 4<&- >/dev/null 2>&1 & g=$!; exec 3<&- 4<&-
 wait $p; s=$?; kill $g 2>/dev/null; exit $s`
 
 // managedSoftnet is the Mac's managed Softnet store (a test replaces it):
@@ -118,12 +120,30 @@ func (t tartCLI) boot(vm string, isolated bool, log io.Writer, guard string) (*e
 			return nil, nil, fmt.Errorf("checked Softnet at %s is not executable", helper)
 		}
 	}
-	boot, err := TartBootArguments(isolated)
+	boot, block, err := tartBootArguments(isolated)
 	if err != nil {
 		return nil, nil, err
 	}
-	a := append(append([]string{"run"}, boot...), t.hardening()...)
+	help, helpErr := t.runHelp()
+	a := append(append([]string{"run"}, boot...), hardening(help)...)
+	var ctl *softnetControl
+	var theirs *os.File
+	fixed := "" // an isolated box with no control channel: why its rules cannot follow this Mac's addresses
+	switch {
+	case isolated && helpErr == nil && TartHelpHas(help, tartSoftnetControl.Flag):
+		if ctl, theirs, err = newSoftnetControl(block); err != nil {
+			return nil, nil, err
+		}
+		defer theirs.Close() // tart has its copy once started
+		a = append(a, tartSoftnetControl.Flag+"="+strconv.Itoa(softnetControlFD))
+	case isolated: // an older Tart lends as it did, with the boot's rules (preflight warns)
+		fixed = noSoftnetControl(help, helpErr)
+	}
 	cmd := exec.Command("sh", append([]string{"-c", guard, "sh", vm, t.bin}, append(a, vm)...)...)
+	if theirs != nil {
+		cmd.ExtraFiles = make([]*os.File, softnetControlFD-2)
+		cmd.ExtraFiles[softnetControlFD-3] = theirs
+	}
 	if isolated && t.softnetPath != "" {
 		// Tart resolves softnet through PATH. Use the helper preflight checked,
 		// even when the daemon was started from a different shell.
@@ -132,10 +152,19 @@ func (t tartCLI) boot(vm string, isolated bool, log io.Writer, guard string) (*e
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	held, err := cmd.StdinPipe()
-	if err != nil {
-		return nil, nil, err
+	if err == nil {
+		err = cmd.Start()
 	}
-	return cmd, held, cmd.Start()
+	switch {
+	case err != nil && ctl != nil:
+		ctl.close()
+		fallthrough
+	case err != nil:
+		return nil, nil, err
+	case isolated:
+		return cmd, softnetHeld{held, ctl, fixed}, nil
+	}
+	return cmd, held, nil
 }
 
 // Components names what a Tart boot runs, for a failed boot's words
@@ -288,9 +317,10 @@ func (t tartCLI) pulledOS(ref string) (string, error) {
 }
 
 // keptDeadman is deadman whose guard powers the VM off and keeps it (persist.go).
+// Like deadman, it leaves fd 4 to tart alone.
 const keptDeadman = `vm=$1; bin=$2; shift 2; exec 3<&0
 "$bin" "$@" 3<&- & p=$!
-( cat <&3; kill -KILL $p ) >/dev/null 2>&1 & g=$!; exec 3<&-
+( cat <&3; kill -KILL $p ) 4<&- >/dev/null 2>&1 & g=$!; exec 3<&- 4<&-
 wait $p; s=$?; kill $g 2>/dev/null; exit $s`
 
 // CloneKept: a Tart VM is its own disk; a kept one is cloned the same way.

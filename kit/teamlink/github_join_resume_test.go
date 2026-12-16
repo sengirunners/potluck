@@ -124,3 +124,38 @@ func TestGitHubJoinThatEndedIsNoResume(t *testing.T) {
 		t.Fatalf("after it ended: %+v %v (GitHub asked %d times), want a new code", r, err, gh.Starts())
 	}
 }
+
+// Two GitHub sign-ins for one project, asked for in different ways and both
+// approved: the home's second admission ends the first one's token, and
+// this machine is left joined with a token that works.
+func TestTwoApprovedGitHubJoinsLeaveALiveToken(t *testing.T) {
+	ctx := context.Background()
+	gh, bea, _, m := ghHarbor(t)
+	gh.Approver(bea.ID, 2) // approves on GitHub's third poll: both are asked for by then
+	var logins []string
+	for _, role := range []string{"", api.RoleMember} {
+		j, err := m.Join(ctx, api.JoinRequest{Project: "harbor", From: "mini", Role: role})
+		if err != nil || j.GitHub == nil || j.GitHub.Resumed {
+			t.Fatalf("sign-in as %q: %+v %v", role, j, err)
+		}
+		logins = append(logins, j.GitHub.Login)
+	}
+	for _, l := range logins {
+		deadline := time.Now().Add(30 * time.Second)
+		for {
+			r, err := m.Join(ctx, api.JoinRequest{Project: "harbor", Login: l, WaitMS: 5000})
+			if err != nil && !api.IsCode(err, api.CodeConflict) {
+				t.Logf("sign-in %s: %v", l, err) // admitted first, ended before its first call
+			}
+			if err != nil || r.Remote != nil {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("sign-in %s never ended: %+v", l, r)
+			}
+		}
+	}
+	if p, err := m.GetProject(ctx, "harbor"); err != nil || p.Slug != "harbor" {
+		t.Fatalf("a call with the token this machine holds: %+v %v", p, err)
+	}
+}

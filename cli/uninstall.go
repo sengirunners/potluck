@@ -108,7 +108,9 @@ image only when Potluck's record says Potluck pulled it, and nothing else
 here may need it (a tag of its repository, another Potluck home); an image
 pulled before that record was kept stays. It removes tart.app only when
 Potluck installed it (` + a.cmd("tart install") + `), unchanged since, and Tart then
-holds nothing: any VM or image left keeps it. What it keeps it names.
+holds nothing: any VM or image left keeps it. What it keeps it names. When what
+Tart holds, or what else uses it, cannot be read, --with-tart stops first, before
+any other step, and nothing is removed: run it again, or without --with-tart.
 --with-tart=images removes the images only.
 
 --no-sudo runs no sudo: at the root step (3) it stops, with the steps before
@@ -758,7 +760,7 @@ func sharedSizeNames(ctx context.Context, c *client.Client) []string {
 	}
 	var names []string
 	for _, t := range l.Targets {
-		if t.RunTarget.Host == "" && t.Kind == "box" {
+		if !t.Elsewhere() && t.Kind == "box" {
 			names = append(names, t.Name)
 		}
 	}

@@ -107,7 +107,7 @@ func (a *app) startSetup(cmd *cobra.Command, o *hostprobe.ShareOptions, home, ar
 		again.Pool, redact = "", arg
 	}
 	// The pool (or invite) is the command's argument, whichever flag gave it.
-	skip := []string{"detach", "json", "pool"}
+	skip := append([]string{"detach", "json", "pool"}, inviteFlags(cmd, arg)...)
 	if background {
 		skip = append(skip, "no-sudo")
 	}
@@ -207,6 +207,17 @@ func capacityWords(res hostprobe.ShareResult, pool string) string {
 	return words
 }
 
+// forgetBlockedSetup is host stop's last step, once it left nothing shared:
+// a finished run that blocked is about shares the person has now ended, so
+// host status stops listing it as blocked (a run going on is left alone).
+// Best effort: the stop is done, and a record that cannot be read or removed
+// only keeps that line.
+func (a *app) forgetBlockedSetup() {
+	if cfg, err := a.loadClient(); err == nil && cfg.Home != "" && !hostBusy(cfg.Home) {
+		_, _ = hostsetup.ForgetBlocked(cfg.Home)
+	}
+}
+
 // setupFacts are the checklist's facts beside the lending ones.
 func (a *app) setupFacts() menubar.SetupFacts {
 	s := menubar.SetupFacts{Version: api.Version, InstallMenu: installScript + " --menubar",
@@ -218,7 +229,7 @@ func (a *app) setupFacts() menubar.SetupFacts {
 	if home != "" {
 		r, err := hostsetup.Read(home)
 		if err != nil {
-			s.RunErr = err.Error()
+			s.RunErr, s.RunEmpty = err.Error(), errors.Is(err, hostsetup.ErrEmpty)
 		}
 		s.Run, s.RunLive = r, hostBusy(home)
 	}

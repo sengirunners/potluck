@@ -88,6 +88,13 @@ CREATE TABLE team_task_refs (
 	// took: the op's machine named it in a beat's Took (it has it): no
 	// answer carries it again.
 	{Kind: store.KindRegistry, Name: "team/0008_op_took", Script: `ALTER TABLE team_ops ADD COLUMN took INTEGER NOT NULL DEFAULT 0;`},
+	// finished: when a run record's op finished (0 while running). A
+	// BlankOnAck report unsent for its kind's Keep is aged from then, not
+	// from created: an op that ran longer than Keep keeps its report and
+	// its place in Took (zm-eakh.12.5.10.12). Records finished before this
+	// count from created, as they did.
+	{Kind: store.KindRegistry, Name: "team/0011_op_run_finished", Script: `ALTER TABLE team_ops_run ADD COLUMN finished INTEGER NOT NULL DEFAULT 0;
+UPDATE team_ops_run SET finished = created WHERE state = 'done';`},
 }
 
 // Tunables (tests change them).
@@ -759,7 +766,7 @@ func (s *Service) TakeOps(ctx context.Context, project string, ops []api.Machine
 			h, _ := s.handler(op.Kind)
 			final := h.Settled == nil || h.Settled(rep)
 			js, _ := json.Marshal(rep)
-			res, err := db.ExecContext(rctx, `UPDATE team_ops_run SET state = 'done', report = ?, final = ? WHERE id = ?`, string(js), final, op.ID)
+			res, err := db.ExecContext(rctx, `UPDATE team_ops_run SET state = 'done', report = ?, final = ?, finished = ? WHERE id = ?`, string(js), final, store.Millis(time.Now()), op.ID)
 			s.opRunning(project, op.ID, -1)
 			if err != nil {
 				s.d.Log.Warn("teamlink: record a machine op's report", "op", op.ID, "err", err)
@@ -804,8 +811,11 @@ func (s *Service) OpReports(ctx context.Context, project string) (reps []api.Mac
 	db := s.d.Store.Registry()
 	hs := s.handlers()
 	for kind, h := range hs {
-		if h.BlankOnAck && h.Keep > 0 { // a secret nobody took for long is dropped unsent
-			_, _ = db.ExecContext(ctx, `UPDATE team_ops_run SET report = '', acked = 1 WHERE kind = ? AND acked = 0 AND created < ?`, kind, store.Millis(time.Now().Add(-h.Keep)))
+		// A secret nobody took for Keep after its op finished is dropped
+		// unsent. A running op is never: it stays in Took, so the authority
+		// does not send its payload again.
+		if h.BlankOnAck && h.Keep > 0 {
+			_, _ = db.ExecContext(ctx, `UPDATE team_ops_run SET report = '', acked = 1 WHERE kind = ? AND acked = 0 AND state = 'done' AND finished < ?`, kind, store.Millis(time.Now().Add(-h.Keep)))
 		}
 	}
 	rows, err := db.QueryContext(ctx, `SELECT id, kind, task, report, final FROM team_ops_run WHERE project = ? AND acked = 0 AND state = 'done' ORDER BY created, id LIMIT 200`, project)

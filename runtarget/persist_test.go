@@ -110,8 +110,11 @@ func TestKeptDisks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := computeclient.StopRunTarget(ctx, ana, "box", idOf(plain.Handle)); code(err) != api.CodeBadRequest {
-		t.Errorf("stop of a box without persist: %v", err)
+	if _, err := computeclient.StopRunTarget(ctx, ana, "box", idOf(plain.Handle)); code(err) != api.CodeBadRequest || !computeapi.IsNotPersistent(err) {
+		t.Errorf("stop of a box without persist: %v, want bad_request marked not_persistent", err)
+	}
+	if _, err := computeclient.StopRunTarget(ctx, ana, "box", "a:b"); code(err) != api.CodeBadRequest || computeapi.IsNotPersistent(err) {
+		t.Errorf("stop of a bad handle: %v, want bad_request not marked not_persistent", err)
 	}
 	if _, err := computeclient.ReleaseRunTarget(ctx, ana, "box", idOf(plain.Handle)); err != nil {
 		t.Fatal(err)

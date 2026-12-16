@@ -1,10 +1,13 @@
 package swap
 
 import (
+	"bytes"
 	"errors"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/sengirunners/potluck/kit/api"
@@ -230,5 +233,70 @@ func TestPreflightIgnoresNeverForwarded(t *testing.T) {
 	run.Manifest.Build = old
 	if pf := Check(nu, run, nil, nil); pf.OK {
 		t.Fatal("a dropped forward passed")
+	}
+}
+
+// logged runs f with slog's default logger writing to a buffer and returns
+// what it wrote.
+func logged(t *testing.T, f func()) string {
+	t.Helper()
+	var buf bytes.Buffer
+	old := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(old)
+	f()
+	return buf.String()
+}
+
+// A lock file that cannot be opened is not held (a stop is never refused for
+// it), but the log names the path and the error; a file that is simply not
+// there says nothing.
+func TestHolderLogsALockFileItCannotOpen(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root opens any file")
+	}
+	home := t.TempDir()
+	if out := logged(t, func() {
+		if _, held := Holder(home); held {
+			t.Error("held with no lock file")
+		}
+	}); out != "" {
+		t.Fatalf("a missing lock file logged: %s", out)
+	}
+	path := filepath.Join(home, FileLock)
+	if err := os.WriteFile(path, nil, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	out := logged(t, func() {
+		if _, held := Holder(home); held {
+			t.Error("held with an unreadable lock file")
+		}
+	})
+	if !strings.Contains(out, path) || !strings.Contains(out, "permission denied") {
+		t.Fatalf("log does not name the path and the error: %q", out)
+	}
+}
+
+// Only a lock that is held counts as held: a home whose filesystem has no
+// flock must not refuse every stop as "in progress".
+func TestHolderCountsOnlyAHeldLockAsHeld(t *testing.T) {
+	home := t.TempDir()
+	if err := os.WriteFile(filepath.Join(home, FileLock), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	old := flock
+	defer func() { flock = old }()
+	flock = func(int, int) error { return syscall.ENOLCK }
+	out := logged(t, func() {
+		if _, held := Holder(home); held {
+			t.Error("a flock failure counted as held")
+		}
+	})
+	if !strings.Contains(out, "no locks available") {
+		t.Fatalf("flock error not logged: %q", out)
+	}
+	flock = func(int, int) error { return syscall.EWOULDBLOCK }
+	if _, held := Holder(home); !held {
+		t.Error("EWOULDBLOCK is a held lock")
 	}
 }

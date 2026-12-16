@@ -647,6 +647,26 @@ func TestPushBuildsOnABase(t *testing.T) {
 	if x := boxSh(t, c, target, id, `cd checkout && git rev-parse HEAD && cat v.txt && echo && wc -c < data/blob.bin | tr -d ' ' && git status --porcelain`); x.Exit != 0 || x.Stdout != head+"\nfour\n262144\n" {
 		t.Fatalf("the checkout on a base: %+v", x)
 	}
+	// The agent's checkout reads this config: no *command key stays in it, and
+	// one an earlier run wrote is removed by the next push.
+	noKey := func(when string) {
+		t.Helper()
+		if x := boxSh(t, c, target, id, `cd checkout && git config --get-all core.alternateRefsCommand`); x.Stdout != "" {
+			t.Fatalf("core.alternateRefsCommand %s: %+v", when, x)
+		}
+	}
+	noKey("after a push on a base")
+	if x := boxSh(t, c, target, id, `cd checkout && git config core.alternateRefsCommand true`); x.Exit != 0 {
+		t.Fatalf("planting the key: %+v", x)
+	}
+	head = commit(t, dir, "five")
+	if _, err := boxpush.MakeAndPush(ctx, boxpush.Exec(c, target, id), boxpush.MakeOptions{Dir: dir}, boxpush.PushOptions{Base: "base.git"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if x := boxSh(t, c, target, id, `cd checkout && git rev-parse HEAD`); x.Exit != 0 || x.Stdout != head+"\n" {
+		t.Fatalf("the checkout after a second push on a base: %+v", x)
+	}
+	noKey("after a second push")
 }
 
 // A base that names a commit it does not hold (a ref without its objects)

@@ -23,11 +23,11 @@ import (
 // lend and name the flags given, which did not take effect; never that this
 // machine did not join the pool.
 func TestHostNoSizePassedSaysWhatNext(t *testing.T) {
-	oldBeat, oldRunner, oldDetect, oldDriver, oldGOOS := teamlink.BeatEvery, shareRunner, detectHost, shareDriver, setupGOOS
+	oldRunner, oldDetect, oldDriver, oldGOOS := shareRunner, detectHost, shareDriver, setupGOOS
 	t.Cleanup(func() {
-		teamlink.BeatEvery, shareRunner, detectHost, shareDriver, setupGOOS = oldBeat, oldRunner, oldDetect, oldDriver, oldGOOS
+		shareRunner, detectHost, shareDriver, setupGOOS = oldRunner, oldDetect, oldDriver, oldGOOS
 	})
-	teamlink.BeatEvery = time.Hour
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour))
 	setupGOOS = "linux" // the host below is Linux: no menu bar item to set up, on any machine the test runs on
 	var pass atomic.Bool
 	shareRunner = runnerFunc(func(_ context.Context, name string, args ...string) (hostprobe.Result, error) {
@@ -120,5 +120,22 @@ func TestHostNoSizePassedSaysWhatNext(t *testing.T) {
 	}
 	if strings.Contains(errOut, "did not join") || strings.Contains(errOut, "--no-sudo") {
 		t.Errorf("re-run says it did not join, or names a flag that shapes nothing:\n%s", errOut)
+	}
+	// A person who stops sharing ends what that blocked run was about: host
+	// status no longer says setup is blocked.
+	m.ok(t, "host", "stop")
+	if st := m.ok(t, "host", "status"); strings.Contains(st, "blocked") || strings.Contains(st, "Setup stopped") {
+		t.Errorf("host status after host stop keeps the blocked setup:\n%s", st)
+	}
+
+	// A record a full disk left empty does not turn a stop that worked into
+	// an error.
+	pass.Store(true)
+	m.ok(t, "host", "--sizes", "c1m2", "--name-prefix", "solo", "--reclaim-idle-s", "0", "--no-sudo")
+	if err := os.Truncate(filepath.Join(m.home, hostsetup.FileName), 0); err != nil {
+		t.Fatal(err)
+	}
+	if out := m.ok(t, "host", "stop"); !strings.Contains(out, "no longer shared: solo-c1m2") {
+		t.Errorf("host stop beside an empty setup record:\n%s", out)
 	}
 }

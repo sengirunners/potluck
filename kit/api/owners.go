@@ -106,8 +106,13 @@ type GitHubGrant struct {
 	RetryAt *time.Time `json:"retry_at,omitempty"`
 	// Ceilings are the owners' ceilings in the project on the identities
 	// this account (a user grant) is or was linked to: its joins get no
-	// more than they allow.
+	// more than they allow. This grant lifts none of them.
 	Ceilings []Ceiling `json:"ceilings,omitempty"`
+	// Note says in plain words, when an owner's removal or lowering (one of
+	// Ceilings) holds this grant's joins below Role, which, that this grant
+	// does not undo it, and that a project owner can by a grant to the
+	// identity itself ("" when none does).
+	Note string `json:"note,omitempty"`
 }
 
 // GitHubGrantList is GET /v0/grants/github.

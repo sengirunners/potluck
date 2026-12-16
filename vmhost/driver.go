@@ -505,6 +505,9 @@ func (d *drv) status(handle string) (any, error) {
 	if r.Why != "" {
 		out["why"] = r.Why
 	}
+	if r.Rules != "" && r.live() {
+		out["isolation"] = r.Rules // softnetwatch.go
+	}
 	return out, nil
 }
 
@@ -661,6 +664,18 @@ func (d *drv) sweep() error {
 					r.Exit = &code
 				}
 			}
+			_ = d.st.save(r)
+		case r.State == stStarting && r.Starts == 0 && !r.Answered && r.Supervisor == 0 && time.Since(r.Start) > time.Duration(d.cfg.BootTimeout+15)*time.Second:
+			// No supervisor ever got going: one records its own pid first thing
+			// (supervise), and the driver that spawned it saves it too, so the
+			// driver died between saving the record and spawning it (acquire.go).
+			// The acquire gave up waiting (waitStarted) after the same time. A
+			// record past starting or answered is never ended here: one written
+			// before supervisors recorded their pid may have none and be held. Nor
+			// is a kept box starting again (Starts): Start is its first acquire's
+			// time, and its disk is the user's.
+			r.bindLayer(d.vm).Destroy(r.VM, r.RunPID)
+			r.State, r.End, r.Why = stLost, time.Now().UTC(), "its supervisor never started"
 			_ = d.st.save(r)
 		case r.Warm && !r.live() && (r.State != stFailed || time.Since(r.End) > warmBackoff) && !alive(r.Supervisor):
 			d.st.remove(r) // warm.go: an ended warm box was nobody's (a failed one is kept a while: fillWarm's backoff)

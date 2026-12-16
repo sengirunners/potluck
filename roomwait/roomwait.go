@@ -123,10 +123,12 @@ func (w Wait) Do(ctx context.Context, ask func(context.Context) error) error {
 		case gone && room != "":
 			state = name + " " + notListedNow
 			ended = state + "; before that, " + room
-			gone := api.Errorf(api.CodeUnavailable, "%s %s; before that, %s", name, notListedNow, room).
-				WithData(computeapi.TargetNotListed{Name: name})
+			// The answer's own hint (where the targets are listed) and data
+			// stay: an acquire's also says that nothing was made
+			// (computeapi.NotListedRefusal).
+			gone := api.Errorf(api.CodeUnavailable, "%s %s; before that, %s", name, notListedNow, room)
 			if e := (*api.Error)(nil); errors.As(err, &e) {
-				gone = gone.WithHint(e.Hint) // where the targets are listed
+				gone = gone.WithHint(e.Hint).WithData(e.Data)
 			}
 			err = gone
 		default:

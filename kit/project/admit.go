@@ -109,7 +109,8 @@ func (r *Registry) admitTx(ctx context.Context, tx *sql.Tx, now time.Time, a adm
 			return "", "", "", err
 		}
 		if a.invite {
-			if err := setCeiling(ctx, tx, who, a.project, a.area, authz.Relation(prev), authz.Relation(a.role), a.by, now); err != nil {
+			// A raise cancels no invite (setCeiling).
+			if _, err := setCeiling(ctx, tx, who, a.project, a.area, authz.Relation(prev), authz.Relation(a.role), a.by, now); err != nil {
 				return "", "", "", err
 			}
 		}
@@ -303,9 +304,7 @@ func (r *Registry) Admit(ctx context.Context, in AdmitInput) (Admitted, error) {
 // to project (liveJoinWhere). Admit and Redeem call it before they replace
 // any token, so every way a node joins goes through it.
 func (r *Registry) freshJoin(ctx context.Context, tx *sql.Tx, project, machine, node string, now time.Time) error {
-	r.mu.RLock()
-	fresh := r.fresh
-	r.mu.RUnlock()
+	fresh := r.fresh.Load()
 	if fresh == nil {
 		return nil
 	}
@@ -317,7 +316,7 @@ func (r *Registry) freshJoin(ctx context.Context, tx *sql.Tx, project, machine, 
 	if live > 0 {
 		return nil
 	}
-	return fresh(ctx, tx, project, machine)
+	return (*fresh)(ctx, tx, project, machine)
 }
 
 // errIdentityTaken is Admit's answer to MustCreate for a name that exists.

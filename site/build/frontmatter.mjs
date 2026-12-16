@@ -16,7 +16,7 @@ export class FrontMatterError extends Error {
 }
 
 export const KINDS = ["new", "refresh"];
-export const ENGINES = ["claude", "chatgpt"]; // farm/growth/article-policy.mjs
+export const ENGINES = ["claude", "chatgpt", "google"]; // farm/growth/article-policy.mjs
 
 /** Which fields a kind of file takes: one-line values, lists, and the ones it must have. */
 export const POST_FIELDS = {
