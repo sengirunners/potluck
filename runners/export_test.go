@@ -5,11 +5,13 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/sengirunners/potluck/computeapi"
+	"github.com/sengirunners/potluck/issuers"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/authz"
 	"github.com/sengirunners/potluck/runtarget/rt"
@@ -499,4 +501,31 @@ func (s *Service) IssuingNow() int {
 	s.issuingMu.Lock()
 	defer s.issuingMu.Unlock()
 	return len(s.issuing)
+}
+
+// HostAwayFrom makes the issue of every credential after the first n fail as
+// its box's host being out of touch, until back is called; tries counts those
+// failures. The pause between tries is short. restore undoes it all.
+func HostAwayFrom(n int) (tries func() int, back, restore func()) {
+	var mu sync.Mutex
+	calls, missed, away := 0, 0, true
+	one, pause := issueOne, awayPause
+	awayPause = 5 * time.Millisecond
+	issueOne = func(ctx context.Context, iss issuers.Minter, req issuers.Request) error {
+		mu.Lock()
+		gone := away && calls >= n
+		if gone {
+			missed++
+		} else {
+			calls++
+		}
+		mu.Unlock()
+		if gone {
+			return fmt.Errorf("no run target: %w", issuers.ErrHostAway)
+		}
+		return one(ctx, iss, req)
+	}
+	return func() int { mu.Lock(); defer mu.Unlock(); return missed },
+		func() { mu.Lock(); defer mu.Unlock(); away = false },
+		func() { issueOne, awayPause = one, pause }
 }

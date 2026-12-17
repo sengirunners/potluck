@@ -23,6 +23,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/grants"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/authz"
@@ -776,6 +777,31 @@ func TestRenewalWaitsWhenTheHostsSwapIsNotKnown(t *testing.T) {
 	if again, err := e.issue(ident(trustedBox, write)); err != nil || again.HashedToken == "" || again.HashedToken == first.HashedToken {
 		t.Errorf("the assignment did not survive: %v %v", again, err)
 	}
+}
+
+// A host out of touch for a moment is marked ErrHostAway (the caller may ask
+// again) and mints nothing; any other unavailable answer is not.
+func TestIssueMarksAHostOutOfTouch(t *testing.T) {
+	e := newEnv(t, appCeiling)
+	gone := api.Errorf(api.CodeUnavailable, "lender advertises no run target now")
+	for _, c := range []struct {
+		err  error
+		away bool
+	}{
+		{gone.WithData(computeapi.TargetNotListed{Name: "small@lender"}), true},
+		{gone, false},
+		{api.Errorf(api.CodeForbidden, "lender swaps to a plain disk"), false},
+	} {
+		e.iss.o.BoxTakesSecrets = func(context.Context, Box) error { return c.err }
+		if _, err := e.issue(ident(trustedBox, write)); err == nil || errors.Is(err, ErrHostAway) != c.away {
+			t.Errorf("%v: got %v, want away %v", c.err, err, c.away)
+		}
+	}
+	if calls, _, _, _ := e.gh.snapshot(); len(calls) != 0 {
+		t.Errorf("a host out of touch called GitHub: %v", calls)
+	}
+	e.iss.o.BoxTakesSecrets = func(context.Context, Box) error { return nil }
+	e.mustIssue(ident(trustedBox, write))
 }
 
 func TestBroaderAnswerIsRevokedAndNothingDelivered(t *testing.T) {

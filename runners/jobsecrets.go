@@ -556,7 +556,11 @@ func (s *Service) issueInto(ctx context.Context, d delivery, owner, id int64, bo
 	for _, g := range gs {
 		req, err := issuers.JobRequest(g, job, box)
 		if err == nil {
-			_, err = iss.Issue(ctx, req)
+			err = s.whileAway(ctx, id, d.Job.ID, func() error { return issueOne(ctx, iss, req) })
+		}
+		if errors.Is(err, errJobEnded) {
+			s.endedWhileIssuing(ctx, d, owner, box)
+			return false
 		}
 		if err != nil {
 			fail("issuing " + g.Name + ": " + err.Error())
@@ -580,13 +584,15 @@ func (s *Service) issueInto(ctx context.Context, d delivery, owner, id int64, bo
 	if n != 1 {
 		// The job completed while minting (endJobSecrets): what was just
 		// issued must not outlive it.
-		s.logf("runners: job %d completed while its box's secrets were issued; revoking them", d.Job.ID)
-		if err := iss.End(context.WithoutCancel(ctx), box, issuers.EndJobCompleted); err != nil {
-			s.logf("runners: job %d: revoking its box's credentials: %v", owner, err)
-		}
+		s.endedWhileIssuing(ctx, d, owner, box)
 		return false
 	}
-	if err := door.BoxSecret(ctx, box.Project, box.ID, protocol.SecretNameReady, secrets.NewValue(marker)); err != nil {
+	if err := s.whileAway(ctx, id, d.Job.ID, func() error {
+		return door.BoxSecret(ctx, box.Project, box.ID, protocol.SecretNameReady, secrets.NewValue(marker))
+	}); errors.Is(err, errJobEnded) {
+		s.endedWhileIssuing(ctx, d, owner, box)
+		return false
+	} else if err != nil {
 		if errors.Is(err, rt.ErrMaybeDelivered) {
 			fail("the ready marker may have reached the box (its credentials are revoked): " + err.Error())
 			return false
@@ -595,6 +601,68 @@ func (s *Service) issueInto(ctx context.Context, d delivery, owner, id int64, bo
 		return false
 	}
 	return true
+}
+
+// awayPause is the wait between whileAway's tries.
+var awayPause = 5 * time.Second
+
+// issueOne asks iss for one credential (a test replaces it).
+var issueOne = func(ctx context.Context, iss issuers.Minter, req issuers.Request) error {
+	_, err := iss.Issue(ctx, req)
+	return err
+}
+
+// errJobEnded is whileAway's answer once the job no longer holds the row.
+var errJobEnded = errors.New("the job completed while its box's host was out of touch")
+
+// whileAway calls put, which puts something in row id's box for job, again
+// while the box's host is out of touch for a moment and nothing can have
+// reached the box, until ctx ends (before the box's hook stops the job).
+// Giving up on the first miss left the job held for a marker that never
+// came. The row is read before each new try: a job that completed meanwhile
+// gets nothing more (errJobEnded).
+func (s *Service) whileAway(ctx context.Context, id, job int64, put func() error) error {
+	for {
+		err := put()
+		if !hostAway(err) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(awayPause):
+		}
+		var n int
+		if qerr := s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_job_secrets WHERE id = ? AND holder = ? AND state IN (?, ?)
+			AND NOT EXISTS (SELECT 1 FROM runners_job_secrets_completed WHERE job = ?)`,
+			id, job, secretsIssuing, secretsIssued, job).Scan(&n); qerr != nil {
+			return fmt.Errorf("%w (and whether its job still runs could not be read: %v)", err, qerr)
+		}
+		if n == 0 {
+			return errJobEnded
+		}
+	}
+}
+
+// hostAway is whether err says only that a box's host is out of touch now,
+// with nothing in the box.
+func hostAway(err error) bool {
+	if errors.Is(err, rt.ErrMaybeDelivered) {
+		return false
+	}
+	_, gone := computeapi.NotListed(err)
+	return gone || errors.Is(err, issuers.ErrHostAway)
+}
+
+// endedWhileIssuing revokes what box got for job d, which completed while
+// its secrets were being issued (endJobSecrets leaves that to the issue).
+func (s *Service) endedWhileIssuing(ctx context.Context, d delivery, owner int64, box issuers.Box) {
+	s.logf("runners: job %d completed while its box's secrets were issued; revoking them", d.Job.ID)
+	if iss := issuers.From(s.d); iss != nil {
+		if err := iss.End(context.WithoutCancel(ctx), box, issuers.EndJobCompleted); err != nil {
+			s.logf("runners: job %d: revoking its box's credentials: %v", owner, err)
+		}
+	}
 }
 
 // recordIssuedTries bounds recordIssued's tries on a busy database.

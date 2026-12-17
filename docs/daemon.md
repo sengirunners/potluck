@@ -1784,6 +1784,9 @@ Deliveries:
   others were connected or disconnected meanwhile), unless the round began with that repository and about a round's
   refill to spend: then it has had its turn and the next begins with the one after it, so one repository whose lists
   or jobs cost more than a round's refill does not keep the others waiting.
+  Such a repository is not always served itself: when its active runs fill more pages than a round's refill pays for
+  (about six at 15 s) and all of them change every round, its lists are never read to the end and its new jobs are not found.
+  `cut` says so each round. Give the daemon a `public_url`: GitHub's webhooks then bring its jobs, whatever their number.
 - A list that fails (one repository's runs, one run's jobs, or storing what a run's jobs say) is recorded and
   skipped; the round goes on with the rest. It is asked again after 30 s, then twice as
   long each time it fails again, up to 5 minutes, and stays in the record while it fails. A repository the App can

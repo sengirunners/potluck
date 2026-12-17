@@ -373,6 +373,20 @@ func (g *Minted) unavailable(format string, a ...any) error {
 	return api.Errorf(api.CodeUnavailable, "%s: %s", g.b.kind(), fmt.Sprintf(format, a...))
 }
 
+// ErrHostAway marks an Issue that failed because the box's host is out of
+// touch now (computeapi.NotListed): nothing reached the box and nothing
+// minted is live, so the same request may be made again in a moment.
+var ErrHostAway = errors.New("the box's host is out of touch now")
+
+// away is err marked ErrHostAway when cause says the host is not listed now
+// and nothing may have reached the box.
+func away(err, cause error) error {
+	if _, gone := computeapi.NotListed(cause); gone && !errors.Is(cause, rt.ErrMaybeDelivered) {
+		return fmt.Errorf("%w: %w", err, ErrHostAway)
+	}
+	return err
+}
+
 // admit is the backend's check, the machine class and the grant: every
 // refusal, decided before the source is called. It sets req's and e's grant
 // from the grant check's Decision.
@@ -456,7 +470,7 @@ func (g *Minted) issue(ctx context.Context, req Request, again bool) (Issued, er
 			// Not known now (right after a restart no host has said anything
 			// yet): not a refusal, so a re-issue waits and tries again.
 			g.record(ctx, e, EventFailed, err.Error())
-			return Issued{}, g.unavailable("%v", err)
+			return Issued{}, away(g.unavailable("%v", err), err)
 		}
 		g.record(ctx, e, EventRefused, err.Error())
 		return Issued{}, g.refusal(err.Error())
