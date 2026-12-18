@@ -33,6 +33,8 @@ func ParamsFor(kind string, req Request) (any, error) {
 		return ParamsOf(req), nil
 	case KindPotluckToken:
 		return PotluckParams{Role: req.Role}, nil
+	case KindProviderLease:
+		return LeaseParams{Provider: req.Provider, Model: req.Model}, nil
 	}
 	return nil, fmt.Errorf("issuers: no params for kind %q", kind)
 }

@@ -50,8 +50,8 @@ agent in the pool; --role member covers everyone who may use the area's
 sandboxes. --area limits it to one pool area (default: every area, which
 only the pool's owner may grant). --target limits it to shared machine
 sizes, as ` + a.cmd("status") + ` lists them (--on's names). --scope is exec (one
-command, the default) or sandbox (the sandbox's whole life; nothing sends
-those yet).`,
+command, the default) or sandbox (the sandbox's whole life: ` + a.cmd("agent-task") + `
+sends its credential this way).`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cl, err := a.inPool(cmd.Context())

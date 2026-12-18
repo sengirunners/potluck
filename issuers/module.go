@@ -124,6 +124,30 @@ func NewModule(d *core.Deps) *Module {
 		m.started = append(m.started, make(chan struct{}))
 		Register(d, iss)
 	}
+	// A provider-lease issuer runs only where the embedding program
+	// registered a backend: every other daemon has no such issuer, and mints
+	// nothing new.
+	if lb := leaseBackendOf(d); lb != nil {
+		iss, err := New(context.Background(), leaseSpec(), Options{
+			Deliver:         DeliverFunc(m.deliver),
+			Ledger:          registryLedger{d},
+			ClassOf:         m.classOf,
+			BoxTakesSecrets: m.boxTakesSecrets,
+			Live:            m.live,
+			Check:           GrantCheck(d, m.classOf, KindProviderLease),
+			Events:          eventsOf{d},
+			BoxExpires:      m.boxExpires,
+			Lease:           lb,
+			Log:             d.Log,
+		})
+		if err != nil {
+			logErr("the provider-lease issuer could not be built", err)
+		} else {
+			m.iss = append(m.iss, iss)
+			m.started = append(m.started, make(chan struct{}))
+			Register(d, iss)
+		}
+	}
 	if len(m.iss) == 0 {
 		return m
 	}
@@ -151,7 +175,7 @@ func (m *Module) home() (string, string, error) {
 }
 
 // mints is the credential kind each issuer kind mints.
-var mints = map[string]string{KindGitHubApp: KindGitHubToken, KindPotluck: KindPotluckToken}
+var mints = map[string]string{KindGitHubApp: KindGitHubToken, KindPotluck: KindPotluckToken, kindLease: KindProviderLease}
 
 // endReason is why an ended handle's tokens are revoked, from its state.
 func endReason(state string) EndReason {

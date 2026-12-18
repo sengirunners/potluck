@@ -34,3 +34,11 @@ func SetSecretGrantDefault(ctx context.Context, c *client.Client, on bool) (comp
 	var g computeapi.SecretGrant
 	return g, c.Do(ctx, http.MethodPost, "/v0/secret_grants/default", computeapi.SecretGrantDefaultRequest{On: on}, &g)
 }
+
+// IssueSecret is POST /v0/secret_issues: the holder of a box asks the pool's
+// issuer of a kind (github-token, provider-lease) for a credential minted
+// into that box. The answer names what was issued, never the value.
+func IssueSecret(ctx context.Context, c *client.Client, req computeapi.IssueSecretRequest) (computeapi.IssuedSecret, error) {
+	var out computeapi.IssuedSecret
+	return out, c.Do(ctx, http.MethodPost, "/v0/secret_issues", req, &out)
+}

@@ -17,11 +17,17 @@ const (
 	SecretKindGitHubToken  = "github-token"
 	SecretKindPotluckToken = "potluck-token"
 	SecretKindGitHubJIT    = "github-jit"
+	// SecretKindProviderLease is a model provider's credential (a coding
+	// agent's login) leased for one box by a backend the embedding program
+	// registers (issuers.ProvideLeaseBackend). A pool with no backend mints
+	// none.
+	SecretKindProviderLease = "provider-lease"
 )
 
 // Secret scopes: how long a secret lives in the box. SecretScopeExec is one
 // command (exec or spawn: the command's own directory); SecretScopeBox is
-// the box's life (a fixed directory every later command sees).
+// the box's life (a fixed directory every later command sees). The API's
+// word for the second is "box"; `potluck secrets grant add --scope sandbox` is the same scope.
 const (
 	SecretScopeExec = "exec"
 	SecretScopeBox  = "box"
@@ -202,11 +208,15 @@ type SecretEvent struct {
 // the run targets' record, never the caller's word.
 type IssueSecretRequest struct {
 	Box         string            `json:"box"`  // the box's handle
-	Kind        string            `json:"kind"` // SecretKindGitHubToken
+	Kind        string            `json:"kind"` // SecretKindGitHubToken or SecretKindProviderLease
 	Name        string            `json:"name"` // the file name in the box, [A-Z][A-Z0-9_]{0,63}
-	Repo        string            `json:"repo"` // owner/name
+	Repo        string            `json:"repo"` // owner/name (github-token)
 	Permissions map[string]string `json:"permissions"`
 	Reason      string            `json:"reason,omitempty"` // needed for an elevated permission at write
+	// Provider and Model are a provider-lease's: whose credential ("claude")
+	// and, optionally, the model it is for.
+	Provider string `json:"provider,omitempty"`
+	Model    string `json:"model,omitempty"`
 }
 
 // IssuedSecret answers IssueSecretRequest: what was issued, never the value.
@@ -215,5 +225,5 @@ type IssuedSecret struct {
 	Repo        string            `json:"repo,omitempty"`
 	Permissions map[string]string `json:"permissions,omitempty"`
 	ExpiresAt   string            `json:"expires_at"`
-	HashedToken string            `json:"hashed_token,omitempty"` // as GitHub's audit log names it
+	HashedToken string            `json:"hashed_token,omitempty"` // as GitHub's audit log names it; a provider-lease's lease id
 }

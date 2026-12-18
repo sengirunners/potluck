@@ -61,8 +61,14 @@ func (m *Module) issueAsked(r *http.Request) (computeapi.IssuedSecret, error) {
 	if api.DecodeOneJSON(r, &body) != nil { // never the decoder's words: they may quote the body
 		return computeapi.IssuedSecret{}, api.Errorf(api.CodeBadRequest, "the body is one JSON object: box, kind, name, repo, permissions and reason")
 	}
-	if body.Kind != KindGitHubToken {
-		return computeapi.IssuedSecret{}, api.Errorf(api.CodeBadRequest, "the door issues kind %s only", KindGitHubToken)
+	switch body.Kind {
+	case KindGitHubToken:
+	case KindProviderLease:
+		if !m.Mints(KindProviderLease) {
+			return computeapi.IssuedSecret{}, api.Errorf(api.CodeUnavailable, "%s", NoLeaseBackend)
+		}
+	default:
+		return computeapi.IssuedSecret{}, api.Errorf(api.CodeBadRequest, "the door issues kinds %s and %s only", KindGitHubToken, KindProviderLease)
 	}
 	sub := core.SubjectOf(ctx)
 	if sub == nil || sub.Identity.ID == "" {
@@ -85,7 +91,7 @@ func (m *Module) issueAsked(r *http.Request) (computeapi.IssuedSecret, error) {
 	}
 	out, err := m.Issue(ctx, Request{Kind: body.Kind, Name: body.Name, Subject: Subject{IdentityID: sub.Identity.ID},
 		Box: Box{Project: t.Project.ID, Area: area, ID: body.Box}, Repo: body.Repo, Permissions: body.Permissions,
-		Reason: body.Reason, Caller: sub})
+		Reason: body.Reason, Provider: body.Provider, Model: body.Model, Caller: sub})
 	if err != nil {
 		return computeapi.IssuedSecret{}, err
 	}

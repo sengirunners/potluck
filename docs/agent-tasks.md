@@ -84,8 +84,9 @@ A task is `potluck run`'s box job with an agent in it:
 5. The prompt is written to `~/.potluck/agent-task/<job>/prompt`, through `exec` (as `potluck sandbox cp` copies a
    file).
 6. For Claude only, your credential lands through the box-scope secrets door as a memory-only file. The pool must grant
-   your identity or role the credential name at sandbox scope; without that grant the task fails and releases
-   its box. For example, a pool owner can grant `CLAUDE_CODE_OAUTH_TOKEN` to members with
+   your identity or role the credential name at sandbox scope (`--scope sandbox`; the API and `docs/daemon.md` call it scope `box`);
+   without that grant the task fails and releases its box. For example, a pool owner can grant
+   `CLAUDE_CODE_OAUTH_TOKEN` to members with
    `potluck secrets grant add --name CLAUDE_CODE_OAUTH_TOKEN --role member --scope sandbox`.
    The entry script (`agenttasks.Entry`) starts with `spawn` without command secrets. The adapter opens the
    existing door file on descriptor 3 only in the agent process and passes the descriptor number in
@@ -190,8 +191,17 @@ digest is refused before the prompt or credential is read.
 - It is yours: `--secret-file` is read on your machine (a regular file, at most 64 KiB), else the environment:
   Claude takes `$CLAUDE_CODE_OAUTH_TOKEN` (what `claude setup-token` prints), else `$ANTHROPIC_API_KEY`.
   `--secret-name` says which one a file holds (default the first); without a file it names the one variable read.
-- It goes through the box secrets door (`docs/daemon.md`, "Secret grants"): checked against a sandbox-scope
+- It goes through the box secrets door (`docs/daemon.md`, "Secret grants"): checked against a sandbox-scope (`box` in the API)
   `value` grant, governed by the pool's sealing policy, and sent only to a trusted host. The default exec grants do not cover it.
+- With `--lease` nothing is read or sent from your machine. The task asks the pool for a `provider-lease` credential
+  for the box (`POST /v0/secret_issues`, kind `provider-lease`, provider `claude`, your `--model`), which the pool
+  puts in the same box-scope secrets file under the same name (`CLAUDE_CODE_OAUTH_TOKEN`), and the agent opens it
+  the same way. It needs a `provider-lease` grant (`--kind provider-lease --scope sandbox --ceiling
+  '{"providers":["claude"]}'`) and a program on the pool's machine that supplies leases; Potluck alone supplies
+  none, so on any other pool `--lease` fails with "no provider-lease backend on this pool" and nothing is placed.
+  A `provider-lease` grant reserves its file name in its area, as any minted kind's does: where one covers
+  `CLAUDE_CODE_OAUTH_TOKEN`, a task that sends its own under that name is refused. Without `--lease` and without such
+  a grant the task behaves as above, whatever the pool has.
 - Its value enters neither argv nor the agent's environment. The door stores it only in proven guest memory,
   with no disk fallback. The adapter opens that file for the agent; collection inherits no credential descriptor.
 - The machine that lends the box can read its memory: trust that host with the credential.

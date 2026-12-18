@@ -149,7 +149,7 @@ type Job = jobrule.Job
 // github-token's params, Role potluck-token's: the same schema a grant's
 // ceiling is read with (ParamsFor).
 type Request struct {
-	Kind         string            `json:"kind,omitempty"` // KindGitHubToken or KindPotluckToken; set by Issue for the issuer's own
+	Kind         string            `json:"kind,omitempty"` // KindGitHubToken, KindPotluckToken or KindProviderLease; set by Issue for the issuer's own
 	Name         string            `json:"name"`           // the file name in the box, [A-Z][A-Z0-9_]{0,63}
 	Subject      Subject           `json:"subject"`
 	Box          Box               `json:"box"`
@@ -159,6 +159,8 @@ type Request struct {
 	Installation int64             `json:"installation,omitempty"` // the App's installation on Repo's account; 0 asks GitHub
 	Reason       string            `json:"reason,omitempty"`       // required for an elevated permission at write
 	Role         string            `json:"role,omitempty"`         // potluck-token: guest or member
+	Provider     string            `json:"provider,omitempty"`     // provider-lease: whose credential (claude)
+	Model        string            `json:"model,omitempty"`        // provider-lease: the model it is for ("": any)
 	// Caller is who asks for an identity's credential, as authenticated
 	// (its token's cap included): the grant check judges it, never the
 	// identity's whole rights. Kept in memory only: an identity's assignment

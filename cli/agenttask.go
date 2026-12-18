@@ -47,6 +47,7 @@ type agentTaskOptions struct {
 	adapter                   agenttasks.Adapter
 	secretName                string
 	secret                    string // the credential's bytes; sent only through the box secrets door
+	lease                     bool   // the pool leases the credential into the box (--lease); nothing is sent
 	model, effort, stdoutFile string
 	prompt                    []byte
 	proxy                     taskproxy.Options
@@ -70,6 +71,7 @@ func (a *app) agentTaskCmd() *cobra.Command {
 	var (
 		o                                                 agentTaskOptions
 		secretFile, secretName, promptFile, localProvider string
+		lease                                             bool
 		place                                             computeapi.BoxPlacement
 	)
 	def := agenttasks.Default()
@@ -97,7 +99,9 @@ the Responses API on 127.0.0.1:11434/v1. It takes no login or secret flags.
 For Claude: --secret-file is read here (else $` + strings.Join(def.Secrets, ", else $") + `)
 and sent through the sandbox secrets door, only to trusted machines; the sandbox
 passes it to the agent through a file descriptor, never its environment.
-A sandbox-scope secret grant is required. With no credential, nothing is placed: get one with
+A sandbox-scope secret grant is required. With --lease nothing is read or sent
+from here: the pool leases the credential into the sandbox (a provider-lease
+grant, scope sandbox; only where the pool's program provides leases). With no credential, nothing is placed: get one with
 ` + "`" + def.Login + "`" + ` on your machine. The machine that runs the sandbox
 can read everything in it, the credential included (docs/agent-tasks.md).
 
@@ -142,7 +146,12 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 			if o.prompt, err = readPrompt(promptFile, a.host.Stdin); err != nil {
 				return err
 			}
-			if o.secretName, o.secret, err = taskCredential(o.adapter, secretFile, secretName, envOf); err != nil {
+			if lease {
+				if o.secretName, err = leaseCredentialName(o.adapter, secretFile, secretName); err != nil {
+					return err
+				}
+				o.lease = true
+			} else if o.secretName, o.secret, err = taskCredential(o.adapter, secretFile, secretName, envOf); err != nil {
 				return err
 			}
 			c, err := a.inPool(cmd.Context())
@@ -196,6 +205,7 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 	f.StringVar(&localProvider, "local-provider", "", "Codex only: responses for a server inside the guest")
 	f.StringVar(&promptFile, "prompt-file", "", "the prompt, a file of yours (- for stdin); it reaches the agent on its stdin")
 	f.StringVar(&secretFile, "secret-file", "", "Claude's credential, a file of yours read here (default: from the environment); never a value on the command line")
+	f.BoolVar(&lease, "lease", false, "Claude only: ask the pool for a leased credential instead of sending one (needs a provider-lease grant; a pool whose program supplies no leases refuses it, and the sandbox is released before the agent starts)")
 	f.StringVar(&secretName, "secret-name", "", "what the credential is, one of "+strings.Join(def.Secrets, ", ")+" (default: the first; with no --secret-file, the only variable read)")
 	f.StringVar(&o.want.On, "on", "", "a shared machine size, as "+a.cmd("status")+" lists it (default: the smallest that fits)")
 	f.StringVar(&o.want.Size, "size", "", "a size the machine states")
@@ -430,7 +440,14 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		}
 		fmt.Fprintf(o.errw, "%s: %s: starting %s\n", o.p.name(), sandboxID(bx.handle), o.adapter.About)
 		spawnArgv := append([]string{"sh", "-c", agenttasks.Entry, "potluck-agent-task", dir, pushed.Dir, b.Head, o.secretName, strconv.FormatFloat(o.timeout.Seconds(), 'f', -1, 64)}, taskArgv...)
-		return spawnAgentTask(ctx, box, o.timing, spawnArgv, o.secretName, o.secret, int((o.timeout+o.finishGrace+time.Second-1)/time.Second), bx.key, func() { started = true })
+		name := o.secretName
+		if o.lease { // the pool puts the credential in the box: nothing is sent from here
+			if err := leaseAgentCredential(ctx, c, o.timing, bx, o.adapter, o.model); err != nil {
+				return "", err
+			}
+			name = ""
+		}
+		return spawnAgentTask(ctx, box, o.timing, spawnArgv, name, o.secret, int((o.timeout+o.finishGrace+time.Second-1)/time.Second), bx.key, func() { started = true })
 	})
 	res.Last = tail.lines(agentTaskLast)
 	res.Diagnostic = res.diagnostic(err, stderr.lines(agentTaskLast))

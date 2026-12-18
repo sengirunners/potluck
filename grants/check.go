@@ -27,6 +27,22 @@ var secretName = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,63}$`)
 // ceiling): one exec's 64 KiB of names and values.
 const valueMax = 64 << 10
 
+// noIssuerWhy is why a grant of an issuer's kind cannot be added where none
+// runs; noIssuerRefusal is the refusal of a request for it.
+func noIssuerWhy(kind string) string {
+	if kind == computeapi.SecretKindProviderLease {
+		return "no provider-lease backend on this pool: no grant of that kind can be added"
+	}
+	return "this pool's authority mints no " + kind + " secrets yet: no grant of that kind can be added"
+}
+
+func noIssuerRefusal(kind string) string {
+	if kind == computeapi.SecretKindProviderLease {
+		return "no provider-lease backend on this pool"
+	}
+	return "this pool's authority mints no " + kind + " secrets"
+}
+
 // callerHeld is whether the caller holds kind's secret (no issuer mints
 // it): value, and a jit_config the runner broker minted itself.
 func callerHeld(kind string) bool {
@@ -116,7 +132,7 @@ func Check(ctx context.Context, d *core.Deps, req Request) (Decision, error) {
 	if !callerHeld(req.Kind) {
 		if iss = IssuerOf(d, req.Kind); iss == nil {
 			refused(ctx, d, dec, "no issuer for the kind")
-			return Decision{}, api.Errorf(api.CodeUnavailable, "this pool's authority mints no %s secrets", req.Kind)
+			return Decision{}, api.Errorf(api.CodeUnavailable, "%s", noIssuerRefusal(req.Kind))
 		}
 	}
 	w, err := whoOf(ctx, d, req, rows)

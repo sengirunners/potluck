@@ -50,6 +50,10 @@ type Options struct {
 	Home       Home
 	JobBox     JobBox
 
+	// Lease is a provider-lease issuer's (required there): the program's
+	// source of provider credentials (ProvideLeaseBackend).
+	Lease LeaseBackend
+
 	// Secrets, HTTP and Sleep are a github-app issuer's: its App key
 	// reference (default secrets.Default()), its HTTP client, and the wait
 	// between GitHub retries (tests).
@@ -262,6 +266,8 @@ func New(ctx context.Context, s Spec, o Options) (*Minted, error) {
 		b, err = newGitHubBackend(ctx, s, o)
 	case KindPotluck:
 		b, err = newPotluckBackend(s, o)
+	case kindLease:
+		b, err = newLeaseBackend(o.Lease, o)
 	default:
 		return nil, fmt.Errorf("issuers: %s: no issuer of kind %q", s.Name, s.Kind)
 	}

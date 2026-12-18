@@ -679,8 +679,13 @@ A grant has:
   `pull_request*`, `workflow_run`, `merge_group`, `release` or the like); matched on GitHub's answers about the run,
   never on what the box or the workflow says);
 - `kind`: `value` (a secret the sender holds), `github-jit` (a runner registration the broker holds), or a kind an
-  issuer on the pool's machine mints per box (`github-token`, `potluck-token`). An issuer's kind needs its issuer
-  there; until then no grant of it can be added. A job grant is for an issuer's kind only;
+  issuer on the pool's machine mints per box (`github-token`, `potluck-token`, `provider-lease`). An issuer's kind
+  needs its issuer there; until then no grant of it can be added. `provider-lease` has no config entry: its issuer
+  runs only where the program that embeds Potluck registered a lease backend (`issuers.ProvideLeaseBackend`), and
+  a pool without one answers "no provider-lease backend on this pool". It is for an identity or a role, at scope
+  `box` only (a job's is not built); its ceiling is `{"providers": ["claude"], "models": [...]}` (models optional);
+  it is delivered like any box-scope secret, never in argv, an event, the ledger or an answer, and only to a
+  trusted machine. Its lease id (non-secret) is what the ledger and events name it by. A job grant is for an issuer's kind only;
 - `name`: the file name in the box, `[A-Z][A-Z0-9_]{0,63}`, or `*` for any name of a `value` grant (`JIT_CONFIG`
   for `github-jit`);
 - `ceiling`: the most one request may ask. For `value`, `{"max_bytes": n}` (1 to 65536, the default 65536): it caps
@@ -2249,7 +2254,9 @@ for one repository with no long-lived credential anywhere:
   whose ceiling holds the repository and permissions. Everything above then holds as for a job: the config
   ceiling, one repository, the trusted class at every issue and renewal, renewal at two thirds of the hour,
   revocation at every way the box ends and when the grant is removed. A rule naming `workflows` never serves it.
-- Only `kind` `github-token`. A field the request does not have (an `installation`, say) is refused.
+- Only `kind` `github-token` and `provider-lease` (`provider`, `model`; `name` is the file name in the box, such as
+  `CLAUDE_CODE_OAUTH_TOKEN`; the answer's `hashed_token` is the lease id). A field the request does not have (an
+  `installation`, say) is refused.
 - The answer names what was issued, never the value: `name`, `repo`, `permissions`, `expires_at` and
   `hashed_token`; over a tunnel without `name`. The same request again answers what the box holds; another request
   under the same name is `409`.

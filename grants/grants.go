@@ -235,10 +235,10 @@ func (s *Service) validate(ctx context.Context, project string, req computeapi.A
 		if g.Name != computeapi.SecretNameJIT {
 			return bad("a github-jit grant's name is %s", computeapi.SecretNameJIT)
 		}
-	case computeapi.SecretKindGitHubToken, computeapi.SecretKindPotluckToken:
+	case computeapi.SecretKindGitHubToken, computeapi.SecretKindPotluckToken, computeapi.SecretKindProviderLease:
 		iss := IssuerOf(s.d, g.Kind)
 		if iss == nil {
-			return bad("this pool's authority mints no %s secrets yet: no grant of that kind can be added", g.Kind)
+			return bad("%s", noIssuerWhy(g.Kind))
 		}
 		c, err := iss.Ceiling(req.Ceiling)
 		if err != nil {
@@ -249,7 +249,7 @@ func (s *Service) validate(ctx context.Context, project string, req computeapi.A
 			return bad("a %s grant names its one file name, [A-Z][A-Z0-9_]{0,63}", g.Kind)
 		}
 	default:
-		return bad("kind is value, github-token, potluck-token or github-jit")
+		return bad("kind is value, github-token, potluck-token, provider-lease or github-jit")
 	}
 	// To: exactly one.
 	to := req.To
@@ -288,6 +288,9 @@ func (s *Service) validate(ctx context.Context, project string, req computeapi.A
 		if callerHeld(g.Kind) {
 			return bad("a job grant is for a kind the authority mints: a job holds no value to send")
 		}
+		if g.Kind == computeapi.SecretKindProviderLease {
+			return bad("a provider-lease grant is for an identity or a role: a job's is not built")
+		}
 		j := *to.Job
 		switch {
 		case !jobrule.ValidRepo(j.Repo):
@@ -313,13 +316,16 @@ func (s *Service) validate(ctx context.Context, project string, req computeapi.A
 	// Scopes.
 	if len(req.Scopes) == 0 {
 		g.Scopes = []string{computeapi.SecretScopeExec}
-		if g.Kind == computeapi.SecretKindGitHubJIT {
+		if g.Kind == computeapi.SecretKindGitHubJIT || g.Kind == computeapi.SecretKindProviderLease {
 			g.Scopes = []string{computeapi.SecretScopeBox} // it lives the box's life
 		}
 	}
 	for _, sc := range req.Scopes {
 		if sc != computeapi.SecretScopeExec && sc != computeapi.SecretScopeBox {
 			return bad("a scope is exec or box")
+		}
+		if g.Kind == computeapi.SecretKindProviderLease && sc != computeapi.SecretScopeBox {
+			return bad("a provider-lease lives the sandbox's life: its scope is box")
 		}
 		if !slices.Contains(g.Scopes, sc) {
 			g.Scopes = append(g.Scopes, sc)

@@ -25,9 +25,11 @@ import (
 	"github.com/sengirunners/potluck/hostmem"
 	"github.com/sengirunners/potluck/hostprobe"
 	"github.com/sengirunners/potluck/hostswap"
+	"github.com/sengirunners/potluck/issuers"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/kit/config"
+	"github.com/sengirunners/potluck/kit/core"
 	"github.com/sengirunners/potluck/kit/server"
 	"github.com/sengirunners/potluck/kit/tailnet"
 	"github.com/sengirunners/potluck/kit/tailnet/tailnettest"
@@ -107,7 +109,14 @@ func startNode(t *testing.T, tn *tailnettest.Net, name string, id tailnettest.Id
 	cfg.Human, cfg.Machine = name+"-human", name
 	cfg.File.Admission = config.Admission{MinMemoryFreePercent: 1, MaxSwapUsedMB: 1 << 40, MinDiskFreeMB: 1}
 	ctx, cancel := context.WithCancel(context.Background())
-	dm, err := server.New(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), wiring.Compute)
+	compute := wiring.Compute
+	if be := testLeaseBackend; be != nil { // a program that embeds Potluck and supplies provider leases
+		compute = func(d *core.Deps) ([]core.Module, error) {
+			issuers.ProvideLeaseBackend(d, be)
+			return wiring.Compute(d)
+		}
+	}
+	dm, err := server.New(ctx, cfg, slog.New(slog.NewTextHandler(io.Discard, nil)), compute)
 	if err != nil {
 		cancel()
 		t.Fatal(err)

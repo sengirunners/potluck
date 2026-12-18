@@ -2,9 +2,14 @@ package cli
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"time"
 
+	"github.com/sengirunners/potluck/agenttasks"
+	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
+	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/protocol"
 )
 
@@ -28,4 +33,32 @@ func spawnAgentTask(ctx context.Context, box daemonBox, timing *jobTiming, argv 
 	defer timing.startStep("spawn", step)
 	starting()
 	return box.Spawn(ctx, argv, nil, timeoutS, key)
+}
+
+// leaseCredentialName is the file name a leased credential takes in the box:
+// the adapter's own first credential, the one its descriptor setting reads.
+// --lease sends nothing, so it excludes the flags that name what to send.
+func leaseCredentialName(ad agenttasks.Adapter, file, name string) (string, error) {
+	switch {
+	case ad.LocalProvider != "" || len(ad.Secrets) == 0:
+		return "", fmt.Errorf("--lease: %s takes no credential", ad.Name)
+	case file != "" || name != "":
+		return "", errors.New("--lease asks the pool for the credential: give it without --secret-file or --secret-name")
+	}
+	return ad.Secrets[0], nil
+}
+
+// leaseAgentCredential asks the pool to lease the agent's credential into the
+// box (provider-lease, scope box). The pool delivers it into the box's secrets
+// directory, where the entry opens it on a descriptor; the answer names the
+// lease, never the value.
+func leaseAgentCredential(ctx context.Context, c *client.Client, timing *jobTiming, bx acquiredBox, ad agenttasks.Adapter, model string) error {
+	step := time.Now()
+	_, err := computeclient.IssueSecret(ctx, c, computeapi.IssueSecretRequest{Box: bx.handle, Kind: computeapi.SecretKindProviderLease,
+		Name: ad.Secrets[0], Provider: ad.Name, Model: model})
+	timing.startStep("secrets", step)
+	if err != nil {
+		return &credentialDeliveryError{err}
+	}
+	return nil
 }

@@ -14,3 +14,5 @@ runtarget/boxsecrets_internal_test.go:generic-api-key:21 82b0c435d5d8842bd862ef7
 site/build/pages.mjs:generic-api-key:30 aebdc171609438c61fa93a40b614f2f30cab9d82fc272e02a64b675f0b9d3376
 # Reviewed 2026-12-11 (oncall-f27kz.22.13): the fake sequence 0123456789abcdef, a test fixture.
 internal/e2bgateway/harness_test.go:generic-api-key:31 4e9c0c2b80c6f520a61df4b7de8815e68c5c7025ebac2fde60aef658e38bb6ac
+# Reviewed 2026-12-18 (zm-4uwn.17): leaseSecret, the fake lease backend's canary value, a test fixture.
+issuers/lease_test.go:generic-api-key:26 a7f6de93874f352de607d423394e2fde0588746f09c4e0c3d196ed9209a05955
