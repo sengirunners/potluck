@@ -25,15 +25,15 @@ func TestBoxLostBeforeStartIsServedAgainEachTime(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.serveOn(t, 9801, 980, "a")
 	for k := 1; k <= 3; k++ {
-		key, runner := "gh-9801", "potluck-9801"
+		key, runner := "gh-9801", "potluck-a1-9801"
 		if k > 1 {
-			key, runner = fmt.Sprintf("gh-9801-%d", k), fmt.Sprintf("potluck-9801-%d", k)
+			key, runner = fmt.Sprintf("gh-9801-%d", k), fmt.Sprintf("potluck-a1-9801-%d", k)
 		}
 		if j := f.jobs(t)[9801]; j.State != "serving" || j.Runner != runner {
 			t.Fatalf("job 9801 before loss %d: %+v; want serving on %s", k, j, runner)
 		}
 		f.takeBackKey(t, key)
-		next := fmt.Sprintf("potluck-9801-%d", k+1)
+		next := fmt.Sprintf("potluck-a1-9801-%d", k+1)
 		eventuallyBox(t, "9801 served again on "+next, func() bool {
 			f.svc.Watch(ctx)
 			j := f.jobs(t)[9801]
@@ -51,7 +51,7 @@ func TestHostAwayPastTheLeaseEndsAFinishedJobsRow(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9811, 981, "a")
-	f.started(t, 9811, 981, "acme/app", "potluck-9811")
+	f.started(t, 9811, 981, "acme/app", "potluck-a1-9811")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.clock.advance(45 * time.Minute)
 	f.svc.Sweep(ctx) // renews its lease: counted from here
@@ -96,8 +96,8 @@ func TestSecondLostJobOfASettledRerunIsClosed(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.serveOn(t, 9821, 820, "a")
 	f.serveOn(t, 9822, 820, "b")
-	f.started(t, 9821, 820, "acme/app", "potluck-9821")
-	f.started(t, 9822, 820, "acme/app", "potluck-9822")
+	f.started(t, 9821, 820, "acme/app", "potluck-a1-9821")
+	f.started(t, 9822, 820, "acme/app", "potluck-a1-9822")
 	eventually(t, "the starts applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9821)
 	f.takeBack(t, 9822)
@@ -132,8 +132,8 @@ func TestLostJobEndedWhileItsRerunAppliesIsClosed(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.serveOn(t, 9861, 860, "a")
 	f.serveOn(t, 9862, 860, "b")
-	f.started(t, 9861, 860, "acme/app", "potluck-9861")
-	f.started(t, 9862, 860, "acme/app", "potluck-9862")
+	f.started(t, 9861, 860, "acme/app", "potluck-a1-9861")
+	f.started(t, 9862, 860, "acme/app", "potluck-a1-9862")
 	eventually(t, "the starts applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9861)
 	f.takeBack(t, 9862)
@@ -174,7 +174,7 @@ func TestRerunTakesOnlyItsAttemptsLostJobs(t *testing.T) {
 	f := pinnedStarting(t, func(s *runners.Service) { s.Retry = time.Hour }, "a", "b")
 	ctx := context.Background()
 	f.serveOn(t, 9831, 830, "a")
-	f.started(t, 9831, 830, "acme/app", "potluck-9831")
+	f.started(t, 9831, 830, "acme/app", "potluck-a1-9831")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9831)
 	eventually(t, "9831 lost", func() bool { f.svc.Watch(ctx); return f.jobs(t)[9831].State == "lost" })
@@ -203,7 +203,7 @@ func TestRerunTakesOnlyItsAttemptsLostJobs(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.deliver(t, "workflow_job", jobEvent("queued", 9832, 830, "acme/app", true, "pool:sb"))
 	eventually(t, "job 9832 on box b", func() bool { return f.liveOn(t, "b") == 1 && f.svc.Undone(ctx) == 1 }) // 9831's re-run backs off
-	f.started(t, 9832, 830, "acme/app", "potluck-9832")
+	f.started(t, 9832, 830, "acme/app", "potluck-a1-9832")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) <= 1 })
 	f.takeBack(t, 9832)
 	eventually(t, "9832 lost", func() bool { f.svc.Watch(ctx); return f.jobs(t)[9832].State == "lost" })
@@ -222,7 +222,7 @@ func TestLostBoxGitHubDoesNotAnswerForIsGivenUp(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9841, 840, "a")
-	f.started(t, 9841, 840, "acme/app", "potluck-9841")
+	f.started(t, 9841, 840, "acme/app", "potluck-a1-9841")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
 	f.gh.extra = func(w http.ResponseWriter, r *http.Request) bool {
@@ -272,7 +272,7 @@ func TestBoxThatFailsOnItsOwnUsesUpTheServes(t *testing.T) {
 				f.svc.Watch(ctx)
 				return strings.Contains(f.jobs(t)[id].Why, "failed 3 times: served again at")
 			})
-			if j := f.jobs(t)[id]; j.State != "taken" || j.Runner != fmt.Sprintf("potluck-%d-3", id) {
+			if j := f.jobs(t)[id]; j.State != "taken" || j.Runner != fmt.Sprintf("potluck-a1-%d-3", id) {
 				t.Errorf("job %d: %+v", id, j)
 			}
 		})
@@ -285,7 +285,7 @@ func TestSweepRenewsWhenGitHubDoesNotAnswer(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9861, 986, "a")
-	f.started(t, 9861, 986, "acme/app", "potluck-9861")
+	f.started(t, 9861, 986, "acme/app", "potluck-a1-9861")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
 	f.gh.extra = func(w http.ResponseWriter, r *http.Request) bool {

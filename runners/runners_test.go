@@ -98,6 +98,10 @@ type fakeGitHub struct {
 	calls    []string
 	rateLeft int             // set: every repository call answers X-RateLimit-Remaining this (of 5000, reset in an hour)
 	busy     map[string]bool // runner name -> GitHub lists it busy (given a job)
+	// mintRefused counts mints refused for a name a runner already has.
+	mintRefused int
+	// deleteFails is how many runner deletes to answer 502 (GitHub failing).
+	deleteFails int
 	// Re-runs (requeue_test.go): the runner a job runs on and how it ended, a
 	// run's status (default in_progress) and attempt (default 1), the re-runs
 	// asked ("job <id>", "run <id>"), and the repositories whose installation
@@ -375,6 +379,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			var b map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&b)
 			b["scope"] = mintRe.FindStringSubmatch(p)[1]
+			if _, taken := g.runners[fmt.Sprint(b["name"])]; taken { // as GitHub: a name is one runner's
+				g.mintRefused++
+				w.WriteHeader(409)
+				fmt.Fprintf(w, `{"message":"Already exists - A runner with the name %s already exists."}`, b["name"])
+				return
+			}
 			g.minted = append(g.minted, b)
 			id := int64(100 + len(g.minted))
 			var labels []string
@@ -396,6 +406,12 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			m := delRe.FindStringSubmatch(p)
 			for n, x := range g.runners {
 				if fmt.Sprint(x.id) == m[2] && x.scope == m[1] {
+					if g.deleteFails > 0 {
+						g.deleteFails--
+						w.WriteHeader(502)
+						fmt.Fprint(w, `{"message":"Server Error"}`)
+						return
+					}
 					if g.busy[n] { // as GitHub: a runner it gave a job is not deleted
 						w.WriteHeader(422)
 						fmt.Fprintf(w, `{"message":"Runner %s is currently running a job and cannot be deleted."}`, n)
@@ -625,6 +641,12 @@ func newPoolFixtureStarting(t *testing.T, conf func(*config.Runners), before fun
 // newPoolFixtureWired is newPoolFixtureStarting with the daemon wired by
 // wire: a program built on Potluck (wiring.Compute plus modules of its own).
 func newPoolFixtureWired(t *testing.T, conf func(*config.Runners), before func(*runners.Service), wire server.Wiring, boxes ...computeapi.RunTarget) *fixture {
+	return newPoolFixtureOn(t, newFakeGitHub(t), conf, before, wire, boxes...)
+}
+
+// newPoolFixtureOn is newPoolFixtureWired on GitHub gh, which another
+// fixture's broker may share (two brokers, one repository: elsewhere_test.go).
+func newPoolFixtureOn(t *testing.T, gh *fakeGitHub, conf func(*config.Runners), before func(*runners.Service), wire server.Wiring, boxes ...computeapi.RunTarget) *fixture {
 	home, err := os.MkdirTemp("", "zm")
 	if err != nil {
 		t.Fatal(err)
@@ -636,7 +658,6 @@ func newPoolFixtureWired(t *testing.T, conf func(*config.Runners), before func(*
 		t.Fatal(err)
 	}
 	cfg.Human, cfg.Machine = "judy", "mini"
-	gh := newFakeGitHub(t)
 	keys := t.TempDir()
 	k, _ := rsa.GenerateKey(rand.Reader, 2048)
 	pemKey := string(pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(k)}))
@@ -1027,7 +1048,7 @@ func TestBroker(t *testing.T) {
 		return strings.Contains(string(b), `"jit_config":"`+jitValue+`"`) && strings.Contains(string(b), `"verb":"acquire"`)
 	})
 	minted, _ := f.gh.snapshot()
-	if len(minted) != 1 || minted[0]["name"] != "potluck-1001" || fmt.Sprint(minted[0]["labels"]) != "[self-hosted sengi]" ||
+	if len(minted) != 1 || minted[0]["name"] != "potluck-a1-1001" || fmt.Sprint(minted[0]["labels"]) != "[self-hosted sengi]" ||
 		minted[0]["scope"] != "repos/acme/app" {
 		t.Fatalf("minted %v", minted)
 	}
@@ -1065,30 +1086,35 @@ func TestBroker(t *testing.T) {
 	eventually(t, "the release", func() bool {
 		hs, _ := computeclient.RunTargetHandles(ctx, f.owner, "small", false)
 		_, del := f.gh.snapshot()
-		return len(hs) == 1 && hs[0].State == "released" && len(del) == 1 && del[0] == "potluck-1001"
+		return len(hs) == 1 && hs[0].State == "released" && len(del) == 1 && del[0] == "potluck-a1-1001"
 	})
 
 	// The orphan sweep deletes only runners our records show launch minted
-	// in this repository: a step 1 build's zm-<job>-<k> (H8) and an old
-	// potluck-<job>; never one named like ours with no record here (someone
-	// else's), nor anything while the records cannot be read.
+	// in this repository: one named with our App id, a step 1 build's
+	// zm-<job>-<k> (H8) and an untagged potluck-<job> from before the App id
+	// was in the name; never one named like ours with no record here
+	// (someone else's), nor another App's (another broker's, though our
+	// record of the same job says we minted), nor anything while the records
+	// cannot be read.
 	for _, j := range []struct {
 		job          int64
 		repo, runner string
 		mints        int
-	}{{999, "acme/app", "zm-999-2", 2}, {996, "acme/app", "potluck-996", 1}, {995, "acme/other", "potluck-995", 1}} {
+	}{{999, "acme/app", "zm-999-2", 2}, {996, "acme/app", "potluck-996", 1}, {995, "acme/other", "potluck-995", 1}, {990, "acme/app", "potluck-a1-990", 1}} {
 		if err := f.svc.RecordJob(ctx, j.job, inst, j.repo, j.runner, j.mints); err != nil {
 			t.Fatal(err)
 		}
 	}
 	f.gh.mu.Lock()
-	f.gh.runners["zm-999-2"] = fakeRunner{999, "repos/acme/app", nil}      // ours, from a step 1 build
-	f.gh.runners["potluck-996"] = fakeRunner{996, "repos/acme/app", nil}   // ours, job ended long ago
-	f.gh.runners["zm-build"] = fakeRunner{998, "repos/acme/app", nil}      // someone else's, named like ours
-	f.gh.runners["potluck-build"] = fakeRunner{997, "repos/acme/app", nil} // the same under the new prefix
-	f.gh.runners["potluck-123"] = fakeRunner{994, "repos/acme/app", nil}   // matches ourRunner, no record: someone else's
-	f.gh.runners["zm-999-3"] = fakeRunner{993, "repos/acme/app", nil}      // a mint our record never made (mints 2)
-	f.gh.runners["potluck-995"] = fakeRunner{992, "repos/acme/app", nil}   // our record is for another repository
+	f.gh.runners["zm-999-2"] = fakeRunner{999, "repos/acme/app", nil}       // ours, from a step 1 build
+	f.gh.runners["potluck-996"] = fakeRunner{996, "repos/acme/app", nil}    // ours, untagged, job ended long ago
+	f.gh.runners["potluck-a1-990"] = fakeRunner{991, "repos/acme/app", nil} // ours, job ended long ago
+	f.gh.runners["potluck-a2-996"] = fakeRunner{989, "repos/acme/app", nil} // another broker's for the same job
+	f.gh.runners["zm-build"] = fakeRunner{998, "repos/acme/app", nil}       // someone else's, named like ours
+	f.gh.runners["potluck-build"] = fakeRunner{997, "repos/acme/app", nil}  // the same under the new prefix
+	f.gh.runners["potluck-123"] = fakeRunner{994, "repos/acme/app", nil}    // named like ours, no record: someone else's
+	f.gh.runners["zm-999-3"] = fakeRunner{993, "repos/acme/app", nil}       // a mint our record never made (mints 2)
+	f.gh.runners["potluck-995"] = fakeRunner{992, "repos/acme/app", nil}    // our record is for another repository
 	f.gh.mu.Unlock()
 	if err := f.svc.BreakJobsLookup(ctx, true); err != nil {
 		t.Fatal(err)
@@ -1103,8 +1129,8 @@ func TestBroker(t *testing.T) {
 	f.svc.Sweep(ctx)
 	_, del := f.gh.snapshot()
 	slices.Sort(del)
-	if !slices.Equal(del, []string{"potluck-1001", "potluck-996", "zm-999-2"}) {
-		t.Errorf("after the sweep deleted %v, want zm-999-2 and potluck-996 too, nothing else", del)
+	if !slices.Equal(del, []string{"potluck-996", "potluck-a1-1001", "potluck-a1-990", "zm-999-2"}) {
+		t.Errorf("after the sweep deleted %v, want zm-999-2, potluck-996 and potluck-a1-990 too, nothing else", del)
 	}
 
 	// Nothing kept a secret: no jit_config, token or webhook secret in zm's home.
@@ -1190,12 +1216,12 @@ func TestRefusedJobsAndBrokerRunners(t *testing.T) {
 	}
 	// Jobs the broker would serve taking another's runner: a served one, and
 	// one it has no record of yet (its queued delivery still to be retried).
-	deliver(startEvent(3005, 85, "acme/app", "potluck-3001"))
-	deliver(startEvent(3006, 86, "acme/app", "potluck-3001"))
+	deliver(startEvent(3005, 85, "acme/app", "potluck-a1-3001"))
+	deliver(startEvent(3006, 86, "acme/app", "potluck-a1-3001"))
 	// A runner not ours (another repo's zm-<digits> too), or a job on its own runner.
 	deliver(startEvent(3003, 82, "acme/app", "zm-build"))
-	deliver(startEvent(3007, 87, "acme/other", "potluck-3005"))
-	deliver(startEvent(3001, 80, "acme/app", "potluck-3001"))
+	deliver(startEvent(3007, 87, "acme/other", "potluck-a1-3005"))
+	deliver(startEvent(3001, 80, "acme/app", "potluck-a1-3001"))
 	applied()
 	if _, del := f.gh.snapshot(); !ready(2)() || len(del) != 0 {
 		t.Fatalf("a swap, a foreign runner or a job on its own runner deleted %v or released a box", del)
@@ -1212,10 +1238,10 @@ func TestRefusedJobsAndBrokerRunners(t *testing.T) {
 	f.gh.mu.Lock()
 	f.gh.gate, f.gh.gateOn = gate, "/actions/jobs/3005"
 	f.gh.mu.Unlock()
-	deliver(startEvent(3002, 81, "acme/app", "potluck-3005"))
+	deliver(startEvent(3002, 81, "acme/app", "potluck-a1-3005"))
 	eventually(t, "the taken runner's box released and the runner deleted", func() bool {
 		_, del := f.gh.snapshot()
-		return ready(1)() && slices.Equal(del, []string{"potluck-3005"})
+		return ready(1)() && slices.Equal(del, []string{"potluck-a1-3005"})
 	})
 	eventually(t, "job 3005's serve asking GitHub", func() bool {
 		f.gh.mu.Lock()
@@ -1293,21 +1319,21 @@ func TestTakenRunnerIsServedAgain(t *testing.T) {
 	eventually(t, "the refusal", func() bool { return f.svc.Undone(ctx) == 0 })
 	// The pull_request_target job takes the runner: its box goes, and job 4001
 	// gets a new runner and box, guarded the same way.
-	f.deliver(t, "workflow_job", startEvent(4002, 91, "acme/app", "potluck-4001"))
+	f.deliver(t, "workflow_job", startEvent(4002, 91, "acme/app", "potluck-a1-4001"))
 	eventuallyBox(t, "job 4001 served again", func() bool {
 		_, del := f.gh.snapshot()
-		return slices.Equal(names(), []string{"potluck-4001", "potluck-4001-2"}) && slices.Equal(del, []string{"potluck-4001"}) && ready(1)()
+		return slices.Equal(names(), []string{"potluck-a1-4001", "potluck-a1-4001-2"}) && slices.Equal(del, []string{"potluck-a1-4001"}) && ready(1)()
 	})
 	b, _ := os.ReadFile(f.seen)
 	if !strings.Contains(string(b), `gh-4001-2"`) || strings.Count(string(b), guard) < 2 {
 		t.Errorf("the second box: %s", b)
 	}
 	// Taken again (a fork's run), and again: three runners in all, then no more.
-	f.deliver(t, "workflow_job", startEvent(4003, 92, "acme/app", "potluck-4001-2"))
+	f.deliver(t, "workflow_job", startEvent(4003, 92, "acme/app", "potluck-a1-4001-2"))
 	eventuallyBox(t, "a third runner", func() bool {
-		return slices.Equal(names(), []string{"potluck-4001", "potluck-4001-2", "potluck-4001-3"}) && ready(1)()
+		return slices.Equal(names(), []string{"potluck-a1-4001", "potluck-a1-4001-2", "potluck-a1-4001-3"}) && ready(1)()
 	})
-	f.deliver(t, "workflow_job", startEvent(4004, 93, "acme/app", "potluck-4001-3"))
+	f.deliver(t, "workflow_job", startEvent(4004, 93, "acme/app", "potluck-a1-4001-3"))
 	eventuallyBox(t, "the last box released", func() bool {
 		_, del := f.gh.snapshot()
 		return len(del) == 3 && ready(0)() && strings.Contains(f.jobs(t)[4001].Why, "3 times: served again at")
@@ -1316,7 +1342,7 @@ func TestTakenRunnerIsServedAgain(t *testing.T) {
 		t.Errorf("minted %v, want three runners at once", got)
 	}
 	// A late in_progress for a runner already replaced does nothing.
-	f.deliver(t, "workflow_job", startEvent(4002, 91, "acme/app", "potluck-4001"))
+	f.deliver(t, "workflow_job", startEvent(4002, 91, "acme/app", "potluck-a1-4001"))
 	eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 1 }) // 4001's next serve, which waits
 	if got := names(); len(got) != 3 {
 		t.Errorf("a late in_progress minted %v", got)
@@ -1342,8 +1368,8 @@ func TestAnotherTrustedRunTakingARunnerIsASwap(t *testing.T) {
 	if b, _ := os.ReadFile(f.seen); strings.Count(string(b), `"jit_guard":{"repo":"acme/app","events":["push","pull_request","workflow_dispatch","schedule","merge_group","release","repository_dispatch"]}`) != 2 {
 		t.Fatalf("the boxes were not guarded by the broker's rules: %s", b)
 	}
-	f.deliver(t, "workflow_job", startEvent(6002, 111, "acme/app", "potluck-6001"))
-	f.deliver(t, "workflow_job", startEvent(6001, 110, "acme/app", "potluck-6002"))
+	f.deliver(t, "workflow_job", startEvent(6002, 111, "acme/app", "potluck-a1-6001"))
+	f.deliver(t, "workflow_job", startEvent(6001, 110, "acme/app", "potluck-a1-6002"))
 	eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	time.Sleep(300 * time.Millisecond)
 	minted, del := f.gh.snapshot()
@@ -1414,7 +1440,7 @@ func TestCompletedDuringAServe(t *testing.T) {
 	open(gate)
 	eventually(t, "the box released and the runner deleted", func() bool {
 		minted, del := f.gh.snapshot()
-		return f.svc.Undone(ctx) == 0 && len(minted) == 1 && slices.Equal(del, []string{"potluck-7002"}) && ready() == 0
+		return f.svc.Undone(ctx) == 0 && len(minted) == 1 && slices.Equal(del, []string{"potluck-a1-7002"}) && ready() == 0
 	})
 }
 
@@ -1449,10 +1475,10 @@ func TestEndsAreNotHeldBehindASlowServe(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.deliver(t, "workflow_job", jobEvent("queued", 5002, 101, "acme/app", true, labels...))
 	eventually(t, "the second serve stuck", func() bool { f.gh.mu.Lock(); defer f.gh.mu.Unlock(); return f.gh.waiting == 1 })
-	f.deliver(t, "workflow_job", startEvent(5003, 102, "acme/app", "potluck-5001"))
+	f.deliver(t, "workflow_job", startEvent(5003, 102, "acme/app", "potluck-a1-5001"))
 	eventually(t, "the taken box released while the serve waits", func() bool {
 		_, del := f.gh.snapshot()
-		return ready() == 0 && slices.Equal(del, []string{"potluck-5001"})
+		return ready() == 0 && slices.Equal(del, []string{"potluck-a1-5001"})
 	})
 	f.gh.mu.Lock()
 	f.gh.gate = nil
@@ -1649,7 +1675,7 @@ func TestBrokerUnderSecretGrants(t *testing.T) {
 	f.deliver(t, "workflow_job", jobEvent("queued", 5001, 95, "acme/app", true, "self-hosted", "sengi"))
 	eventually(t, "a refused box (its runner deleted)", func() bool {
 		_, del := f.gh.snapshot()
-		return slices.Contains(del, "potluck-5001")
+		return slices.Contains(del, "potluck-a1-5001")
 	})
 	if ready() {
 		t.Fatal("a box was made with the defaults off and no grant")

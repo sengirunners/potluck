@@ -10,7 +10,10 @@ on:
 permissions:
   contents: read
 jobs:
-  # The self-hosted scale set when it has a free runner, else the hosted fallback: ci.yml's route job says why.
+  # The self-hosted scale set CI_ROUTE_LABEL (a repository variable) when the capacity report at CI_CAPACITY_URL (a
+  # repository secret, so public logs do not print it) says it has a free runner, else the fallback
+  # (scripts/ci/runner-route.sh). With either unset the fallback is picked without a request; CI_ROUTING=off sends
+  # all to the fallback. route runs on a Sengi runner, so a scale set that is busy or down never holds the choice up.
   route:
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     timeout-minutes: 3

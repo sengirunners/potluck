@@ -125,8 +125,8 @@ then differ from the private tree and the next sync would undo the change.
 - Tag rulesets: "tags only from the release workflow" refuses creating, moving or deleting any tag but
   `refs/tags/potluck-main-*` and `refs/tags/mcp-bundle-v*` (the MCP bundle's releases, `mcp-registry/README.md`);
   "only project-identity commits" holds those tags to the project identity's commits.
-- The `go` job in `ci.yml` runs on pushes to `release-staging` and `main`. The release workflow runs on
-  pushes to `main` only. Runners selected by `vars.CI_ROUTE_LABEL`, `vars.RELEASE_RUNNER` or the Sengi
-  label `sengi-standard-*` must accept this repository, or the required `go` check stays queued and no release
-  is made. A self-hosted runner group serves it only when the group lists it by name. Fork pull requests run
+- The `go` job in `ci.yml` runs on pushes to `release-staging` and `main`, on the Sengi label
+  `sengi-standard-8-ubuntu-2404`. The release workflow runs on pushes to `main` only. Runners selected by
+  `vars.RELEASE_RUNNER`, `vars.CI_ROUTE_LABEL` (vulncheck) or the Sengi labels `sengi-standard-*` must accept
+  this repository, or the required `go` check stays queued and no release is made. A self-hosted runner group serves it only when the group lists it by name. Fork pull requests run
   on GitHub-hosted runners.

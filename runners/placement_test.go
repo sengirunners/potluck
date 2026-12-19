@@ -77,10 +77,10 @@ func TestPlacementAcrossBoxes(t *testing.T) {
 	ctx := context.Background()
 	f.deliver(t, "workflow_job", jobEvent("queued", 8001, 130, "acme/app", true, "pool"))
 	eventually(t, "job 8001 on c-small", func() bool { return f.liveOn(t, "c-small") == 1 && f.jobs(t)[8001].State == "serving" })
-	if got := f.minted(); !slices.Equal(got, []string{"potluck-8001", "potluck-8001-2"}) {
+	if got := f.minted(); !slices.Equal(got, []string{"potluck-a1-8001", "potluck-a1-8001-2"}) {
 		t.Fatalf("minted %v, want zm-8001 (refused by b-small, deleted) then zm-8001-2", got)
 	}
-	if _, del := f.gh.snapshot(); !slices.Equal(del, []string{"potluck-8001"}) {
+	if _, del := f.gh.snapshot(); !slices.Equal(del, []string{"potluck-a1-8001"}) {
 		t.Errorf("deleted %v, want the refused box's runner", del)
 	}
 	eventually(t, "the second acquire's request id gh-8001-2", func() bool {
@@ -107,7 +107,7 @@ func TestPlacementAcrossBoxes(t *testing.T) {
 	if _, ok := js[8006]; ok {
 		t.Errorf("another runner's job was recorded: %+v", js[8006])
 	}
-	if j := js[8001]; j.State != "serving" || j.Target != "c-small" || j.Runner != "potluck-8001-2" {
+	if j := js[8001]; j.State != "serving" || j.Target != "c-small" || j.Runner != "potluck-a1-8001-2" {
 		t.Errorf("job 8001 as listed: %+v", j)
 	}
 	if n := len(f.minted()); n != 4 {
@@ -264,7 +264,7 @@ func TestBoxEndedBeforeStartIsServedAgain(t *testing.T) {
 	eventually(t, "on a", func() bool { return f.liveOn(t, "a") == 1 })
 	f.deliver(t, "workflow_job", jobEvent("queued", 8302, 161, "acme/app", true, "pool"))
 	eventually(t, "8302 on b (the least busy)", func() bool { return f.liveOn(t, "b") == 1 })
-	f.deliver(t, "workflow_job", startEvent(8302, 161, "acme/app", "potluck-8302"))
+	f.deliver(t, "workflow_job", startEvent(8302, 161, "acme/app", "potluck-a1-8302"))
 	eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	time.Sleep(time.Until(now.Add(13 * time.Second)))
 	eventually(t, "job 8301 served again on b", func() bool {
@@ -272,13 +272,13 @@ func TestBoxEndedBeforeStartIsServedAgain(t *testing.T) {
 		return f.liveOn(t, "b") == 2 && f.svc.Undone(ctx) == 0
 	})
 	j := f.jobs(t)[8301]
-	if j.State != "serving" || j.Target != "b" || j.Runner != "potluck-8301-2" {
+	if j.State != "serving" || j.Target != "b" || j.Runner != "potluck-a1-8301-2" {
 		t.Errorf("job 8301: %+v", j)
 	}
-	if _, del := f.gh.snapshot(); !slices.Equal(del, []string{"potluck-8301"}) {
+	if _, del := f.gh.snapshot(); !slices.Equal(del, []string{"potluck-a1-8301"}) {
 		t.Errorf("deleted %v, want the lost box's runner", del)
 	}
-	if j := f.jobs(t)[8302]; j.State != "serving" || j.Runner != "potluck-8302" {
+	if j := f.jobs(t)[8302]; j.State != "serving" || j.Runner != "potluck-a1-8302" {
 		t.Errorf("a started job was served again: %+v", j)
 	}
 }
@@ -310,7 +310,7 @@ func TestJobIsServedAgainOffTheBindingThatFailedIt(t *testing.T) {
 		j := f.jobs(t)[8311]
 		return j.State == "failed" || j.State == "serving" && j.Target == "b" && f.svc.Undone(ctx) == 0
 	})
-	if j := f.jobs(t)[8311]; j.State != "serving" || j.Runner != "potluck-8311-2" {
+	if j := f.jobs(t)[8311]; j.State != "serving" || j.Runner != "potluck-a1-8311-2" {
 		t.Errorf("job 8311 after a failed it: %+v; want served again once, on b", j)
 	}
 }

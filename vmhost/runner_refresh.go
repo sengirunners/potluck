@@ -28,26 +28,26 @@ import (
 // with (Cirrus's macos-tahoe-xcode 26.3 ships v2.332.0).
 //
 // The release is pinned by version and by each tarball's SHA-256, copied from
-// the release notes (github.com/actions/runner/releases/tag/v2.338.2, "SHA-256
+// the release notes (github.com/actions/runner/releases/tag/v2.339.1, "SHA-256
 // Checksums") and checked against the downloaded tarballs. To bump: change
 // runnerPinVersion and every sha below, and runnerMinVersion if GitHub has
 // deprecated the old minimum. Nothing is installed whose hash is not one of
 // these.
 const (
-	runnerMinVersion = "2.338.2" // below this a runner is refreshed
-	runnerPinVersion = "2.338.2" // what a refresh installs
+	runnerMinVersion = "2.339.1" // below this a runner is refreshed
+	runnerPinVersion = "2.339.1" // what a refresh installs
 )
 
 // runnerSHA256 is the pinned release's tarball hash per platform (GitHub's
 // names). Only platforms a box can be: macOS on Apple silicon (Tart), Linux
 // on arm64 (Tart, Incus, OCI) and x64 (Incus, OCI).
 var runnerSHA256 = map[string]string{
-	"osx-arm64":   "25a065af409ffa317ab4d5a3b614dd15fc9c40f2172bc1b35a1b1258e919a388",
-	"linux-arm64": "670adb2f268fe21dcbb58b3db0e0aa9d5b3bddfe2c651481336e561ff86de945",
-	"linux-x64":   "baebf204307bac6193480852732f0aba2ae97b6c5597c244f4d5558390147c40",
+	"osx-arm64":   "7858ee3f0b31047857e4d2a5ab1858ac57dc585152033cc3c806434376826962",
+	"linux-arm64": "e281e58381a03c67a5f4387b0323ac57c879e24872a46e14570b1ef0690f49d0",
+	"linux-x64":   "54f810059f43463d2caf9d57fec2fc04fab8f57fd207c6d77be57ff7f07ba11f",
 }
 
-// runnerMaxBytes bounds a download (the largest pinned tarball is 228 MB).
+// runnerMaxBytes bounds a download (the largest pinned tarball is 143 MB).
 const runnerMaxBytes = 512 << 20
 
 // runnerTarball is the pinned release's file name for a platform.

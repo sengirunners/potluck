@@ -120,13 +120,13 @@ func TestReserveAsksGitHubAgain(t *testing.T) {
 			}
 			// A pull_request_target job takes the runner: the box goes, and
 			// job 4001 is not served again.
-			f.deliver(t, "workflow_job", startEvent(4002, 91, "acme/app", "potluck-4001"))
+			f.deliver(t, "workflow_job", startEvent(4002, 91, "acme/app", "potluck-a1-4001"))
 			want := map[string]string{"made public": "a public repository its owner has not switched on", "disconnected": "acme/app is not connected"}[change]
 			eventually(t, "not served again", func() bool {
 				j := f.jobs(t)[4001]
 				return j.State == "ignored" && strings.Contains(j.Why, want)
 			})
-			if m := f.minted(); !slices.Equal(m, []string{"potluck-4001"}) {
+			if m := f.minted(); !slices.Equal(m, []string{"potluck-a1-4001"}) {
 				t.Errorf("runners minted: %v", m)
 			}
 		})

@@ -274,7 +274,7 @@ func TestCheckServesJobsWithoutWebhooks(t *testing.T) {
 	run, job := f.queue(a, "acme/app", 501, 5001)
 
 	f.svc.Check(ctx)
-	eventually(t, "a runner for the job GitHub listed", func() bool { return slices.Contains(f.minted(), "potluck-5001") })
+	eventually(t, "a runner for the job GitHub listed", func() bool { return slices.Contains(f.minted(), "potluck-a1-5001") })
 	eventually(t, "the job served", func() bool { return f.jobs(t)[5001].State == "serving" && f.svc.Undone(ctx) == 0 })
 	if s := f.jobs(t)[5001].StartedAt; s != 0 {
 		t.Fatalf("started before GitHub said so: %d", s)
@@ -295,7 +295,7 @@ func TestCheckServesJobsWithoutWebhooks(t *testing.T) {
 
 	// GitHub gives the job its runner, then it ends: no webhook says so.
 	f.gh.mu.Lock()
-	job.status, job.runner, run.status = "in_progress", "potluck-5001", "in_progress"
+	job.status, job.runner, run.status = "in_progress", "potluck-a1-5001", "in_progress"
 	run.updated++
 	f.gh.mu.Unlock()
 	f.svc.Check(ctx)
@@ -308,7 +308,7 @@ func TestCheckServesJobsWithoutWebhooks(t *testing.T) {
 	f.svc.Check(ctx)
 	eventually(t, "the job done, its runner deleted", func() bool {
 		_, deleted := f.gh.snapshot()
-		return f.jobs(t)[5001].State == "done" && slices.Contains(deleted, "potluck-5001")
+		return f.jobs(t)[5001].State == "done" && slices.Contains(deleted, "potluck-a1-5001")
 	})
 
 	st := f.setup(t)
@@ -332,7 +332,7 @@ func TestCheckPicksUpJobsQueuedWhileAsleep(t *testing.T) {
 	f.queue(a, "acme/app", 502, 5002)
 
 	time.Sleep(300 * time.Millisecond) // many ticks, none due
-	if slices.Contains(f.minted(), "potluck-5002") {
+	if slices.Contains(f.minted(), "potluck-a1-5002") {
 		t.Fatal("served before the check was due")
 	}
 	// The heartbeat (awake_since) beats apart from the rounds; a wake
@@ -348,7 +348,7 @@ func TestCheckPicksUpJobsQueuedWhileAsleep(t *testing.T) {
 		t.Fatal("no heartbeat after many ticks")
 	}
 	f.clock.advance(time.Hour) // asleep for an hour
-	eventually(t, "the job queued while asleep served after the wake", func() bool { return slices.Contains(f.minted(), "potluck-5002") })
+	eventually(t, "the job queued while asleep served after the wake", func() bool { return slices.Contains(f.minted(), "potluck-a1-5002") })
 	eventually(t, "awake since the wake", func() bool { return awake() > before })
 }
 
@@ -360,7 +360,7 @@ func TestCheckAfterTheClockMovesBack(t *testing.T) {
 	f.svc.Check(context.Background())
 	f.queue(a, "acme/app", 503, 5003)
 	f.clock.advance(-time.Hour)
-	eventually(t, "the job served after the clock moved back", func() bool { return slices.Contains(f.minted(), "potluck-5003") })
+	eventually(t, "the job served after the clock moved back", func() bool { return slices.Contains(f.minted(), "potluck-a1-5003") })
 	if in := f.checked(t); in.Cut != "" || in.Error != "" {
 		t.Errorf("the round after the clock moved back: %+v", in)
 	}
@@ -506,11 +506,11 @@ func TestCheckModeWithNoPublicAddress(t *testing.T) {
 	f.svc.Check(context.Background())
 	f.queue(a, "acme/app", 504, 5004)
 	time.Sleep(300 * time.Millisecond) // many ticks, none due
-	if slices.Contains(f.minted(), "potluck-5004") {
+	if slices.Contains(f.minted(), "potluck-a1-5004") {
 		t.Fatal("served before the check was due")
 	}
 	f.clock.advance(16 * time.Second)
-	eventually(t, "the job served at the next round", func() bool { return slices.Contains(f.minted(), "potluck-5004") })
+	eventually(t, "the job served at the next round", func() bool { return slices.Contains(f.minted(), "potluck-a1-5004") })
 }
 
 // A repository whose runs cannot be listed does not hold up the others: the
@@ -532,7 +532,7 @@ func TestCheckGoesOnPastAFailingRepo(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.queue(a, "acme/app", 505, 5005)
 	f.rounds(10, 15*time.Second)
-	eventually(t, "the job of the repository after the failing one served", func() bool { return slices.Contains(f.minted(), "potluck-5005") })
+	eventually(t, "the job of the repository after the failing one served", func() bool { return slices.Contains(f.minted(), "potluck-a1-5005") })
 	if bad, app := f.count(a, "runs acme/bad"), f.count(a, "runs acme/app"); app != 10*3 || bad > 4 || bad < 2 {
 		t.Errorf("in 10 rounds: acme/bad asked %d times (want it backing off), acme/app %d (want every round's 3)", bad, app)
 	}
@@ -607,7 +607,7 @@ func TestCheckStoresBeforeKeepingTheETag(t *testing.T) {
 	}
 	f.clock.advance(time.Minute)
 	f.svc.Check(ctx)
-	eventually(t, "the job served once it could be stored", func() bool { return slices.Contains(f.minted(), "potluck-5008") })
+	eventually(t, "the job served once it could be stored", func() bool { return slices.Contains(f.minted(), "potluck-a1-5008") })
 }
 
 // Every page is read: a queued run older than the newest 30, and a job past
@@ -857,7 +857,7 @@ func TestCheckJobCancelledWhileQueued(t *testing.T) {
 	f.svc.Check(ctx)
 	eventually(t, "the cancelled job done, its runner deleted", func() bool {
 		_, deleted := f.gh.snapshot()
-		return f.jobs(t)[5014].State == "done" && slices.Contains(deleted, "potluck-5014")
+		return f.jobs(t)[5014].State == "done" && slices.Contains(deleted, "potluck-a1-5014")
 	})
 }
 
@@ -1034,7 +1034,7 @@ func TestCheckListsOnlyConnectedRepos(t *testing.T) {
 	}
 	eventually(t, "the connected repositories' jobs served", func() bool {
 		m := f.minted()
-		return slices.Contains(m, "potluck-400000") && slices.Contains(m, "potluck-400001") && f.svc.Undone(ctx) == 0
+		return slices.Contains(m, "potluck-a1-400000") && slices.Contains(m, "potluck-a1-400001") && f.svc.Undone(ctx) == 0
 	})
 
 	// Connected a moment ago: the next round lists it.

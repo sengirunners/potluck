@@ -52,11 +52,11 @@ func TestBouncedRunnerGitHubCallsBusyIsReplacedAtOnce(t *testing.T) {
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
 	df.served(t, 9421, 942, 2)
-	df.busy("potluck-9421", true)
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9421"))
+	df.busy("potluck-a1-9421", true)
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9421"))
 	eventuallyBox(t, "the ungranted job served again", func() bool {
 		j := df.jobs(t)[9421]
-		return j.State == "serving" && j.Runner == "potluck-9421-2" && len(df.guards()) >= 3 && df.svc.Undone(ctx) == 0
+		return j.State == "serving" && j.Runner == "potluck-a1-9421-2" && len(df.guards()) >= 3 && df.svc.Undone(ctx) == 0
 	})
 }
 
@@ -74,7 +74,7 @@ func TestBouncesDoNotUseUpTheServes(t *testing.T) {
 		df.applied(t, df.startOn(k, 940, "acme/app", df.jobs(t)[9421].Runner))
 		eventuallyBox(t, fmt.Sprintf("the ungranted job served again after bounce %d", i+1), func() bool {
 			j := df.jobs(t)[9421]
-			return j.State == "serving" && j.Runner == fmt.Sprintf("potluck-9421-%d", i+2) && df.svc.Undone(context.Background()) == 0
+			return j.State == "serving" && j.Runner == fmt.Sprintf("potluck-a1-9421-%d", i+2) && df.svc.Undone(context.Background()) == 0
 		})
 	}
 }
@@ -87,11 +87,11 @@ func TestRefusedTakersRunnerGitHubCallsBusyIsReplacedAtOnce(t *testing.T) {
 	f.gh.forks[971] = true
 	f.gh.mu.Unlock()
 	f.serveOn(t, 9701, 970, "a")
-	f.busy("potluck-9701", true)
-	f.deliver(t, "workflow_job", startEvent(9702, 971, "acme/app", "potluck-9701"))
+	f.busy("potluck-a1-9701", true)
+	f.deliver(t, "workflow_job", startEvent(9702, 971, "acme/app", "potluck-a1-9701"))
 	eventuallyBox(t, "9701 served again", func() bool {
 		j := f.jobs(t)[9701]
-		return j.State == "serving" && j.Runner == "potluck-9701-2" && f.liveOn(t, "a") == 1
+		return j.State == "serving" && j.Runner == "potluck-a1-9701-2" && f.liveOn(t, "a") == 1
 	})
 }
 
@@ -104,20 +104,20 @@ func TestEndedJobsOwnBoxIsKeptWhileItsRunnerRunsAnother(t *testing.T) {
 	f.queued(9712)
 	f.serveOn(t, 9711, 972, "a")
 	f.serveOn(t, 9712, 972, "b")
-	f.started(t, 9711, 972, "acme/app", "potluck-9712")
+	f.started(t, 9711, 972, "acme/app", "potluck-a1-9712")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
-	f.busy("potluck-9711", true)
+	f.busy("potluck-a1-9711", true)
 	f.gh.mu.Lock()
 	f.gh.jobDone[9711] = true
 	f.gh.mu.Unlock()
 	f.deliver(t, "workflow_job", endEvent(9711, 972, "acme/app", "success", 1, "pool:sa"))
-	eventually(t, "9711's end applied", func() bool { return f.jobs(t)[9712].Runner == "potluck-9712-2" })
+	eventually(t, "9711's end applied", func() bool { return f.jobs(t)[9712].Runner == "potluck-a1-9712-2" })
 	time.Sleep(300 * time.Millisecond)
 	if f.liveOn(t, "a") != 1 {
 		t.Fatalf("box a was released under the job GitHub gave its runner; 9711: %+v", f.jobs(t)[9711])
 	}
-	f.started(t, 9713, 973, "acme/app", "potluck-9711")
-	f.busy("potluck-9711", false)
+	f.started(t, 9713, 973, "acme/app", "potluck-a1-9711")
+	f.busy("potluck-a1-9711", false)
 	eventually(t, "9713's start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
 	f.gh.jobDone[9713] = true
@@ -146,7 +146,7 @@ func TestSwapsDoNotUseUpTheServes(t *testing.T) {
 		f.deliver(t, "workflow_job", endEvent(taker, 975+i, "acme/app", "success", 1, "pool:sa"))
 		eventuallyBox(t, fmt.Sprintf("9720 served again after swap %d", i+1), func() bool {
 			j := f.jobs(t)[9720]
-			return j.State == "serving" && j.Runner == fmt.Sprintf("potluck-9720-%d", i+2) && f.liveOn(t, "a") == 0 && f.svc.Undone(ctx) == 0
+			return j.State == "serving" && j.Runner == fmt.Sprintf("potluck-a1-9720-%d", i+2) && f.liveOn(t, "a") == 0 && f.svc.Undone(ctx) == 0
 		})
 	}
 }
@@ -162,7 +162,7 @@ func TestJobOutOfServesIsServedAgainLater(t *testing.T) {
 	eventuallyBox(t, "its third box failed", func() bool {
 		f.svc.Watch(ctx)
 		j := f.jobs(t)[9731]
-		return j.Runner == "potluck-9731-3" && j.State != "serving"
+		return j.Runner == "potluck-a1-9731-3" && j.State != "serving"
 	})
 	f.svc.AnswerStatus(sameBox)
 	time.Sleep(500 * time.Millisecond)
@@ -173,7 +173,7 @@ func TestJobOutOfServesIsServedAgainLater(t *testing.T) {
 	f.svc.Nudge(ctx)
 	eventuallyBox(t, "served again", func() bool {
 		j := f.jobs(t)[9731]
-		return j.State == "serving" && j.Runner == "potluck-9731-4"
+		return j.State == "serving" && j.Runner == "potluck-a1-9731-4"
 	})
 }
 
@@ -211,7 +211,7 @@ func TestEndedJobsBoxIsFreedOnceGitHubSaysWhoseItsRunnerIs(t *testing.T) {
 			f := pinnedStarting(t, func(s *runners.Service) { s.Retry = 20 * time.Millisecond }, "a")
 			ended := int64(9751 + i)
 			f.serveOn(t, ended, 990, "a")
-			runner, asked, out := fmt.Sprintf("potluck-%d", ended), 0, true
+			runner, asked, out := fmt.Sprintf("potluck-a1-%d", ended), 0, true
 			f.busy(runner, true)
 			f.gh.mu.Lock()
 			f.gh.extra = func(w http.ResponseWriter, r *http.Request) bool {
@@ -254,7 +254,7 @@ func TestCompletedNamesTheEndedJobsRunner(t *testing.T) {
 			f := pinnedStarting(t, func(s *runners.Service) { s.Retry = 20 * time.Millisecond }, "a")
 			ended := int64(9771 + i)
 			f.serveOn(t, ended, 991, "a")
-			runner, asked := fmt.Sprintf("potluck-%d", ended), 0
+			runner, asked := fmt.Sprintf("potluck-a1-%d", ended), 0
 			f.busy(runner, true)
 			f.gh.mu.Lock()
 			f.gh.extra = func(w http.ResponseWriter, r *http.Request) bool {

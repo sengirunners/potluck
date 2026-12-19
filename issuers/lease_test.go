@@ -30,20 +30,25 @@ const leaseName = "CLAUDE_CODE_OAUTH_TOKEN"
 // fakeLeases is a LeaseBackend that leases leaseSecret and records what it
 // was asked and what it was told to release.
 type fakeLeases struct {
-	mu       sync.Mutex
-	asked    []LeaseRequest
-	released []string
-	live     map[string]bool
-	n        int
-	name     string // the file name it answers ("": the one asked for)
-	err      error
+	mu        sync.Mutex
+	asked     []LeaseRequest
+	released  []string
+	live      map[string]bool
+	n         int
+	name      string // the file name it answers ("": the one asked for)
+	err       error
+	idWithErr bool   // answers a lease id together with err
+	panicIn   string // "lease" or "release": panics with leaseSecret
 }
 
 func (f *fakeLeases) Lease(_ context.Context, req LeaseRequest) (LeaseCredential, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, req)
-	if f.err != nil {
+	if f.panicIn == "lease" {
+		panic("backend broke holding " + leaseSecret)
+	}
+	if f.err != nil && !f.idWithErr {
 		return LeaseCredential{}, f.err
 	}
 	f.n++
@@ -52,6 +57,9 @@ func (f *fakeLeases) Lease(_ context.Context, req LeaseRequest) (LeaseCredential
 		f.live = map[string]bool{}
 	}
 	f.live[id] = true
+	if f.err != nil {
+		return LeaseCredential{LeaseID: id}, f.err
+	}
 	name := f.name
 	if name == "" {
 		name = leaseName
@@ -62,6 +70,9 @@ func (f *fakeLeases) Lease(_ context.Context, req LeaseRequest) (LeaseCredential
 func (f *fakeLeases) Release(_ context.Context, id string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.panicIn == "release" {
+		panic("release broke holding " + leaseSecret)
+	}
 	f.released = append(f.released, id)
 	delete(f.live, id)
 	return nil
@@ -361,4 +372,76 @@ func TestLeaseReleased(t *testing.T) {
 			t.Fatalf("%d %s, wrote %v", rec.Code, rec.Body, le.rts.writes)
 		}
 	})
+}
+
+// A lease id answered together with an error is released, not left until the
+// box ends; the request carries the file name asked for.
+func TestLeaseErrorWithIDReleased(t *testing.T) {
+	le := newLeaseEnv(t, true)
+	le.addGrant(okGrant)
+	le.be.err, le.be.idWithErr = errors.New("half leased"), true
+	if rec := le.ask(le.ctl, leaseAsk("")); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	asked, released, live := le.be.snapshot()
+	if len(asked) != 1 || asked[0].Name != leaseName {
+		t.Fatalf("asked %+v", asked)
+	}
+	if len(released) != 1 || live != 0 {
+		t.Fatalf("released %v, %d live", released, live)
+	}
+}
+
+// A panic in the backend is an error with nothing the panic carried: it is
+// not re-raised into the HTTP server.
+func TestLeaseBackendPanicRecovered(t *testing.T) {
+	for _, in := range []string{"lease", "release"} {
+		t.Run(in, func(t *testing.T) {
+			le := newLeaseEnv(t, true)
+			le.addGrant(okGrant)
+			le.be.panicIn = in
+			if in == "release" {
+				le.be.name = "ANTHROPIC_API_KEY" // forces a release of the wrong-named lease
+			}
+			rec := le.ask(le.ctl, leaseAsk(""))
+			if rec.Code != http.StatusServiceUnavailable || strings.Contains(rec.Body.String(), leaseSecret) || strings.Contains(le.logs.String(), leaseSecret) {
+				t.Fatalf("%d %s\n%s", rec.Code, rec.Body, le.logs)
+			}
+		})
+	}
+}
+
+type panickingBackend struct{ backend }
+
+func (panickingBackend) mint(context.Context, *Request, plan) (Credential, error) {
+	panic("github broke holding " + leaseSecret)
+}
+func (panickingBackend) revoke(context.Context, Credential) error { panic(leaseSecret) }
+func (panickingBackend) settle(context.Context, Entry) bool       { panic(leaseSecret) }
+
+func TestSafeBackendRecovers(t *testing.T) {
+	b := safeBackend{panickingBackend{}}
+	if _, err := b.mint(context.Background(), &Request{}, plan{}); err == nil || strings.Contains(err.Error(), leaseSecret) {
+		t.Fatalf("mint: %v", err)
+	}
+	if err := b.revoke(context.Background(), leaseCred{}); err == nil || strings.Contains(err.Error(), leaseSecret) {
+		t.Fatalf("revoke: %v", err)
+	}
+	if b.settle(context.Background(), Entry{}) {
+		t.Fatal("settle true")
+	}
+}
+
+// A typed nil backend is no backend: no issuer is built, and a door answers
+// that there is none, rather than panicking at first use.
+func TestLeaseTypedNilBackend(t *testing.T) {
+	var nilFake *fakeLeases
+	if _, err := newLeaseBackend(nilFake, Options{BoxExpires: func(context.Context, Box) (time.Time, error) { return time.Time{}, nil }}); err == nil {
+		t.Fatal("typed nil accepted")
+	}
+	d := &core.Deps{}
+	ProvideLeaseBackend(d, nilFake)
+	if leaseBackendOf(d) != nil {
+		t.Fatal("typed nil seen as a backend")
+	}
 }

@@ -78,7 +78,7 @@ func TestForkedRepoServesItsOwnRuns(t *testing.T) {
 	eventually(t, "a runner for the forked repository's push", func() bool {
 		minted, _ := f.gh.snapshot()
 		for _, m := range minted {
-			if m["name"] == fmt.Sprintf("potluck-%d", cases[0].job) && m["scope"] == "repos/acme/app" {
+			if m["name"] == fmt.Sprintf("potluck-a1-%d", cases[0].job) && m["scope"] == "repos/acme/app" {
 				return true
 			}
 		}

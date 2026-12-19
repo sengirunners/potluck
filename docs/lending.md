@@ -243,6 +243,9 @@ the pool goes anyway and those sandboxes run until their lease ends, out of thei
 GitHub Actions jobs run on is refused until its GitHub accounts are unlinked (`potluck runners unlink`) and the
 runners block is out of `config.json`; no command turns the broker off yet.
 
+To have two machines (each with its own pool and its own broker) serve one repository's Actions jobs, so either alone
+serves them, read `docs/daemon.md`, "Two brokers, one repository". Do not lend one of them to the other's pool for it.
+
 A machine that lends a size to the pool keeps that share (it is that machine's own setting) until its owner runs
 `potluck host stop` there. If the pool is removed but a step after that fails (a shared size that could not be rewritten, a folder that
 stays), `disband` exits with an error that begins "pool friends was removed, but not everything it held" and lists what

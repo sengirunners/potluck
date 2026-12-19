@@ -45,7 +45,7 @@ func TestJobGrantPotluckTokenActsInTheRuleProject(t *testing.T) {
 	df.set(func(d *doorGitHub) { d.runs[790] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 7901, 790, 1)
 	df.ready(t, 1)
-	df.deliver(t, "workflow_job", df.startOn(7901, 790, "acme/app", "potluck-7901"))
+	df.deliver(t, "workflow_job", df.startOn(7901, 790, "acme/app", "potluck-a1-7901"))
 	eventually(t, "the marker", df.marked)
 
 	var cred string

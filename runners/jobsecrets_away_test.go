@@ -15,7 +15,7 @@ func TestJobGrantHostAwayForAMoment(t *testing.T) {
 	df := newDoorFixture(t, true, grantGH)
 	df.set(func(d *doorGitHub) { d.runs[780] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 7801, 780, 1)
-	df.deliver(t, "workflow_job", df.startOn(7801, 780, "acme/app", "potluck-7801"))
+	df.deliver(t, "workflow_job", df.startOn(7801, 780, "acme/app", "potluck-a1-7801"))
 	eventually(t, "asked again", func() bool { return tries() >= 2 })
 	if df.marked() {
 		t.Fatal("the marker was written before the credential")
@@ -36,7 +36,7 @@ func TestJobGrantCompletedWhileTheHostIsAway(t *testing.T) {
 	df := newDoorFixture(t, true, grantGH, [2]string{"GH_ISSUES", "issues"})
 	df.set(func(d *doorGitHub) { d.runs[790] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 7901, 790, 1)
-	df.deliver(t, "workflow_job", df.startOn(7901, 790, "acme/app", "potluck-7901"))
+	df.deliver(t, "workflow_job", df.startOn(7901, 790, "acme/app", "potluck-a1-7901"))
 	eventually(t, "the second asked again", func() bool { return tries() >= 2 })
 	df.deliver(t, "workflow_job", jobEvent("completed", 7901, 790, "acme/app", true, "self-hosted", "sengi"))
 	eventually(t, "the issue over", func() bool {

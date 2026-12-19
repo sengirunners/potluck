@@ -529,3 +529,18 @@ func HostAwayFrom(n int) (tries func() int, back, restore func()) {
 		func() { mu.Lock(); defer mu.Unlock(); away = false },
 		func() { issueOne, awayPause = one, pause }
 }
+
+// RunnerName is the name and box request key of the n-th runner launch mints
+// for job.
+func (s *Service) RunnerName(job int64, n int) (name, key string) { return s.runnerName(job, n) }
+
+// ParseRunner is what the broker reads from a runner's name: the job it was
+// minted for and its mint, or not ours.
+func (s *Service) ParseRunner(name string) (job, k int64, ok bool) { return s.parseRunner(name) }
+
+// Delivered is whether the inbox holds delivery id, applied or not.
+func (s *Service) Delivered(ctx context.Context, id string) bool {
+	var n int
+	_ = s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_inbox WHERE delivery = ?`, id).Scan(&n)
+	return n > 0
+}

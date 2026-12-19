@@ -92,11 +92,11 @@ func TestRuntimeDeadlineStopsWithoutRetry(t *testing.T) {
 	f.svc.Now = func() time.Time { return base.Add(time.Duration(elapsed.Load()) * time.Second) }
 	workflowFor(f, 981, 9981, 1, base.Format(time.RFC3339))
 	f.serveOn(t, 9981, 981, "a")
-	f.started(t, 9981, 981, "acme/app", "potluck-9981")
+	f.started(t, 9981, 981, "acme/app", "potluck-a1-9981")
 	eventually(t, "runtime deadline stored", func() bool { return f.jobs(t)[9981].Deadline == base.Unix()+60 })
 	before := f.jobs(t)[9981]
 	elapsed.Store(30)
-	f.started(t, 9981, 981, "acme/app", "potluck-9981")
+	f.started(t, 9981, 981, "acme/app", "potluck-a1-9981")
 	eventually(t, "duplicate start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	if got := f.jobs(t)[9981].Deadline; got != before.Deadline {
 		t.Fatalf("duplicate moved deadline: %d -> %d", before.Deadline, got)
@@ -158,7 +158,7 @@ func TestGitHubTimeoutConclusionHasReason(t *testing.T) {
 			ctx := context.Background()
 			workflowFor(f, 984, 9984, 1, time.Now().Add(-61*time.Second).UTC().Format(time.RFC3339))
 			f.serveOn(t, 9984, 984, "a")
-			f.started(t, 9984, 984, "acme/app", "potluck-9984")
+			f.started(t, 9984, 984, "acme/app", "potluck-a1-9984")
 			eventually(t, "start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 			f.gh.mu.Lock()
 			f.gh.status[9984] = "completed"
@@ -186,7 +186,7 @@ func TestConcurrentHostLossCannotRetryIntentionalTimeout(t *testing.T) {
 	f.svc.Now = func() time.Time { return base.Add(time.Duration(elapsed.Load()) * time.Second) }
 	workflowFor(f, 985, 9985, 1, base.Format(time.RFC3339))
 	f.serveOn(t, 9985, 985, "a")
-	f.started(t, 9985, 985, "acme/app", "potluck-9985")
+	f.started(t, 9985, 985, "acme/app", "potluck-a1-9985")
 	eventually(t, "start applied", func() bool { return f.jobs(t)[9985].Deadline == base.Unix()+60 })
 	entered, unblock, finished := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var unblockOnce sync.Once
@@ -249,14 +249,14 @@ func TestSwappedJobTimeoutRequeuesOriginalJob(t *testing.T) {
 	f.serveOn(t, 9986, 986, "a")
 	workflowFor(f, 987, 9987, 1, base.Format(time.RFC3339))
 	f.gh.mu.Lock()
-	f.gh.runnerOf[9987] = "potluck-9986"
+	f.gh.runnerOf[9987] = "potluck-a1-9986"
 	f.gh.jobRun[9987] = 987
 	f.gh.mu.Unlock()
-	f.deliver(t, "workflow_job", []byte(strings.ReplaceAll(string(startEvent(9987, 987, "acme/app", "potluck-9986")), `"sengi"`, `"pool:sa"`)))
+	f.deliver(t, "workflow_job", []byte(strings.ReplaceAll(string(startEvent(9987, 987, "acme/app", "potluck-a1-9986")), `"sengi"`, `"pool:sa"`)))
 	eventually(t, "actual job owns runtime", func() bool { j := f.jobs(t)[9987]; return j.LimitS == 60 && j.Deadline == base.Unix()+60 })
 	elapsed.Store(61)
 	f.svc.Watch(ctx)
-	eventuallyBox(t, "original queued job served again", func() bool { return f.jobs(t)[9986].Runner == "potluck-9986-2" && f.liveOn(t, "a") == 1 })
+	eventuallyBox(t, "original queued job served again", func() bool { return f.jobs(t)[9986].Runner == "potluck-a1-9986-2" && f.liveOn(t, "a") == 1 })
 	actual := f.jobs(t)[9987]
 	if actual.State != "done" || actual.Run != 987 || !strings.Contains(actual.Why, "job time limit reached (60 s") {
 		t.Fatalf("actual timeout missing or wrong run: %+v", actual)
@@ -275,7 +275,7 @@ func TestRuntimeTimeoutRetriesFailedRelease(t *testing.T) {
 	f.svc.Now = func() time.Time { return base.Add(time.Duration(elapsed.Load()) * time.Second) }
 	workflowFor(f, 988, 9988, 1, base.Format(time.RFC3339))
 	f.serveOn(t, 9988, 988, "a")
-	f.started(t, 9988, 988, "acme/app", "potluck-9988")
+	f.started(t, 9988, 988, "acme/app", "potluck-a1-9988")
 	eventually(t, "start applied", func() bool { return f.jobs(t)[9988].Deadline == base.Unix()+60 })
 	var refuse atomic.Bool
 	refuse.Store(true)
@@ -302,7 +302,7 @@ func TestSweepDiscoversActualExecutionStart(t *testing.T) {
 	// real start, two hundred seconds after the box was acquired.
 	elapsed.Store(200)
 	f.gh.mu.Lock()
-	f.gh.runnerOf[9989] = "potluck-9989"
+	f.gh.runnerOf[9989] = "potluck-a1-9989"
 	f.gh.mu.Unlock()
 	f.svc.Sweep(ctx)
 	j := f.jobs(t)[9989]
@@ -310,7 +310,7 @@ func TestSweepDiscoversActualExecutionStart(t *testing.T) {
 		t.Fatalf("deadline used acquisition instead of actual start: %+v", j)
 	}
 	elapsed.Store(250)
-	f.started(t, 9989, 989, "acme/app", "potluck-9989")
+	f.started(t, 9989, 989, "acme/app", "potluck-a1-9989")
 	eventually(t, "late start delivery applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	if f.jobs(t)[9989].Deadline != j.Deadline {
 		t.Fatal("late delivery moved discovered start")
@@ -332,15 +332,15 @@ func TestSwappedJobCompletionOrLossRequeuesOwnSelectedLimit(t *testing.T) {
 			f.serveOn(t, 9986, 986, "a")
 			workflowFor(f, 987, 9987, 1, base.Format(time.RFC3339))
 			f.gh.mu.Lock()
-			f.gh.runnerOf[9987] = "potluck-9986"
+			f.gh.runnerOf[9987] = "potluck-a1-9986"
 			f.gh.jobRun[9987] = 987
 			f.gh.mu.Unlock()
-			f.deliver(t, "workflow_job", []byte(strings.ReplaceAll(string(startEvent(9987, 987, "acme/app", "potluck-9986")), `"sengi"`, `"pool:sa"`)))
+			f.deliver(t, "workflow_job", []byte(strings.ReplaceAll(string(startEvent(9987, 987, "acme/app", "potluck-a1-9986")), `"sengi"`, `"pool:sa"`)))
 			eventually(t, "actual job owns runtime", func() bool { j := f.jobs(t)[9987]; return j.LimitS == 60 && j.Deadline == base.Unix()+60 })
 			// The taker had no box of its own: it keeps this one, and the
 			// original job, still queued, is served again at once.
 			eventuallyBox(t, "original queued job served again", func() bool {
-				return f.jobs(t)[9986].Runner == "potluck-9986-2" && f.liveOn(t, "a") == 2 && f.svc.Undone(context.Background()) == 0
+				return f.jobs(t)[9986].Runner == "potluck-a1-9986-2" && f.liveOn(t, "a") == 2 && f.svc.Undone(context.Background()) == 0
 			})
 			if _, err := f.set("job_ttl_s", "1800"); err != nil {
 				t.Fatal(err)
@@ -363,7 +363,7 @@ func TestSwappedJobCompletionOrLossRequeuesOwnSelectedLimit(t *testing.T) {
 				f.svc.AnswerStatus(nil)
 			}
 			eventuallyBox(t, "the taker's box ended", func() bool {
-				return f.jobs(t)[9987].State != "serving" && f.jobs(t)[9986].Runner == "potluck-9986-2" && f.liveOn(t, "a") == 1
+				return f.jobs(t)[9987].State != "serving" && f.jobs(t)[9986].Runner == "potluck-a1-9986-2" && f.liveOn(t, "a") == 1
 			})
 			actual := f.jobs(t)[9987]
 			if ending == "success" && (actual.State != "done" || actual.Run != 987) {
@@ -377,13 +377,13 @@ func TestSwappedJobCompletionOrLossRequeuesOwnSelectedLimit(t *testing.T) {
 			f.gh.mu.Lock()
 			f.gh.jobStarts[9986] = base.Add(40 * time.Second).Format(time.RFC3339)
 			f.gh.mu.Unlock()
-			f.started(t, 9986, 986, "acme/app", "potluck-9986-2")
+			f.started(t, 9986, 986, "acme/app", "potluck-a1-9986-2")
 			eventually(t, "original selected policy drives actual execution", func() bool {
 				j := f.jobs(t)[9986]
 				return j.StartedAt == base.Unix()+40 && j.Deadline == base.Unix()+3040 && j.LimitS == 3000
 			})
 			elapsed.Store(100)
-			f.started(t, 9986, 986, "acme/app", "potluck-9986-2")
+			f.started(t, 9986, 986, "acme/app", "potluck-a1-9986-2")
 			eventually(t, "duplicate original start applied", func() bool { return f.svc.Undone(context.Background()) == 0 })
 			if f.jobs(t)[9986].Deadline != base.Unix()+3040 {
 				t.Fatal("duplicate moved original execution deadline")
@@ -419,7 +419,7 @@ func TestExistingWaitingTakerKeepsItsPolicyAndClock(t *testing.T) {
 	if _, err := f.set("job_ttl_s", "1800"); err != nil {
 		t.Fatal(err)
 	}
-	startOn(t, f, 99102, 992, "potluck-99101", "pool:sa")
+	startOn(t, f, 99102, 992, "potluck-a1-99101", "pool:sa")
 	eventually(t, "actual taker has its own truthful clock", func() bool {
 		j := f.jobs(t)[99102]
 		return j.StartedAt == base.Unix() && j.Deadline == base.Unix()+3000 && j.LimitS == 3000
@@ -456,9 +456,9 @@ func TestTakersOwnTimeoutLeavesAnotherJobOnItsBoxRunning(t *testing.T) {
 			f.gh.mu.Lock()
 			f.gh.jobStarts[99113] = base.Format(time.RFC3339)
 			f.gh.mu.Unlock()
-			startOn(t, f, 99113, 995, "potluck-99112", "pool:sb")
+			startOn(t, f, 99113, 995, "potluck-a1-99112", "pool:sb")
 			eventually(t, "C starts on B's box", func() bool { return f.jobs(t)[99113].Deadline == base.Unix()+3000 })
-			startOn(t, f, 99112, 994, "potluck-99111", "pool:sa")
+			startOn(t, f, 99112, 994, "potluck-a1-99111", "pool:sa")
 			eventually(t, "B starts on A's box using its own60 seconds", func() bool { return f.jobs(t)[99112].Deadline == base.Unix()+60 })
 			elapsed.Store(61)
 			f.svc.Watch(ctx)
@@ -527,7 +527,7 @@ func TestEarlyHostLossWinsBeforeStaleTimeoutDecision(t *testing.T) {
 	f.svc.Now = func() time.Time { return base.Add(time.Duration(elapsed.Load()) * time.Second) }
 	workflowFor(f, 996, 99114, 1, base.Format(time.RFC3339))
 	f.serveOn(t, 99114, 996, "a")
-	f.started(t, 99114, 996, "acme/app", "potluck-99114")
+	f.started(t, 99114, 996, "acme/app", "potluck-a1-99114")
 	eventually(t, "start applied", func() bool { return f.jobs(t)[99114].Deadline == base.Unix()+60 })
 	gate := make(chan struct{})
 	var open sync.Once
@@ -600,8 +600,8 @@ func TestOtherJobsEarlierTimeoutDoesNotClaimThisJobTimedOut(t *testing.T) {
 	workflowFor(f, 998, 99122, 2, base.Format(time.RFC3339))
 	f.serveOn(t, 99122, 998, "b")
 	workflowFor(f, 999, 99123, 1, base.Format(time.RFC3339))
-	startOn(t, f, 99123, 999, "potluck-99122", "pool:sb")
-	startOn(t, f, 99122, 998, "potluck-99121", "pool:sa")
+	startOn(t, f, 99123, 999, "potluck-a1-99122", "pool:sb")
+	startOn(t, f, 99122, 998, "potluck-a1-99121", "pool:sa")
 	eventually(t, "independent actual clocks", func() bool {
 		j := f.jobs(t)
 		return j[99122].Deadline == base.Unix()+120 && j[99123].Deadline == base.Unix()+60
@@ -676,7 +676,7 @@ func TestTakenRunnerBoxLivesForTheTakenJobsLimit(t *testing.T) {
 	f.gh.mu.Lock()
 	f.gh.jobStarts[long] = base.Add(60 * time.Second).Format(time.RFC3339)
 	f.gh.mu.Unlock()
-	startOn(t, f, long, 9932, "potluck-99301", "pool:sa")
+	startOn(t, f, long, 9932, "potluck-a1-99301", "pool:sa")
 	eventuallyBox(t, "long job carries the box", func() bool {
 		j := f.jobs(t)[long]
 		return j.State == "serving" && j.Deadline == base.Unix()+60+1200
@@ -695,7 +695,7 @@ func TestTakenRunnerBoxLivesForTheTakenJobsLimit(t *testing.T) {
 	f.svc.Watch(ctx)
 	eventuallyBox(t, "short job served again", func() bool {
 		j := f.jobs(t)[short]
-		return j.State == "serving" && j.Runner == "potluck-99301-2" && live() == 2 && f.svc.Undone(ctx) == 0
+		return j.State == "serving" && j.Runner == "potluck-a1-99301-2" && live() == 2 && f.svc.Undone(ctx) == 0
 	})
 
 	// The short job starts on its new box.
@@ -703,7 +703,7 @@ func TestTakenRunnerBoxLivesForTheTakenJobsLimit(t *testing.T) {
 	f.gh.mu.Lock()
 	f.gh.jobStarts[short] = base.Add(400 * time.Second).Format(time.RFC3339)
 	f.gh.mu.Unlock()
-	startOn(t, f, short, 9931, "potluck-99301-2", "pool:sa")
+	startOn(t, f, short, 9931, "potluck-a1-99301-2", "pool:sa")
 	eventually(t, "short job runs on its new box", func() bool { return f.jobs(t)[short].Deadline == base.Unix()+400+600 })
 
 	// Past the short job's limit and the lease its first box was acquired

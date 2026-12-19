@@ -51,15 +51,15 @@ func TestJobGrantTakerNeverServedOfAnUnguardedBoxIsRerun(t *testing.T) {
 	twoWorkflows(t, df)
 	ctx := context.Background()
 	df.unguardedU(t, 1)
-	df.doneOnGitHub(9401, 940, "failure", "potluck-9421")
-	end := endOn(9401, 940, "failure", 1, "potluck-9421")
+	df.doneOnGitHub(9401, 940, "failure", "potluck-a1-9421")
+	end := endOn(9401, 940, "failure", 1, "potluck-a1-9421")
 	// Not applied (Undone): B's re-run waits in the inbox until its run ends.
 	df.deliver(t, "workflow_job", end)
 	eventually(t, "B bounced", func() bool { _, b := df.svc.LostWhy(ctx, 9401); return b })
 	if why, bounced := df.svc.LostWhy(ctx, 9401); !bounced || !strings.Contains(why, "not guarded to any run") {
 		t.Fatalf("B's record %q (bounced %v), want a bounce off an unguarded box", why, bounced)
 	}
-	if !df.logged("ALERT: job 9401 of acme/app, which a job grant names, ran on the runner potluck-9421 of job 9421") {
+	if !df.logged("ALERT: job 9401 of acme/app, which a job grant names, ran on the runner potluck-a1-9421 of job 9421") {
 		t.Fatal("no ALERT logged for B")
 	}
 	eventuallyBox(t, "U served again", func() bool { return len(df.guards()) >= 2 })
@@ -95,8 +95,8 @@ func TestJobGrantUngrantedJobFailingOnAnUnguardedBoxIsNotRerun(t *testing.T) {
 		d.runs[943] = doorRun{event: "push", branch: "main", sha: mainSHA, path: ".github/workflows/z.yml"}
 	})
 	df.unguardedU(t, 1)
-	df.doneOnGitHub(9431, 943, "failure", "potluck-9421")
-	df.applied(t, endOn(9431, 943, "failure", 1, "potluck-9421"))
+	df.doneOnGitHub(9431, 943, "failure", "potluck-a1-9421")
+	df.applied(t, endOn(9431, 943, "failure", 1, "potluck-a1-9421"))
 	time.Sleep(time.Second)
 	if why, bounced := df.svc.LostWhy(ctx, 9431); why != "" || bounced {
 		t.Fatalf("the ungranted job recorded %q (bounced %v), want no record", why, bounced)
@@ -120,8 +120,8 @@ func TestJobGrantTakerOfAnUnguardedBoxThatPassedIsLeftAlone(t *testing.T) {
 	ctx := context.Background()
 	df.unguardedU(t, 1)
 	df.set(func(d *doorGitHub) { d.fail["run"] = true }) // asking would fail the delivery
-	df.doneOnGitHub(9401, 940, "success", "potluck-9421")
-	df.applied(t, endOn(9401, 940, "success", 1, "potluck-9421"))
+	df.doneOnGitHub(9401, 940, "success", "potluck-a1-9421")
+	df.applied(t, endOn(9401, 940, "success", 1, "potluck-a1-9421"))
 	time.Sleep(time.Second)
 	if why, bounced := df.svc.LostWhy(ctx, 9401); why != "" || bounced {
 		t.Fatalf("B recorded %q (bounced %v), want no record", why, bounced)
@@ -142,8 +142,8 @@ func TestJobGrantCompletedGrantCheckWaitsForGitHub(t *testing.T) {
 	ctx := context.Background()
 	df.unguardedU(t, 1)
 	df.set(func(d *doorGitHub) { d.fail["run"] = true })
-	df.doneOnGitHub(9401, 940, "failure", "potluck-9421")
-	df.deliver(t, "workflow_job", endOn(9401, 940, "failure", 1, "potluck-9421"))
+	df.doneOnGitHub(9401, 940, "failure", "potluck-a1-9421")
+	df.deliver(t, "workflow_job", endOn(9401, 940, "failure", 1, "potluck-a1-9421"))
 	time.Sleep(time.Second)
 	if why, bounced := df.svc.LostWhy(ctx, 9401); why != "" || bounced {
 		t.Fatalf("B recorded %q (bounced %v) while GitHub did not answer, want nothing yet", why, bounced)
@@ -167,7 +167,7 @@ func TestSweepRerunsAGrantedTakerWhoseDeliveriesNeverCame(t *testing.T) {
 	ctx := context.Background()
 	df.unguardedU(t, 1)
 	df.served(t, 9401, 940, 2)
-	df.doneOnGitHub(9401, 940, "failure", "potluck-9421")
+	df.doneOnGitHub(9401, 940, "failure", "potluck-a1-9421")
 	df.svc.Sweep(ctx)
 	if why, bounced := df.svc.LostWhy(ctx, 9401); !bounced || !strings.Contains(why, "not guarded to any run") {
 		t.Fatalf("B's record %q (bounced %v), want a bounce off an unguarded box", why, bounced)
@@ -185,7 +185,7 @@ func TestServeRerunsAWaitingGrantedJobThatRanOnAnUnguardedBox(t *testing.T) {
 	twoWorkflows(t, df)
 	ctx := context.Background()
 	df.unguardedU(t, 1)
-	df.doneOnGitHub(9401, 940, "failure", "potluck-9421")
+	df.doneOnGitHub(9401, 940, "failure", "potluck-a1-9421")
 	df.deliver(t, "workflow_job", jobEvent("queued", 9401, 940, "acme/app", true, "self-hosted", "sengi"))
 	eventually(t, "B bounced", func() bool { _, b := df.svc.LostWhy(ctx, 9401); return b })
 	if why, bounced := df.svc.LostWhy(ctx, 9401); !bounced || !strings.Contains(why, "not guarded to any run") {

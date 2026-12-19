@@ -4,7 +4,7 @@ on:
     branches: [main, release-staging]
   pull_request:
 # Read-only token. A pull request from a fork runs on a GitHub-hosted ubuntu-latest (a rare case; the lint requires it), never a self-hosted or Sengi runner
-# (internal/workflowlint holds this); the guard is false on push, so main and same-repository PRs take route's label.
+# (internal/workflowlint holds this); the guard is false on push, so main and same-repository PRs take the Sengi label.
 permissions:
   contents: read
 # A newer push to a pull request cancels that pull request's older run; a push to main never cancels (each commit's
@@ -13,37 +13,21 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
-  # Where go runs: the self-hosted scale set CI_ROUTE_LABEL (a repository variable) when the capacity report at
-  # CI_CAPACITY_URL (a repository secret, so public logs do not print it) says it has a free runner, else the
-  # hosted fallback (scripts/ci/runner-route.sh). With either unset the fallback is picked without a request.
-  # route runs on a Sengi runner (a few seconds a run), so a scale set that is busy or down never
-  # holds the choice up. CI_ROUTING=off sends all to the fallback.
+  # potluck-pool's runs-on, which can only name a job's output (internal/forkguard): the pool label in the repository
+  # variable POTLUCK_POOL_CI (for example pool:c1m2).
   route:
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     timeout-minutes: 3
     outputs:
-      label: ${{ steps.pick.outputs.label }}
-      # potluck-pool's runs-on: the pool label in the repository variable POTLUCK_POOL_CI (for example pool:c1m2).
       pool: ${{ vars.POTLUCK_POOL_CI }}
     steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: scripts/ci
-          persist-credentials: false
-      - id: pick
+      - run: echo "potluck-pool label ${POOL:-unset}"
         env:
-          ROUTING: ${{ vars.CI_ROUTING }}
-          ROUTE_LABEL: ${{ vars.CI_ROUTE_LABEL }}
-          CAPACITY_URL: ${{ secrets.CI_CAPACITY_URL }}
-          ROUTE_FALLBACK: oncall-pc-potluck-4
-        run: scripts/ci/runner-route.sh
+          POOL: ${{ vars.POTLUCK_POOL_CI }}
   go:
-    needs: route
-    # A failed or skipped route still runs go, on the fallback.
-    if: ${{ !cancelled() }}
-    # Four cores: the kit, compute and vmhost packages test beside conformance.
-    # If route itself failed, use the four-core runner available to both repositories.
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.label || 'sengi-standard-4-ubuntu-2404' }}
+    # Eight Sengi cores: the go test step is CPU-bound (its binaries below run at once), and Sengi's queue is seconds
+    # where the four-core thefactory pool's was minutes.
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-8-ubuntu-2404' }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
@@ -136,8 +120,7 @@ jobs:
   # results written as JSON with the skipped checks' names (--json-out) and uploaded as the conformance-results
   # artifact. Report only: no required check names it, no job needs it, and the conformance step does not fail the
   # job (the run summary shows its outcome and the report's text; results.json holds passed, failed and the skipped
-  # names). go above already runs the suite as a test and is what gates. It takes a Sengi runner, not
-  # route's label, so it never holds the one free self-hosted runner go needs.
+  # names). go above already runs the suite as a test and is what gates.
   conformance-report:
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     # release.yml publishes only when this workflow run succeeded, so a failure of any step here (checkout, setup,

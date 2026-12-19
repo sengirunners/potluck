@@ -130,7 +130,7 @@ func TestExpiredLeaseBeforeRuntimeLimitIsHostLoss(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9951, 951, "a")
-	f.started(t, 9951, 951, "acme/app", "potluck-9951")
+	f.started(t, 9951, 951, "acme/app", "potluck-a1-9951")
 	eventually(t, "start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.svc.AnswerStatus(func(_ string, h computeapi.RunTargetHandle, err error) (computeapi.RunTargetHandle, error) {
 		if err == nil {
@@ -245,7 +245,7 @@ func TestLabelChangeEndsJobsOfTheOldLabel(t *testing.T) {
 	f.svc.AnswerStatus(nil)
 	eventually(t, "the waiting job of the old label ends, saying why", gone(9972))
 	eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
-	if got := f.minted(); slices.Contains(got, "potluck-9971-2") {
+	if got := f.minted(); slices.Contains(got, "potluck-a1-9971-2") {
 		t.Errorf("a job of the old label was served again: runners %v", got)
 	}
 

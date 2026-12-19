@@ -39,14 +39,14 @@ func TestSwapWithinARunServesTheOwnerAgainAtOnce(t *testing.T) {
 				t.Fatalf("A's runner's guard (open %v): %s", forks, seen)
 			}
 			f.gh.mu.Lock()
-			f.gh.runnerOf[b], f.gh.jobRun[b] = "potluck-7401", run
+			f.gh.runnerOf[b], f.gh.jobRun[b] = "potluck-a1-7401", run
 			delete(f.gh.status, b)
 			f.gh.mu.Unlock()
-			f.deliver(t, "workflow_job", startEvent(b, run, "acme/app", "potluck-7401"))
+			f.deliver(t, "workflow_job", startEvent(b, run, "acme/app", "potluck-a1-7401"))
 			eventuallyBox(t, "B keeps A's box, A served again", func() bool {
 				j := f.jobs(t)
-				return j[b].State == "serving" && j[b].Runner == "potluck-7401" &&
-					j[a].State == "serving" && j[a].Runner == "potluck-7401-2" && f.ready(t) == 2 && f.svc.Undone(ctx) == 0
+				return j[b].State == "serving" && j[b].Runner == "potluck-a1-7401" &&
+					j[a].State == "serving" && j[a].Runner == "potluck-a1-7401-2" && f.ready(t) == 2 && f.svc.Undone(ctx) == 0
 			})
 			// B ends: its box (A's first) goes, A's new one stays.
 			f.gh.mu.Lock()
@@ -55,17 +55,17 @@ func TestSwapWithinARunServesTheOwnerAgainAtOnce(t *testing.T) {
 			f.deliver(t, "workflow_job", endEvent(b, run, "acme/app", "success", 1, "self-hosted", "sengi"))
 			eventuallyBox(t, "B's box released", func() bool {
 				j := f.jobs(t)
-				return j[b].State == "done" && j[a].State == "serving" && j[a].Runner == "potluck-7401-2" && f.ready(t) == 1 && f.svc.Undone(ctx) == 0
+				return j[b].State == "done" && j[a].State == "serving" && j[a].Runner == "potluck-a1-7401-2" && f.ready(t) == 1 && f.svc.Undone(ctx) == 0
 			})
 			// A starts on its own new runner: nothing more is minted.
 			f.gh.mu.Lock()
-			f.gh.runnerOf[a], f.gh.jobRun[a] = "potluck-7401-2", run
+			f.gh.runnerOf[a], f.gh.jobRun[a] = "potluck-a1-7401-2", run
 			delete(f.gh.status, a)
 			f.gh.mu.Unlock()
-			f.deliver(t, "workflow_job", startEvent(a, run, "acme/app", "potluck-7401-2"))
+			f.deliver(t, "workflow_job", startEvent(a, run, "acme/app", "potluck-a1-7401-2"))
 			eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
 			time.Sleep(200 * time.Millisecond)
-			if m := f.minted(); !slices.Equal(m, []string{"potluck-7401", "potluck-7401-2"}) || f.ready(t) != 1 {
+			if m := f.minted(); !slices.Equal(m, []string{"potluck-a1-7401", "potluck-a1-7401-2"}) || f.ready(t) != 1 {
 				t.Fatalf("minted %v, %d boxes; want A's two runners, one box", m, f.ready(t))
 			}
 		})
@@ -81,7 +81,7 @@ func TestJobGrantSwapWithinARunServesTheOwnerAgainAtOnce(t *testing.T) {
 	twoWorkflows(t, df)
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
-	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-a1-9401"))
 	eventually(t, "B's token under run 940's marker in A's box", func() bool {
 		return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == "940"
 	})
@@ -89,8 +89,8 @@ func TestJobGrantSwapWithinARunServesTheOwnerAgainAtOnce(t *testing.T) {
 		j := df.jobs(t)
 		g := df.guards()
 		return len(g) >= 2 && g[1] != nil && g[1].Run != nil && g[1].Run.ID == 940 &&
-			j[9402].State == "serving" && j[9402].Runner == "potluck-9401" &&
-			j[9401].State == "serving" && j[9401].Runner == "potluck-9401-2" && df.svc.Undone(ctx) == 0
+			j[9402].State == "serving" && j[9402].Runner == "potluck-a1-9401" &&
+			j[9401].State == "serving" && j[9401].Runner == "potluck-a1-9401-2" && df.svc.Undone(ctx) == 0
 	})
 	all, _ := df.issued()
 	if len(all) != 1 {
@@ -99,12 +99,12 @@ func TestJobGrantSwapWithinARunServesTheOwnerAgainAtOnce(t *testing.T) {
 	df.gh.mu.Lock()
 	df.gh.jobDone[9402], df.gh.conclusion[9402] = true, "success"
 	df.gh.mu.Unlock()
-	df.applied(t, endOn(9402, 940, "success", 1, "potluck-9401"))
+	df.applied(t, endOn(9402, 940, "success", 1, "potluck-a1-9401"))
 	eventually(t, "B's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 1 })
 	if _, rev := df.issued(); !slices.Equal(rev, []string{all[0].token}) {
 		t.Fatalf("B's completion revoked %v, want B's token alone", rev)
 	}
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9401-2"))
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9401-2"))
 	eventually(t, "A's token in its new box", func() bool {
 		all, _ := df.issued()
 		return len(all) == 2 && df.issuedAndMarked(ctx, 9401)
@@ -137,7 +137,7 @@ func TestSwapWithOneSlotAndAThirdJobWaits(t *testing.T) {
 	eventuallyBox(t, "A on the box", func() bool { return f.jobs(t)[a].State == "serving" && f.liveOn(t, "a") == 1 })
 	f.deliver(t, "workflow_job", jobEvent("queued", c, run, "acme/app", true, "pool:sa"))
 	eventuallyBox(t, "C waits for room", func() bool { return f.jobs(t)[c].State == "waiting" })
-	startOn(t, f, b, run, "potluck-99501", "pool:sa")
+	startOn(t, f, b, run, "potluck-a1-99501", "pool:sa")
 	// The one box ready is B's (it was acquired for A); A and C are not served
 	// while it is (a serve shows "serving" while its acquire is refused).
 	boxes := func() []string {
@@ -155,7 +155,7 @@ func TestSwapWithOneSlotAndAThirdJobWaits(t *testing.T) {
 	}
 	eventuallyBox(t, "B keeps A's box, A waits", func() bool {
 		j := f.jobs(t)
-		return j[b].State == "serving" && j[b].Runner == "potluck-99501" && j[a].Runner != "potluck-99501" && j[a].State != "done"
+		return j[b].State == "serving" && j[b].Runner == "potluck-a1-99501" && j[a].Runner != "potluck-a1-99501" && j[a].State != "done"
 	})
 	for range 10 { // waiting serves retry meanwhile
 		if k := boxes(); !slices.Equal(k, []string{"gh-99501"}) {

@@ -846,8 +846,19 @@ func (s *Service) storeJobs(ctx context.Context, inst int64, repo string, run gh
 			}
 			d.Action = "queued"
 		case "in_progress":
-			if !ourRunner.MatchString(j.RunnerName) {
-				continue
+			if !s.ours(j.RunnerName) {
+				// Another broker's runner (or anyone's) has it: stored only
+				// when this broker still waits with a box for it, so it
+				// stands down (ranElsewhere) within a poll.
+				if j.RunnerName == "" {
+					continue
+				}
+				if waits, err := s.waitsOwnRunner(ctx, j.ID); err != nil || !waits {
+					if err != nil {
+						return err
+					}
+					continue
+				}
 			}
 			d.Action = "in_progress"
 		case "completed":

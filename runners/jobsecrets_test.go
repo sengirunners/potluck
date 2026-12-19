@@ -448,7 +448,7 @@ func TestJobGrantMintsWhenTheJobRunsOnItsOwnBox(t *testing.T) {
 		t.Fatalf("minted at serve: %+v %v", all, df.boxSecrets())
 	}
 
-	df.deliver(t, "workflow_job", df.startOn(7001, 700, "acme/app", "potluck-7001"))
+	df.deliver(t, "workflow_job", df.startOn(7001, 700, "acme/app", "potluck-a1-7001"))
 	eventually(t, "the marker", df.marked)
 	all, _ := df.issued()
 	if len(all) != 1 || all[0].repos != "app" || all[0].perms != "map[contents:write metadata:read]" {
@@ -459,7 +459,7 @@ func TestJobGrantMintsWhenTheJobRunsOnItsOwnBox(t *testing.T) {
 		t.Fatalf("written into the box: %v, want GH_TOKEN then the marker", got)
 	}
 	// A redelivered in_progress mints nothing more.
-	df.applied(t, df.startOn(7001, 700, "acme/app", "potluck-7001"))
+	df.applied(t, df.startOn(7001, 700, "acme/app", "potluck-a1-7001"))
 	if all, _ := df.issued(); len(all) != 1 {
 		t.Fatalf("a redelivery minted again: %+v", all)
 	}
@@ -514,7 +514,7 @@ func TestJobGrantNamesOnlyItsOwnMainRun(t *testing.T) {
 		if g := df.served(t, job, run, i+1); g.Run != nil {
 			t.Errorf("%s: guarded to run %+v", c.name, g.Run)
 		}
-		df.applied(t, df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-%d", job)))
+		df.applied(t, df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-a1-%d", job)))
 		if all, _ := df.issued(); len(all) != 0 || df.marked() {
 			t.Fatalf("%s: minted %+v, box secrets %v", c.name, all, df.boxSecrets())
 		}
@@ -546,7 +546,7 @@ func TestJobGrantNamesOnlyItsOwnMainRun(t *testing.T) {
 			t.Fatalf("%s: guard %+v, want run %d", c.name, g, run)
 		}
 		before, _ := df.issued()
-		df.deliver(t, "workflow_job", df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-%d", job)))
+		df.deliver(t, "workflow_job", df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-a1-%d", job)))
 		eventually(t, c.name+": its token", func() bool { all, _ := df.issued(); return len(all) == len(before)+1 })
 		df.applied(t, jobEvent("completed", job, run, "acme/app", true, "self-hosted", "sengi"))
 	}
@@ -568,7 +568,7 @@ func TestJobGrantFailsClosed(t *testing.T) {
 			t.Fatalf("job %d's guard: %+v", job, g)
 		}
 		df.set(func(d *doorGitHub) { d.fail[what] = true })
-		df.applied(t, df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-%d", job)))
+		df.applied(t, df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-a1-%d", job)))
 		df.set(func(d *doorGitHub) { d.fail[what] = false })
 		if all, _ := df.issued(); len(all) != 0 || df.marked() {
 			t.Fatalf("GitHub failing the %s: minted %+v, box secrets %v", what, all, df.boxSecrets())
@@ -605,7 +605,7 @@ func TestJobGrantFailsClosed(t *testing.T) {
 	})
 	n++
 	df.served(t, 7205, 724, n)
-	df.deliver(t, "workflow_job", df.startOn(7205, 724, "acme/app", "potluck-7205"))
+	df.deliver(t, "workflow_job", df.startOn(7205, 724, "acme/app", "potluck-a1-7205"))
 	eventually(t, "the first token revoked", func() bool { all, rev := df.issued(); return len(all) == 1 && len(rev) == 1 })
 	time.Sleep(300 * time.Millisecond)
 	all, _ := df.issued()
@@ -646,14 +646,14 @@ func TestJobGrantSwapWithinARun(t *testing.T) {
 	})
 	df.served(t, 7301, 730, 1)
 	df.served(t, 7302, 730, 2)
-	df.applied(t, df.startOn(7302, 730, "acme/app", "potluck-7301")) // B takes A's runner
+	df.applied(t, df.startOn(7302, 730, "acme/app", "potluck-a1-7301")) // B takes A's runner
 	eventually(t, "B's token in A's box", df.marked)
 	all, _ := df.issued()
 	if len(all) != 1 || len(df.boxWrites()) != 1 {
 		t.Fatalf("B on A's runner: issued %+v, writes %v; want one token, one box", all, df.boxWrites())
 	}
 	inA := all[0].token
-	df.applied(t, df.startOn(7301, 730, "acme/app", "potluck-7302")) // A takes B's runner
+	df.applied(t, df.startOn(7301, 730, "acme/app", "potluck-a1-7302")) // A takes B's runner
 	eventually(t, "A's token and the marker in B's box", func() bool {
 		all, _ := df.issued()
 		w := df.boxWrites()
@@ -693,7 +693,7 @@ func TestJobGrantSwapWithinARun(t *testing.T) {
 	// to its run (733), and holds its own token under that run's marker.
 	df.served(t, 7303, 732, 3)
 	df.served(t, 7304, 733, 4)
-	df.applied(t, df.startOn(7304, 733, "acme/app", "potluck-7303"))
+	df.applied(t, df.startOn(7304, 733, "acme/app", "potluck-a1-7303"))
 	want := "733 acme/app/.github/workflows/x.yml@refs/heads/main refs/heads/main"
 	eventually(t, "7304's token and its run's re-guard marker in 7303's box", func() bool {
 		all, _ := df.issued()
@@ -719,7 +719,7 @@ func TestNoIssuerServesAsBefore(t *testing.T) {
 	if string(b) != `{"repo":"acme/app","events":["push","pull_request","workflow_dispatch","schedule","merge_group","release","repository_dispatch"]}` {
 		t.Errorf("the guard: %s", b)
 	}
-	df.applied(t, df.startOn(7401, 740, "acme/app", "potluck-7401"))
+	df.applied(t, df.startOn(7401, 740, "acme/app", "potluck-a1-7401"))
 	c, tg := df.asked()
 	if all, _ := df.issued(); len(all) != 0 || len(df.boxSecrets()) != 0 || c != 0 || tg != 0 {
 		t.Fatalf("with no issuer: minted %+v, box secrets %v, %d compares, %d tag reads", all, df.boxSecrets(), c, tg)
@@ -736,7 +736,7 @@ func TestJobGrantCompletedWhileIssuing(t *testing.T) {
 		d.gate, d.gated = gate, gated
 	})
 	df.served(t, 7501, 750, 1)
-	df.deliver(t, "workflow_job", df.startOn(7501, 750, "acme/app", "potluck-7501"))
+	df.deliver(t, "workflow_job", df.startOn(7501, 750, "acme/app", "potluck-a1-7501"))
 	select {
 	case <-gated:
 	case <-time.After(60 * time.Second):
@@ -827,7 +827,7 @@ func TestJobGrantNeedsReview(t *testing.T) {
 		if g := df.served(t, job, run, i+1); g.Run != nil {
 			t.Errorf("%s: guarded to run %+v", c.name, g.Run)
 		}
-		df.applied(t, df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-%d", job)))
+		df.applied(t, df.startOn(job, run, "acme/app", fmt.Sprintf("potluck-a1-%d", job)))
 		if all, _ := df.issued(); len(all) != 0 || df.marked() {
 			t.Fatalf("%s: minted %+v, box secrets %v", c.name, all, df.boxSecrets())
 		}
@@ -843,7 +843,7 @@ func TestJobGrantNeedsReview(t *testing.T) {
 		t.Fatalf("a reviewed, pinned run: guard %+v", g)
 	}
 	df.ready(t, 1)
-	df.deliver(t, "workflow_job", df.startOn(7901, 790, "acme/app", "potluck-7901"))
+	df.deliver(t, "workflow_job", df.startOn(7901, 790, "acme/app", "potluck-a1-7901"))
 	eventually(t, "the marker", df.marked)
 	df.gh.mu.Lock()
 	misused := slices.Clone(df.gh.misused)
@@ -865,10 +865,10 @@ func TestJobGrantRestart(t *testing.T) {
 			df.set(func(d *doorGitHub) { d.runs[770] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 			df.served(t, 7701, 770, 1)
 			df.ready(t, 1)
-			df.deliver(t, "workflow_job", df.startOn(7701, 770, "acme/app", "potluck-7701"))
+			df.deliver(t, "workflow_job", df.startOn(7701, 770, "acme/app", "potluck-a1-7701"))
 			eventually(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(context.Background(), 7701) })
 			df.gh.mu.Lock()
-			df.gh.runnerOf[7701], df.gh.jobRun[7701] = "potluck-7701", 770
+			df.gh.runnerOf[7701], df.gh.jobRun[7701] = "potluck-a1-7701", 770
 			df.gh.jobDone[7701] = completed // no webhook: the daemon is down
 			df.gh.mu.Unlock()
 			df.restart(t)
@@ -895,7 +895,7 @@ func TestJobGrantNoMarkerWhenTheRowCannotBeRecordedIssued(t *testing.T) {
 	df := newDoorFixture(t, true, grantGH)
 	df.set(func(d *doorGitHub) { d.runs[760] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 7601, 760, 1)
-	df.deliver(t, "workflow_job", df.startOn(7601, 760, "acme/app", "potluck-7601"))
+	df.deliver(t, "workflow_job", df.startOn(7601, 760, "acme/app", "potluck-a1-7601"))
 	eventually(t, "the token revoked", func() bool { all, rev := df.issued(); return len(all) == 1 && len(rev) == 1 })
 	time.Sleep(300 * time.Millisecond)
 	if df.marked() {
@@ -914,7 +914,7 @@ func TestJobGrantRecordIssuedRetriesWhenBusy(t *testing.T) {
 	df := newDoorFixture(t, true, grantGH)
 	df.set(func(d *doorGitHub) { d.runs[770] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 7701, 770, 1)
-	df.deliver(t, "workflow_job", df.startOn(7701, 770, "acme/app", "potluck-7701"))
+	df.deliver(t, "workflow_job", df.startOn(7701, 770, "acme/app", "potluck-a1-7701"))
 	eventually(t, "the marker", df.marked)
 	if all, rev := df.issued(); len(all) != 1 || len(rev) != 0 || tries() != 3 {
 		t.Fatalf("issued %+v, revoked %v, %d tries; want one live token after 3 tries", all, rev, tries())

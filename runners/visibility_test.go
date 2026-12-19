@@ -76,7 +76,7 @@ func TestNoOpenGuardOnADriverThatCannotCheckPrivate(t *testing.T) {
 	if b, _ := os.ReadFile(f.seen); strings.Contains(string(b), "open_if_private") || !strings.Contains(string(b), strictGuard) {
 		t.Fatalf("a runner on a driver without github-jit-guard-private got an open guard: %s", b)
 	}
-	f.deliver(t, "workflow_job", startEvent(9102, 912, "acme/app", "potluck-9101"))
+	f.deliver(t, "workflow_job", startEvent(9102, 912, "acme/app", "potluck-a1-9101"))
 	// Where the guard is open the fork's job is a swap, recorded running on
 	// the runner with no new mint (TestForkJobRunsOnOwnBranchRunnerWhileForksAreServed);
 	// here the box stops it, and the own branch's job gets a runner again.

@@ -1854,8 +1854,10 @@ Serving one:
 - The broker mints a JIT config on the job's repository (repo-level for an organization installation too: an org
   runner sits in a runner group every repo of the org may use, so a refused job of another repo with the same labels
   could take it), with the job's labels.
-- The runner is named `potluck-<job id>` (runners named `zm-<job id>` before the rename are still cleaned up and
-  adopted).
+- The runner is named `potluck-a<app id>-<job id>`, the broker's App id in the name (`runners/runnername.go`), so
+  two brokers serving one repository never mint the same name (see Two brokers, one repository). Runners named
+  before the App id was in the name, `potluck-<job id>` and `zm-<job id>` (before the rename), are still cleaned up
+  and adopted; a runner with another App's id is never this broker's.
 - It acquires a box placed as below, with request id `gh-<job id>`, `ttl_s` `job_ttl_s` (default 3600), that
   `jit_config`, and a `jit_guard` of the job's repository with the trusted events above. A runner minted while
   `allow_fork_prs` serves its repository (GitHub says it is private, just before the mint) on a box whose driver
@@ -1893,7 +1895,7 @@ Serving one:
   retire's read of the runner (not busy) and its deletion keeps it (GitHub refuses to delete a busy runner): the
   retire is tried again, finds it busy, and leaves it to the decision at the job's start. A runner
   minted before this was recorded counts as open.
-- A job's k-th runner (a refused box, a takeover, a lost box) is `potluck-<job id>-<k>` with request id
+- A job's k-th runner (a refused box, a takeover, a lost box) is `potluck-a<app id>-<job id>-<k>` with request id
   `gh-<job id>-<k>`.
 
 Placement:
@@ -2005,7 +2007,7 @@ Other runs taking the runner:
   run, passes.
 - `in_progress` is checked against the same rules: a runner of a serving job taken by a job they refuse (or cannot
   check) has its box released and the runner deleted at once, and its job is served again in the serve lane while
-  GitHub still has it waiting (runner `potluck-<job id>-<n>`, request id `gh-<job id>-<n>`, 3 serves at
+  GitHub still has it waiting (runner `potluck-a<app id>-<job id>-<n>`, request id `gh-<job id>-<n>`, 3 serves at
   once, then one every 10 minutes). A job they would serve taking it is a swap, and uses up none of them: a taker
   with no box of its own carries the box it took from then on (its lease follows the taker's time limit), and the
   job the runner was minted for, while GitHub still has it queued, is served again at once, as soon as a slot is
@@ -2047,11 +2049,39 @@ Tokens and sweeps:
   GitHub has nothing narrower), `actions` write for a re-run. There is no exception: the broker never mints a token
   for a whole installation (the App's client refuses one with no repository). `members` read is used only by a linking person's user token, never in an installation token.
 - Every 5 minutes a sweep releases boxes whose job ended without a delivery and deletes idle runners named
-  `potluck-<digits>[-<n>]` or `zm-<digits>[-<n>]` that no live job holds. While `allow_fork_prs` is off it also
+  `potluck-a<app id>-<digits>[-<n>]` (this App's), `potluck-<digits>[-<n>]` or `zm-<digits>[-<n>]` that no live job
+  holds and that its record says it minted. It also stands down a job GitHub has running on a runner that is not
+  this broker's, for which no `in_progress` came (Two brokers, one repository). While `allow_fork_prs` is off it also
   queues the retire of idle runners that served forks, if any are left (see Serving one).
 - Registration, deregistration and the sweep never run on a host.
 - When the daemon stops, the broker revokes its cached installation tokens (`DELETE /installation/token`) instead
   of leaving them to lapse within the hour. A crash leaves them to lapse.
+
+### Two brokers, one repository
+
+Two pool machines (one per owner's Mac, say) may each run a broker for the same repository and the same label, so
+either one alone serves its jobs and, with both off, jobs wait in GitHub's queue until the first one is back. Each
+broker has its own App, its own pool and its own boxes; they share nothing.
+
+- One App, one broker: a broker's runners carry its App id (`potluck-a<app id>-<job>`), and that is how each tells
+  its runners from the other's. Two brokers sharing one App's key would mint the same names and take each other's
+  runners for their own: do not do that.
+- Both brokers mint a runner and boot a box for every job. GitHub starts the job on one runner; the other broker
+  hears `in_progress` naming a runner that is not its own and stands down (`runners/elsewhere.go`): it deletes its
+  idle runner first, then releases its box, and the job's record says `GitHub gave it to another runner, <name>:
+  box released`. If GitHub refuses the delete because it has just given that runner to another queued job of the
+  repository, the box is kept for that job (a swap, as above). A box still booting is released as it comes up. A
+  broker that polls (no `public_url`) stands down within its poll: the poll stores an `in_progress` on another
+  runner for a job it still waits for with a box. The sweep is the backstop. Each stand-down logs one line
+  (`job N started on another broker's runner X: box released`), so the duplicate boots can be counted.
+- The cost: with both machines up and idle, each job boots one box on the losing machine, released once the job
+  has started on the other. Under load nothing is wasted: GitHub gives any idle runner to any queued job of the
+  repository with its labels.
+- Keep the two brokers' rules the same: the same label, the same connected repositories, the same
+  `allow_fork_prs`. A fork's job may take the runner of the stricter broker and be stopped there.
+- Each broker places only on its own pool. Do not make one machine a host in the other's pool.
+- Both machines run a build with the App id in runner names before the second broker serves the repository: an
+  older broker's untagged `potluck-<job>` runner still looks like the newer broker's own.
 
 ### The App
 

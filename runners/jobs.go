@@ -28,12 +28,6 @@ var (
 	sigRe      = regexp.MustCompile(`^sha256=[0-9a-f]{64}$`)
 	deliveryRe = regexp.MustCompile(`^[A-Za-z0-9-]{1,100}$`)
 	sizeRe     = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,31}$`)
-	// ourRunner is what launch names a runner: potluck-<job>[-<n>], or
-	// zm-<job>[-<n>] for one named before the rename's step 2 (still cleaned
-	// up, adopted and told apart from others' runners).
-	ourRunner = regexp.MustCompile(`^(potluck|zm)-([0-9]+)(?:-([0-9]+))?$`)
-	// runnerPrefix starts the name of a runner launch makes.
-	runnerPrefix = "potluck-"
 	// trustedEvents start runs only someone who can push (or GitHub itself)
 	// can cause; a pull_request run is from the repository itself once the
 	// fork check passed.
@@ -474,7 +468,7 @@ func (s *Service) try(ctx context.Context, l link, d delivery, w want, again boo
 			return s.lostEnded(ctx, d.Job.ID, gj.RunID, gj.RunAttempt, gj.Conclusion)
 		case gj.Status == "in_progress" && again:
 			return s.upsert(ctx, d, jobDone, "GitHub has it running elsewhere: not served again", toServe...)
-		case gj.Status == "in_progress" && gj.RunnerName != "" && !ourRunner.MatchString(gj.RunnerName):
+		case gj.Status == "in_progress" && gj.RunnerName != "" && !s.ours(gj.RunnerName):
 			return s.upsert(ctx, d, jobDone, "GitHub gave it to another runner, "+placement.Quote(gj.RunnerName), toServe...)
 		}
 		if _, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET checked = ? WHERE job = ?`, s.now().Unix(), d.Job.ID); err != nil {
@@ -590,10 +584,7 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 			return false, "", err
 		}
 	}
-	name, key := runnerPrefix+itoa(d.Job.ID), "gh-"+itoa(d.Job.ID)
-	if n > 1 {
-		name, key = name+"-"+strconv.Itoa(n), key+"-"+strconv.Itoa(n)
-	}
+	name, key := s.runnerName(d.Job.ID, n)
 	if _, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET runner = ? WHERE job = ?`, name, d.Job.ID); err != nil {
 		return false, "", err
 	}
@@ -827,8 +818,11 @@ func scopeOf(repo string) ghapp.Scope { return ghapp.Scope{Repo: repo} }
 // on its own record too.
 func (s *Service) started(ctx context.Context, d delivery) error {
 	name := d.Job.RunnerName
-	if !ourRunner.MatchString(name) {
-		return nil
+	if !s.ours(name) {
+		if name == "" {
+			return nil
+		}
+		return s.ranElsewhere(ctx, d.Job.ID, name) // another broker's runner took it: ours stands down
 	}
 	var owner int64
 	var taken string
@@ -1374,6 +1368,16 @@ func (s *Service) Sweep(ctx context.Context) {
 			}
 			_ = s.githubEnded(ctx, on, gj.Conclusion, gj.RunnerName)
 		case j.handle != "":
+			if !j.started && gj.Status == "in_progress" && gj.RunnerName != "" && !s.ours(gj.RunnerName) {
+				// Its in_progress never stood it down (a backstop): another
+				// broker's runner has it, so this box serves nothing.
+				if s.ranElsewhere(ctx, j.id, gj.RunnerName) != nil {
+					continue
+				}
+				if j, err = s.job(ctx, j.id); err != nil || j.state != jobServing {
+					continue // stood down; else another job took its runner: renewed below
+				}
+			}
 			if !j.started && gj.Status == "in_progress" && gj.RunnerName == j.runner {
 				if s.startRuntime(ctx, j.id, on, &gj) != nil {
 					continue
@@ -1446,7 +1450,7 @@ func (s *Service) sweepOrphans(ctx context.Context, cl *ghapp.Client, held map[s
 		}
 		done[key] = true
 		for _, r := range rs {
-			if held[r.Name] || r.Busy || !ourRunner.MatchString(r.Name) {
+			if held[r.Name] || r.Busy || !s.ours(r.Name) {
 				continue // a runner someone else named potluck-something or zm-something is not ours
 			}
 			updated, ours, err := s.mintedRunner(ctx, x.inst, x.repo, r.Name)
@@ -1469,19 +1473,9 @@ func (s *Service) sweepOrphans(ctx context.Context, cl *ghapp.Client, held map[s
 // that job is for the same installation and repository, and k (1 without a
 // suffix) is at most the record's mints. updated is the record's.
 func (s *Service) mintedRunner(ctx context.Context, inst int64, repo, name string) (updated int64, ok bool, err error) {
-	m := ourRunner.FindStringSubmatch(name)
-	if m == nil {
+	job, k, ok := s.parseRunner(name)
+	if !ok {
 		return 0, false, nil
-	}
-	job, err := strconv.ParseInt(m[2], 10, 64)
-	if err != nil {
-		return 0, false, nil
-	}
-	k := int64(1)
-	if m[3] != "" {
-		if k, err = strconv.ParseInt(m[3], 10, 64); err != nil {
-			return 0, false, nil
-		}
 	}
 	var mints int64
 	err = s.db().QueryRowContext(ctx, `SELECT updated, mints FROM runners_jobs WHERE job = ? AND installation = ? AND repo = ? COLLATE NOCASE`,

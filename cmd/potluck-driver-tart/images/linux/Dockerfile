@@ -13,7 +13,7 @@
 # dockerd-rootless.sh) of the same version as the base's dockerd, pinned by SHA-256, plus zm-dockerd, which
 # starts it. Bump DOCKER_VERSION and both sums with the base:
 # https://download.docker.com/linux/static/stable/<x86_64|aarch64>/docker-rootless-extras-<version>.tgz
-ARG BASE=ghcr.io/actions/actions-runner:2.338.2@sha256:759a1d94a15b05941aba5196974ff43fe15b4cbba29b694b35cbc32a1166b232
+ARG BASE=ghcr.io/actions/actions-runner:2.339.1@sha256:c42d2486c3e48af611257202bf1616cceaa916d5b56d5a1c84a5a138d206e84f
 # Ubuntu's uidmap is built without capability support. Its setuid helpers
 # become UID 0 and cannot administer a runner-owned child user namespace
 # without outer SYS_ADMIN. Build the same patched source with libcap headers:
@@ -22,10 +22,10 @@ ARG BASE=ghcr.io/actions/actions-runner:2.338.2@sha256:759a1d94a15b05941aba51969
 FROM ${BASE} AS native-idmap
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
-ARG SHADOW_SOURCE=4.13+dfsg1-4ubuntu3.2
-ARG SHADOW_DSC_SHA256=0be17fd044f3e23f714a5b286a04bd040f246af1ac32fcc406b63756baa9c368
+ARG SHADOW_SOURCE=4.13+dfsg1-4ubuntu3.4
+ARG SHADOW_DSC_SHA256=af867a3073bf2856e8c9d9c5be1f53f444bf2a72117711a269661f4d32d015b3
 ARG SHADOW_ORIG_SHA256=a8bb3a2aceff1cbe39d0f50687dcc1d7e7be0516a9d954d8e2eedb93f5906207
-ARG SHADOW_PATCHES_SHA256=ff01a3e94111ca8c4dca097ebe54edbee912cbdeba042c214bfa4c34e7839f61
+ARG SHADOW_PATCHES_SHA256=b7b59da285be1fe59bfee4783735fa7c549f9313fc7debe2b79dc34c1e1fdc0a
 RUN apt-get update \
   && apt-get install -y --no-install-recommends gcc make dpkg-dev libcap-dev libcrypt-dev autoconf automake libtool gettext curl ca-certificates binutils \
   && rm -rf /var/lib/apt/lists/*
@@ -49,9 +49,9 @@ RUN mkdir /tmp/idmap && cd /tmp/idmap \
      done
 FROM ${BASE}
 ARG TARGETARCH
-ARG DOCKER_VERSION=29.9.2
-ARG ROOTLESS_SHA256_AMD64=f2663b230a7afc13dea88fc589685331d01f5f3fc458b92ab40e2388db452ed2
-ARG ROOTLESS_SHA256_ARM64=6b7da07c75eee49353657fdc3b9d7e8f4abe44bdd3fd735eaa8e1b0bc3fbc797
+ARG DOCKER_VERSION=29.10.2
+ARG ROOTLESS_SHA256_AMD64=6d5c1ca19b94d47a7fe07af0156fb1a228728880d2a45baaa013afa39bf2d200
+ARG ROOTLESS_SHA256_ARM64=9cdadfde2a77c27308ed06d0b610e9ddaf8b21449cb38f99f674020de91fc932
 USER root
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update \

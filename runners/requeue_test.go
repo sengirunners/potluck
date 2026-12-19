@@ -142,12 +142,12 @@ func TestBoxTakenBackMidJobIsRerun(t *testing.T) {
 		})
 	}
 	for _, s := range first {
-		runner := fmt.Sprintf("potluck-%d", s.job)
+		runner := fmt.Sprintf("potluck-a1-%d", s.job)
 		switch s.job { // run 303's two jobs each take the other's runner
 		case 9106:
-			runner = "potluck-9107"
+			runner = "potluck-a1-9107"
 		case 9107:
-			runner = "potluck-9106"
+			runner = "potluck-a1-9106"
 		}
 		f.started(t, s.job, s.run, s.repo, runner)
 	}
@@ -234,7 +234,7 @@ func TestBoxTakenBackMidJobIsRerun(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.deliver(t, "workflow_job", jobEvent("queued", 9111, 300, "acme/app", true, "pool:sb"))
 	eventually(t, "attempt 2 on box b", func() bool { return f.liveOn(t, "b") == 1 })
-	f.started(t, 9111, 300, "acme/app", "potluck-9111")
+	f.started(t, 9111, 300, "acme/app", "potluck-a1-9111")
 	eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
 
 	// Boxes b, c and h are taken back.
@@ -314,10 +314,10 @@ func TestUnlistedHostDoesNotLoseARunningJob(t *testing.T) {
 	f.svc.HostGrace = 0
 	f.serveOn(t, 9201, 400, "a")
 	f.serveOn(t, 9202, 401, "b")
-	f.started(t, 9201, 400, "acme/app", "potluck-9201")
+	f.started(t, 9201, 400, "acme/app", "potluck-a1-9201")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock() // 9202 runs too, as GitHub has it; its in_progress is still on its way
-	f.gh.runnerOf[9202], f.gh.jobRun[9202] = "potluck-9202", 401
+	f.gh.runnerOf[9202], f.gh.jobRun[9202] = "potluck-a1-9202", 401
 	f.gh.mu.Unlock()
 	f.svc.HideTargets("a", "b")
 	for range 3 {
@@ -384,8 +384,8 @@ func TestTwoLostJobsOfARunAreRerunTogether(t *testing.T) {
 	ctx := context.Background()
 	f.serveOn(t, 9301, 500, "a")
 	f.serveOn(t, 9302, 500, "b")
-	f.started(t, 9301, 500, "acme/app", "potluck-9301")
-	f.started(t, 9302, 500, "acme/app", "potluck-9302")
+	f.started(t, 9301, 500, "acme/app", "potluck-a1-9301")
+	f.started(t, 9302, 500, "acme/app", "potluck-a1-9302")
 	eventually(t, "the starts applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9301)
 	f.takeBack(t, 9302)
@@ -444,7 +444,7 @@ func TestCancelledRunIsNotRerun(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9401, 600, "a")
-	f.started(t, 9401, 600, "acme/app", "potluck-9401")
+	f.started(t, 9401, 600, "acme/app", "potluck-a1-9401")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9401)
 	eventually(t, "the loss recorded", func() bool { f.svc.Watch(ctx); return f.jobs(t)[9401].State == "lost" })
@@ -467,7 +467,7 @@ func TestLostJobOfADisconnectedRepositoryIsNotRerun(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9501, 610, "a")
-	f.started(t, 9501, 610, "acme/app", "potluck-9501")
+	f.started(t, 9501, 610, "acme/app", "potluck-a1-9501")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9501)
 	eventually(t, "the loss recorded", func() bool { f.svc.Watch(ctx); return f.jobs(t)[9501].State == "lost" })
@@ -493,8 +493,8 @@ func TestSwappedJobEndingReleasesTheBoxItRanOn(t *testing.T) {
 	ctx := context.Background()
 	f.serveOn(t, 9501, 700, "a")
 	f.serveOn(t, 9502, 700, "b")
-	f.started(t, 9501, 700, "acme/app", "potluck-9502") // 9501 runs on box b
-	f.started(t, 9502, 700, "acme/app", "potluck-9501") // 9502 runs on box a
+	f.started(t, 9501, 700, "acme/app", "potluck-a1-9502") // 9501 runs on box b
+	f.started(t, 9502, 700, "acme/app", "potluck-a1-9501") // 9502 runs on box a
 	eventually(t, "the starts applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
 	f.gh.jobDone[9501] = true
@@ -530,7 +530,7 @@ func TestReservedRowForgetsWhoRanOnItsOldRunner(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.serveOn(t, 9601, 800, "a")
 	f.serveOn(t, 9602, 800, "b")
-	f.started(t, 9601, 800, "acme/app", "potluck-9602") // 9601 runs on box b; 9602 stays queued
+	f.started(t, 9601, 800, "acme/app", "potluck-a1-9602") // 9601 runs on box b; 9602 stays queued
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
 	f.gh.jobDone[9601] = true
@@ -538,7 +538,7 @@ func TestReservedRowForgetsWhoRanOnItsOldRunner(t *testing.T) {
 	f.deliver(t, "workflow_job", endEvent(9601, 800, "acme/app", "success", 1, "pool:sa"))
 	served := func() bool {
 		j := f.jobs(t)[9602]
-		return j.State == "serving" && j.Runner == "potluck-9602-2" && f.liveOn(t, "b") == 1 && f.svc.Undone(ctx) == 0
+		return j.State == "serving" && j.Runner == "potluck-a1-9602-2" && f.liveOn(t, "b") == 1 && f.svc.Undone(ctx) == 0
 	}
 	eventually(t, "9602 served again on a new runner", served)
 	f.svc.Sweep(ctx)
@@ -547,7 +547,7 @@ func TestReservedRowForgetsWhoRanOnItsOldRunner(t *testing.T) {
 	f.svc.Sweep(ctx)
 	time.Sleep(300 * time.Millisecond)
 	if !served() {
-		t.Errorf("job 9602 after the sweeps: %+v, %d box(es) on b, minted %v; want it still serving on potluck-9602-2",
+		t.Errorf("job 9602 after the sweeps: %+v, %d box(es) on b, minted %v; want it still serving on potluck-a1-9602-2",
 			f.jobs(t)[9602], f.liveOn(t, "b"), f.minted())
 	}
 }
@@ -567,8 +567,8 @@ func TestBoxThatEndedByItselfIsNotALoss(t *testing.T) {
 	f.serveOn(t, 9501, 500, "a")
 	f.serveOn(t, 9502, 501, "b")
 	f.serveOn(t, 9503, 502, "c")
-	f.started(t, 9501, 500, "acme/app", "potluck-9501")
-	f.started(t, 9502, 501, "acme/app", "potluck-9502")
+	f.started(t, 9501, 500, "acme/app", "potluck-a1-9501")
+	f.started(t, 9502, 501, "acme/app", "potluck-a1-9502")
 	eventually(t, "the starts applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
 	f.gh.jobDone[9502], f.gh.conclusion[9502] = true, "failure"
@@ -584,7 +584,7 @@ func TestBoxThatEndedByItselfIsNotALoss(t *testing.T) {
 	f.svc.Watch(ctx)
 	eventually(t, "9503, not started, served again", func() bool {
 		j := f.jobs(t)[9503]
-		return j.State == "serving" && j.Runner == "potluck-9503-2" && f.svc.Undone(ctx) == 0
+		return j.State == "serving" && j.Runner == "potluck-a1-9503-2" && f.svc.Undone(ctx) == 0
 	})
 	delete(ended, "c") // its new box
 	for range 2 {
@@ -625,7 +625,7 @@ func TestHostOutOfItsProjectDoesNotLoseARunningJob(t *testing.T) {
 	f := pinned(t, "a")
 	ctx := context.Background()
 	f.serveOn(t, 9601, 600, "a")
-	f.started(t, 9601, 600, "acme/app", "potluck-9601")
+	f.started(t, 9601, 600, "acme/app", "potluck-a1-9601")
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.svc.AnswerStatus(func(string, computeapi.RunTargetHandle, error) (computeapi.RunTargetHandle, error) {
 		return computeapi.RunTargetHandle{}, api.Errorf(api.CodeNotFound, "this machine is not in that project")
@@ -673,7 +673,7 @@ func TestBoxTheSweepMarkedLostIsServedAgain(t *testing.T) {
 	for range 3 {
 		f.svc.Watch(ctx)
 	}
-	if j := f.jobs(t)[9701]; j.State != "serving" || j.Runner != "potluck-9701" {
+	if j := f.jobs(t)[9701]; j.State != "serving" || j.Runner != "potluck-a1-9701" {
 		t.Fatalf("job 9701 while its host could not say: %+v", j)
 	}
 	swept = true
@@ -681,6 +681,6 @@ func TestBoxTheSweepMarkedLostIsServedAgain(t *testing.T) {
 	f.svc.AnswerStatus(nil)
 	eventually(t, "9701 served again", func() bool {
 		j := f.jobs(t)[9701]
-		return j.State == "serving" && j.Runner == "potluck-9701-2" && f.svc.Undone(ctx) == 0
+		return j.State == "serving" && j.Runner == "potluck-a1-9701-2" && f.svc.Undone(ctx) == 0
 	})
 }

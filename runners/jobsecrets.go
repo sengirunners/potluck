@@ -1073,11 +1073,10 @@ func (s *Service) reserveOwner(ctx context.Context, owner, taker int64, runner s
 // to job's own run (a swap within the run), or to no run for a job no grant
 // names, is not.
 func (s *Service) endedOnGuardedBox(ctx context.Context, installation int64, repo string, job, run int64, attempt int, runner, conclusion string) error {
-	m := ourRunner.FindStringSubmatch(runner)
-	if m == nil || run == 0 {
+	minted, _, ok := s.parseRunner(runner) // the job it was minted for
+	if !ok || run == 0 {
 		return nil
 	}
-	minted, _ := strconv.ParseInt(m[2], 10, 64) // potluck-<job>[-<k>]: the job it was minted for
 	var owner, ownerRun int64
 	var open bool
 	err := s.db().QueryRowContext(ctx, `SELECT job, run, open_guard FROM runners_jobs WHERE installation = ? AND repo = ? COLLATE NOCASE AND (runner = ? OR job = ?)

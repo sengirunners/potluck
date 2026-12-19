@@ -56,10 +56,10 @@ func TestForkJobRunsOnOwnBranchRunnerWhileForksAreServed(t *testing.T) {
 			if b, _ := os.ReadFile(f.seen); !strings.Contains(string(b), openGuard) || strings.Contains(string(b), strictGuard) {
 				t.Fatalf("an own branch's runner while forks are served is not guarded by the repository alone: %s", b)
 			}
-			f.deliver(t, "workflow_job", startEvent(7302, 732, "acme/app", "potluck-7301"))
+			f.deliver(t, "workflow_job", startEvent(7302, 732, "acme/app", "potluck-a1-7301"))
 			eventually(t, "the taker carries the box", func() bool {
 				j := f.jobs(t)
-				return j[7302].State == "serving" && j[7302].Runner == "potluck-7301" && j[7301].State != "serving" && f.svc.Undone(ctx) == 0
+				return j[7302].State == "serving" && j[7302].Runner == "potluck-a1-7301" && j[7301].State != "serving" && f.svc.Undone(ctx) == 0
 			})
 			time.Sleep(200 * time.Millisecond)
 			if _, del := f.gh.snapshot(); len(del) != 0 || f.ready(t) != 1 || len(f.minted()) != 1 {
@@ -132,14 +132,14 @@ func TestOpenRunnersAreRetiredWhenForkServingStops(t *testing.T) {
 					f.deliver(t, "workflow_job", jobEvent("queued", 7403, 743, "acme/app", true, labels...))
 				}
 				// No job started on it: only the retire deletes it.
-				eventually(t, "retired", func() bool { _, del := f.gh.snapshot(); return slices.Contains(del, "potluck-7401") })
+				eventually(t, "retired", func() bool { _, del := f.gh.snapshot(); return slices.Contains(del, "potluck-a1-7401") })
 				// A public repository serves its own branches once its owner said yes.
 				if own && (!public || learned == "owner's yes") {
 					// The old box is released in the background: the new one's
 					// acquire is what shows it served again.
 					eventually(t, "served again, strictly", func() bool {
 						b, _ := os.ReadFile(f.seen)
-						return f.jobs(t)[7401].State == "serving" && f.ready(t) == 1 && slices.Contains(f.minted(), "potluck-7401-2") &&
+						return f.jobs(t)[7401].State == "serving" && f.ready(t) == 1 && slices.Contains(f.minted(), "potluck-a1-7401-2") &&
 							strings.Contains(string(b), strictGuard)
 					})
 				} else {
@@ -184,21 +184,21 @@ func TestRetireLeavesBusyRunners(t *testing.T) {
 				return j[7501].State == "serving" && j[7502].State == "serving" && f.ready(t) == 2 && f.svc.Undone(ctx) == 0
 			})
 			if busy == "started" {
-				f.deliver(t, "workflow_job", startEvent(7501, 751, "acme/app", "potluck-7501"))
+				f.deliver(t, "workflow_job", startEvent(7501, 751, "acme/app", "potluck-a1-7501"))
 				eventually(t, "started", func() bool { return f.svc.Undone(ctx) == 0 })
 			} else {
 				f.gh.mu.Lock()
-				f.gh.busy["potluck-7501"] = true
+				f.gh.busy["potluck-a1-7501"] = true
 				f.gh.mu.Unlock()
 			}
 			f.restart(t, func(c *config.Config) { c.File.Runners.AllowForkPRs = false })
 			eventually(t, "the idle one retired", func() bool {
 				_, del := f.gh.snapshot()
-				return slices.Equal(del, []string{"potluck-7502"}) && f.ready(t) == 1 && f.svc.Undone(ctx) == 0
+				return slices.Equal(del, []string{"potluck-a1-7502"}) && f.ready(t) == 1 && f.svc.Undone(ctx) == 0
 			})
 			time.Sleep(300 * time.Millisecond)
-			if _, del := f.gh.snapshot(); !slices.Equal(del, []string{"potluck-7502"}) || f.ready(t) != 1 || f.jobs(t)[7501].State != "serving" {
-				t.Fatalf("a busy runner after the switch went off: deleted %v, %d boxes, %+v; want potluck-7502 alone, 1, serving", del, f.ready(t), f.jobs(t)[7501])
+			if _, del := f.gh.snapshot(); !slices.Equal(del, []string{"potluck-a1-7502"}) || f.ready(t) != 1 || f.jobs(t)[7501].State != "serving" {
+				t.Fatalf("a busy runner after the switch went off: deleted %v, %d boxes, %+v; want potluck-a1-7502 alone, 1, serving", del, f.ready(t), f.jobs(t)[7501])
 			}
 			if busy == "started" {
 				f.gh.mu.Lock()
@@ -207,7 +207,7 @@ func TestRetireLeavesBusyRunners(t *testing.T) {
 				f.deliver(t, "workflow_job", jobEvent("completed", 7501, 751, "acme/app", true, labels...))
 				eventually(t, "released at its end", func() bool {
 					_, del := f.gh.snapshot()
-					return slices.Equal(del, []string{"potluck-7502", "potluck-7501"}) && f.ready(t) == 0 && f.jobs(t)[7501].State == "done"
+					return slices.Equal(del, []string{"potluck-a1-7502", "potluck-a1-7501"}) && f.ready(t) == 0 && f.jobs(t)[7501].State == "done"
 				})
 			}
 		})
@@ -243,12 +243,12 @@ func TestOpenRunnerIsDecidedAgainAtJobStart(t *testing.T) {
 					t.Fatalf("a fork's run's runner is not guarded by the repository alone: %s", b)
 				}
 				f.gh.mu.Lock()
-				f.gh.busy["potluck-7101"] = true // GitHub gave it the job: the retire leaves it, and GitHub refuses to delete it
+				f.gh.busy["potluck-a1-7101"] = true // GitHub gave it the job: the retire leaves it, and GitHub refuses to delete it
 				f.gh.mu.Unlock()
 				f.change(t, change)
 				switch who {
 				case "another fork's job":
-					f.deliver(t, "workflow_job", startEvent(7102, 712, "acme/app", "potluck-7101"))
+					f.deliver(t, "workflow_job", startEvent(7102, 712, "acme/app", "potluck-a1-7101"))
 					// Refused, its box released; job 7101, a fork's run too,
 					// is not served again.
 					eventually(t, "refused, its box released", func() bool {
@@ -256,18 +256,18 @@ func TestOpenRunnerIsDecidedAgainAtJobStart(t *testing.T) {
 						j := f.jobs(t)
 						return len(del) == 0 && f.ready(t) == 0 &&
 							j[7101].State == "ignored" && strings.Contains(j[7101].Why, why) &&
-							j[7102].State == "ignored" && strings.Contains(j[7102].Why, "refused when it started on runner potluck-7101 ("+why+")")
+							j[7102].State == "ignored" && strings.Contains(j[7102].Why, "refused when it started on runner potluck-a1-7101 ("+why+")")
 					})
 				case "its own job":
-					f.deliver(t, "workflow_job", startEvent(7101, 711, "acme/app", "potluck-7101"))
+					f.deliver(t, "workflow_job", startEvent(7101, 711, "acme/app", "potluck-a1-7101"))
 					eventually(t, "refused, its box released", func() bool {
 						_, del := f.gh.snapshot()
 						j := f.jobs(t)[7101]
 						return len(del) == 0 && f.ready(t) == 0 && j.State == "ignored" &&
-							strings.Contains(j.Why, "refused when it started on its runner potluck-7101 ("+why+")")
+							strings.Contains(j.Why, "refused when it started on its runner potluck-a1-7101 ("+why+")")
 					})
 				case "an own branch's job":
-					f.deliver(t, "workflow_job", startEvent(7103, 713, "acme/app", "potluck-7101"))
+					f.deliver(t, "workflow_job", startEvent(7103, 713, "acme/app", "potluck-a1-7101"))
 					eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
 					time.Sleep(200 * time.Millisecond)
 					if _, del := f.gh.snapshot(); len(del) != 0 || f.ready(t) != 1 {
@@ -275,7 +275,7 @@ func TestOpenRunnerIsDecidedAgainAtJobStart(t *testing.T) {
 					}
 					return
 				}
-				if m := f.minted(); !slices.Equal(m, []string{"potluck-7101"}) {
+				if m := f.minted(); !slices.Equal(m, []string{"potluck-a1-7101"}) {
 					t.Errorf("runners minted: %v", m)
 				}
 			})
@@ -314,13 +314,13 @@ func TestStrictRunnerTakenByForkJob(t *testing.T) {
 				f.deliver(t, "workflow_job", jobEvent("queued", 7602, 762, "acme/app", true, labels...))
 				eventuallyBox(t, "the fork's job served", func() bool { return f.jobs(t)[7602].State == "serving" && f.svc.Undone(ctx) == 0 })
 			}
-			f.deliver(t, "workflow_job", startEvent(7602, 762, "acme/app", "potluck-7601"))
+			f.deliver(t, "workflow_job", startEvent(7602, 762, "acme/app", "potluck-a1-7601"))
 			// Releasing 7601's box and serving it on a new one are driver
 			// processes: the wait ends at the test's deadline, not a fixed 10 s.
 			eventuallyBox(t, "stopped by the guard; 7601 served again", func() bool {
 				_, del := f.gh.snapshot()
 				j := f.jobs(t)
-				return slices.Contains(del, "potluck-7601") && slices.Contains(f.minted(), "potluck-7601-2") &&
+				return slices.Contains(del, "potluck-a1-7601") && slices.Contains(f.minted(), "potluck-a1-7601-2") &&
 					j[7601].State == "serving" && j[7602].State != "running" && f.svc.Undone(ctx) == 0
 			})
 		})
@@ -366,7 +366,7 @@ func TestOpenRunnerRefusesWhenGitHubDoesNotAnswer(t *testing.T) {
 			}
 			f.gh.mu.Unlock()
 			if own {
-				f.deliver(t, "workflow_job", startEvent(7201, 721, "acme/app", "potluck-7201"))
+				f.deliver(t, "workflow_job", startEvent(7201, 721, "acme/app", "potluck-a1-7201"))
 				eventually(t, "applied", func() bool { return f.svc.Undone(ctx) == 0 })
 				time.Sleep(200 * time.Millisecond)
 				if _, del := f.gh.snapshot(); len(del) != 0 || f.ready(t) != 1 || f.jobs(t)[7201].State != "serving" {
@@ -374,11 +374,11 @@ func TestOpenRunnerRefusesWhenGitHubDoesNotAnswer(t *testing.T) {
 				}
 				return
 			}
-			f.deliver(t, "workflow_job", startEvent(7202, 722, "acme/app", "potluck-7201"))
+			f.deliver(t, "workflow_job", startEvent(7202, 722, "acme/app", "potluck-a1-7201"))
 			if answer == "on the second try" {
 				eventually(t, "runs", func() bool {
 					j := f.jobs(t)[7202]
-					return j.State == "serving" && j.Runner == "potluck-7201" && f.svc.Undone(ctx) == 0
+					return j.State == "serving" && j.Runner == "potluck-a1-7201" && f.svc.Undone(ctx) == 0
 				})
 				if _, del := f.gh.snapshot(); len(del) != 0 || f.ready(t) != 1 {
 					t.Fatalf("let through on the second try: deleted %v, %d boxes; want none, 1", del, f.ready(t))
@@ -392,7 +392,7 @@ func TestOpenRunnerRefusesWhenGitHubDoesNotAnswer(t *testing.T) {
 			eventually(t, "refused, its box released", func() bool {
 				_, del := f.gh.snapshot()
 				j := f.jobs(t)[7202]
-				return slices.Equal(del, []string{"potluck-7201"}) && f.ready(t) == 0 &&
+				return slices.Equal(del, []string{"potluck-a1-7201"}) && f.ready(t) == 0 &&
 					j.State == "ignored" && strings.Contains(j.Why, want)
 			})
 			f.gh.mu.Lock()
@@ -463,11 +463,11 @@ func TestJobStartRetiresWhenRepositoryIsPublic(t *testing.T) {
 	f.gh.publicRepo["acme/app"] = true
 	f.gh.mu.Unlock()
 	// Its own job, refused, is not served again: no mint reads the repository.
-	f.deliver(t, "workflow_job", startEvent(7701, 771, "acme/app", "potluck-7701"))
+	f.deliver(t, "workflow_job", startEvent(7701, 771, "acme/app", "potluck-a1-7701"))
 	eventually(t, "both released", func() bool {
 		_, del := f.gh.snapshot()
 		j := f.jobs(t)
-		return slices.Contains(del, "potluck-7701") && slices.Contains(del, "potluck-7702") && f.ready(t) == 0 &&
+		return slices.Contains(del, "potluck-a1-7701") && slices.Contains(del, "potluck-a1-7702") && f.ready(t) == 0 &&
 			j[7701].State == "ignored" && j[7702].State == "ignored" && f.svc.Undone(ctx) == 0
 	})
 }
@@ -522,7 +522,7 @@ func TestSweepRetiresWhatADroppedRetireLeft(t *testing.T) {
 	f.svc.Sweep(ctx)
 	eventually(t, "retired by the sweep's retire", func() bool {
 		_, del := f.gh.snapshot()
-		return slices.Contains(del, "potluck-7801") && f.ready(t) == 0 && f.jobs(t)[7801].State == "ignored" && f.svc.Undone(ctx) == 0
+		return slices.Contains(del, "potluck-a1-7801") && f.ready(t) == 0 && f.jobs(t)[7801].State == "ignored" && f.svc.Undone(ctx) == 0
 	})
 }
 
@@ -549,7 +549,7 @@ func TestRetireQueuesAgainWhatItReleased(t *testing.T) {
 	reg := f.dm.Deps.Store.Registry()
 	eventually(t, "runner deleted, not queued again", func() bool {
 		_, del := f.gh.snapshot()
-		return slices.Contains(del, "potluck-7901") && f.runnerLists() >= 2
+		return slices.Contains(del, "potluck-a1-7901") && f.runnerLists() >= 2
 	})
 	if j := f.jobs(t)[7901]; j.State != "serving" {
 		t.Fatalf("a retire whose requeue failed ended the serve: %+v", j)
@@ -559,7 +559,7 @@ func TestRetireQueuesAgainWhatItReleased(t *testing.T) {
 	}
 	eventually(t, "served again", func() bool {
 		j := f.jobs(t)[7901]
-		return j.State == "serving" && slices.Contains(f.minted(), "potluck-7901-2") && f.svc.Undone(ctx) == 0
+		return j.State == "serving" && slices.Contains(f.minted(), "potluck-a1-7901-2") && f.svc.Undone(ctx) == 0
 	})
 }
 
@@ -579,7 +579,7 @@ func TestBusyRunnerIsListedOnce(t *testing.T) {
 	f.deliver(t, "workflow_job", jobEvent("queued", 8001, 801, "acme/app", true, labels...))
 	eventually(t, "served", func() bool { return f.jobs(t)[8001].State == "serving" && f.svc.Undone(ctx) == 0 })
 	f.gh.mu.Lock()
-	f.gh.busy["potluck-8001"] = true
+	f.gh.busy["potluck-a1-8001"] = true
 	f.gh.publicRepo["acme/app"] = true
 	f.gh.mu.Unlock()
 	before := f.runnerLists()
@@ -646,7 +646,7 @@ func TestRetireGoesOnPastAFailingJob(t *testing.T) {
 			f.restart(t, func(c *config.Config) { c.File.Runners.AllowForkPRs = false })
 			eventuallyBox(t, "acme/lib's runner retired", func() bool {
 				_, del := f.gh.snapshot()
-				return slices.Contains(del, "potluck-7602") && f.jobs(t)[7602].State == "ignored"
+				return slices.Contains(del, "potluck-a1-7602") && f.jobs(t)[7602].State == "ignored"
 			})
 			if answer != "502" {
 				eventuallyBox(t, "acme/app's box released", func() bool {
@@ -671,7 +671,7 @@ func TestBusyAnswerExpiresAtTheSweep(t *testing.T) {
 	f.gh.mu.Lock()
 	f.gh.forks[771] = true
 	f.gh.status[7701] = "queued"
-	f.gh.busy["potluck-7701"] = true
+	f.gh.busy["potluck-a1-7701"] = true
 	f.gh.mu.Unlock()
 	f.deliver(t, "workflow_job", jobEvent("queued", 7701, 771, "acme/app", true, "self-hosted", "sengi"))
 	eventually(t, "served", func() bool { return f.jobs(t)[7701].State == "serving" && f.svc.Undone(ctx) == 0 })
@@ -681,11 +681,11 @@ func TestBusyAnswerExpiresAtTheSweep(t *testing.T) {
 		t.Fatalf("a runner GitHub lists busy: deleted %v, %+v", del, f.jobs(t)[7701])
 	}
 	f.gh.mu.Lock()
-	delete(f.gh.busy, "potluck-7701")
+	delete(f.gh.busy, "potluck-a1-7701")
 	f.gh.mu.Unlock()
 	f.svc.Sweep(ctx)
 	eventuallyBox(t, "retired by the sweep's retire", func() bool {
 		_, del := f.gh.snapshot()
-		return slices.Contains(del, "potluck-7701") && f.ready(t) == 0 && f.jobs(t)[7701].State == "ignored" && f.svc.Undone(ctx) == 0
+		return slices.Contains(del, "potluck-a1-7701") && f.ready(t) == 0 && f.jobs(t)[7701].State == "ignored" && f.svc.Undone(ctx) == 0
 	})
 }

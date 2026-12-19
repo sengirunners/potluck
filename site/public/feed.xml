@@ -5,8 +5,120 @@
   <subtitle>Guides and notes on running GitHub Actions jobs and coding agents on your team's idle machines, from the people who make Potluck.</subtitle>
   <link rel="alternate" type="text/html" href="https://potluck.sh/blog"/>
   <link rel="self" type="application/atom+xml" href="https://potluck.sh/feed.xml"/>
-  <updated>2026-12-16T00:00:00Z</updated>
+  <updated>2026-12-19T00:00:00Z</updated>
   <author><name>Sengi</name></author>
+  <entry>
+    <id>https://potluck.sh/blog/actions-runner-controller-self-hosted-runners-kubernetes</id>
+    <title>Actions Runner Controller: Self-Hosted Runners on Kubernetes in 2026</title>
+    <link rel="alternate" type="text/html" href="https://potluck.sh/blog/actions-runner-controller-self-hosted-runners-kubernetes"/>
+    <published>2026-12-19T00:00:00Z</published>
+    <updated>2026-12-19T00:00:00Z</updated>
+    <author><name>Sengi</name></author>
+    <summary>How Actions Runner Controller runs self-hosted GitHub Actions runners on Kubernetes in 2026: how it works, what it installs, its limits, and other options.</summary>
+    <content type="html">&lt;p&gt;&lt;strong&gt;Short answer&lt;/strong&gt;: Actions Runner Controller (ARC) is GitHub's Kubernetes operator for self-hosted GitHub Actions runners. It creates runner scale sets that start a fresh runner pod for each job and remove it afterwards, scaling with the number of workflows running in a repository, organization or enterprise. You install it from two Helm charts, which GitHub Docs says are published only as OCI packages, and you target a scale set by its installation name in &lt;code&gt;runs-on&lt;/code&gt;. The code is Apache-2.0 licensed, so your real costs are the cluster and the people who run it. GitHub Docs recommends ARC for organizations that have Kubernetes infrastructure and teams with Kubernetes expertise. Without a cluster, the options are GitHub's Runner Scale Set Client, your own webhook-based autoscaler, single ephemeral runners, GitHub-hosted runners, or a pool of machines you already own.&lt;/p&gt;
+&lt;p&gt;This post covers how ARC works, what it installs, the limits you will hit, and where other options fit. All ARC facts come from two GitHub Docs pages: the Actions Runner Controller concepts page and the Self-hosted runners reference.&lt;/p&gt;
+&lt;h2 id=&quot;arc-compared-with-the-other-ways-to-run-self-hosted-runners&quot;&gt;ARC compared with the other ways to run self-hosted runners&lt;/h2&gt;
+&lt;p&gt;A note on bias first: Potluck is made by Sengi, which sells hosted GitHub Actions runners. Potluck itself is a separate, free, open-source project.&lt;/p&gt;
+&lt;div class=&quot;table-wrap&quot;&gt;&lt;table&gt;
+&lt;thead&gt;&lt;tr&gt;&lt;th&gt;Option&lt;/th&gt;&lt;th&gt;Where runners live&lt;/th&gt;&lt;th&gt;Scaling&lt;/th&gt;&lt;th&gt;Good fit&lt;/th&gt;&lt;th&gt;What it costs you&lt;/th&gt;&lt;/tr&gt;&lt;/thead&gt;
+&lt;tbody&gt;
+&lt;tr&gt;&lt;td&gt;Actions Runner Controller&lt;/td&gt;&lt;td&gt;Pods in your Kubernetes cluster&lt;/td&gt;&lt;td&gt;Runner scale sets, one ephemeral runner per job&lt;/td&gt;&lt;td&gt;Teams with a cluster and people who run it&lt;/td&gt;&lt;td&gt;Cluster capacity, Helm upgrades, runner images, log forwarding&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Runner Scale Set Client&lt;/td&gt;&lt;td&gt;VMs, containers, on-premise or cloud, outside Kubernetes&lt;/td&gt;&lt;td&gt;Same scale set APIs, you write the provisioning&lt;/td&gt;&lt;td&gt;Platform teams building their own autoscaler, including Windows and macOS&lt;/td&gt;&lt;td&gt;Engineering time to write and run the provisioning code&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Your own autoscaler on the workflow_job webhook&lt;/td&gt;&lt;td&gt;Anywhere you can start a runner&lt;/td&gt;&lt;td&gt;Reacts to queued, in_progress and completed events&lt;/td&gt;&lt;td&gt;Small custom setups&lt;/td&gt;&lt;td&gt;Depends on webhook delivery timing; GitHub Docs points to ARC or the Scale Set Client for larger volume&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;A single runner registered with &lt;code&gt;--ephemeral&lt;/code&gt;&lt;/td&gt;&lt;td&gt;One machine&lt;/td&gt;&lt;td&gt;None by itself; it takes one job, then de-registers&lt;/td&gt;&lt;td&gt;Trying self-hosting on one box&lt;/td&gt;&lt;td&gt;You script the wipe and re-registration&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;GitHub-hosted runners&lt;/td&gt;&lt;td&gt;GitHub's machines&lt;/td&gt;&lt;td&gt;Built in&lt;/td&gt;&lt;td&gt;Teams that want low maintenance&lt;/td&gt;&lt;td&gt;Usage billed by GitHub, and less control over the hardware&lt;/td&gt;&lt;/tr&gt;
+&lt;tr&gt;&lt;td&gt;Potluck (early)&lt;/td&gt;&lt;td&gt;Fresh VMs or sandboxes on Macs and Linux boxes your team owns&lt;/td&gt;&lt;td&gt;A pool of shared machines&lt;/td&gt;&lt;td&gt;Teams with spare hardware and no cluster&lt;/td&gt;&lt;td&gt;Your hardware; it is early and not yet used daily in our own CI&lt;/td&gt;&lt;/tr&gt;
+&lt;/tbody&gt;
+&lt;/table&gt;&lt;/div&gt;
+&lt;h2 id=&quot;how-arc-works-on-a-kubernetes-cluster&quot;&gt;How ARC works on a Kubernetes cluster&lt;/h2&gt;
+&lt;p&gt;GitHub Docs describes ARC's autoscaling runner scale set mode as a chain of controllers. In order:&lt;/p&gt;
+&lt;ol&gt;
+&lt;li&gt;You install ARC from its Helm charts. A controller manager pod runs in the namespace you choose.&lt;/li&gt;
+&lt;li&gt;You deploy an &lt;code&gt;AutoscalingRunnerSet&lt;/code&gt; resource, from the second Helm chart or your own manifest.&lt;/li&gt;
+&lt;li&gt;The AutoscalingRunnerSet controller calls the GitHub API to look up the runner group, then fetches or creates the runner scale set in the GitHub Actions service.&lt;/li&gt;
+&lt;li&gt;A listener pod starts, authenticates to the GitHub Actions service and holds an HTTPS long poll open, idle until a &amp;quot;Job Available&amp;quot; message arrives.&lt;/li&gt;
+&lt;li&gt;When a workflow's &lt;code&gt;runs-on&lt;/code&gt; matches the scale set name or its labels, the service sends that message. The listener checks whether it can scale to the desired count, acknowledges, and patches the EphemeralRunnerSet replica count through the Kubernetes API, using a service account and a role bound to it.&lt;/li&gt;
+&lt;li&gt;The EphemeralRunner controller requests a just-in-time (JIT) configuration token and creates runner pods. If a pod's status is failed, it retries up to 5 times.&lt;/li&gt;
+&lt;li&gt;The runner in the pod registers with the JIT token, opens its own long poll, receives the job and streams logs and status back to GitHub.&lt;/li&gt;
+&lt;li&gt;When the job finishes, the controller checks with GitHub that the runner can be deleted, and the runner is removed.&lt;/li&gt;
+&lt;/ol&gt;
+&lt;p&gt;The result is one clean runner per job. GitHub Docs recommends ephemeral runners for any autoscaling setup, because GitHub assigns only one job to an ephemeral runner, which limits the exposure of sensitive resources from earlier jobs.&lt;/p&gt;
+&lt;h2 id=&quot;what-you-install-helm-charts-custom-resources-and-the-runner-image&quot;&gt;What you install: Helm charts, custom resources and the runner image&lt;/h2&gt;
+&lt;p&gt;GitHub Docs lists ARC as two Helm charts and one container image:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;code&gt;gha-runner-scale-set-controller&lt;/code&gt;, the chart for the controller&lt;/li&gt;
+&lt;li&gt;&lt;code&gt;gha-runner-scale-set&lt;/code&gt;, the chart for each runner scale set&lt;/li&gt;
+&lt;li&gt;the &lt;code&gt;gha-runner-scale-set-controller&lt;/code&gt; container image&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The charts are published only as OCI packages on GitHub Packages. There are no tarballs and no Helm repository on GitHub Pages. ARC also needs its custom resource definitions installed, since they are not part of a default Kubernetes installation. The docs list two API groups: &lt;code&gt;actions.github.com/v1alpha1&lt;/code&gt; and &lt;code&gt;actions.summerwind.net/v1alpha1&lt;/code&gt;.&lt;/p&gt;
+&lt;p&gt;The runner image GitHub maintains is deliberately small. It contains the runner binaries, the runner container hooks and Docker, which is needed for Docker-in-Docker mode. A new image ships with each runner release, tagged with the runner version and &lt;code&gt;latest&lt;/code&gt;. For anything else you either use setup actions such as &lt;code&gt;actions/setup-node&lt;/code&gt; and &lt;code&gt;actions/setup-java&lt;/code&gt; in the workflow, or build your own image. A custom image must keep the runner under &lt;code&gt;/home/runner/&lt;/code&gt; and start it with &lt;code&gt;/home/runner/run.sh&lt;/code&gt;. If you use Kubernetes mode, the hooks go in &lt;code&gt;/home/runner/k8s&lt;/code&gt;.&lt;/p&gt;
+&lt;h2 id=&quot;limits-and-numbers-worth-knowing&quot;&gt;Limits and numbers worth knowing&lt;/h2&gt;
+&lt;p&gt;These come from GitHub Docs, not from our own testing:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;45 characters&lt;/strong&gt;: the maximum length of an &lt;code&gt;AutoscalingRunnerSet&lt;/code&gt; name. Every other resource name is the installation name plus a fixed suffix, such as &lt;code&gt;-gha-rs-controller&lt;/code&gt; (18 characters reserved), and a name over your Kubernetes version's limit gives an error. Keep installation names short.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;5 retries&lt;/strong&gt;: how many times the controller retries a failed runner pod.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;60 seconds&lt;/strong&gt;: if an assigned runner does not pick up a job in that time, the job is re-queued.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;24 hours&lt;/strong&gt;: a job with no matching runner stays queued, then fails.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;63 days&lt;/strong&gt;: if you turn off automatic runner updates, you must update within 63 days of a new version, or GitHub stops assigning jobs to that runner.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Port 443 and 70 kilobits per second&lt;/strong&gt;: runners need outbound HTTPS on port 443 and at least 70 kbps up and down, plus access to the GitHub domains the reference lists.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;The 63-day rule matters more on ARC than on long-lived machines. GitHub Docs notes that ephemeral runners in containers can update repeatedly when a new version ships, and that turning off automatic updates lets you update the version in the image on your own schedule.&lt;/p&gt;
+&lt;h2 id=&quot;running-workflows-on-arc&quot;&gt;Running workflows on ARC&lt;/h2&gt;
+&lt;p&gt;In a workflow, set &lt;code&gt;runs-on&lt;/code&gt; to the scale set's installation name, or to the &lt;code&gt;runnerScaleSetName&lt;/code&gt; value in your &lt;code&gt;values.yaml&lt;/code&gt;. To route jobs by more than one name, set &lt;code&gt;scaleSetLabels&lt;/code&gt; in &lt;code&gt;values.yaml&lt;/code&gt;. A minimal job looks like this, where &lt;code&gt;my-scale-set&lt;/code&gt; stands for your installation name:&lt;/p&gt;
+&lt;pre&gt;&lt;code class=&quot;language-yaml&quot;&gt;jobs:
+  build:
+    runs-on: my-scale-set
+    steps:
+      - uses: actions/checkout@v4
+      - run: make test
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;If your workflows use Docker container actions or service containers, the self-hosted runners reference says the runner must be Linux with Docker installed. On ARC that means Docker-in-Docker mode, or Kubernetes mode with the runner container hooks.&lt;/p&gt;
+&lt;h2 id=&quot;where-arc-costs-more-work&quot;&gt;Where ARC costs more work&lt;/h2&gt;
+&lt;p&gt;ARC does its job well when a team already runs Kubernetes: scale sets, ephemeral pods and a controller GitHub maintains. The work sits around it:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;&lt;strong&gt;Logs&lt;/strong&gt;: GitHub Docs warns that runner logs on ephemeral runners must go to external storage for troubleshooting, and recommends setting that up before production use.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Images&lt;/strong&gt;: the stock image is minimal, so build tools come from setup actions or an image you build and keep current.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;Resource names&lt;/strong&gt;: installation names plus fixed suffixes must fit your Kubernetes version's name limits, so naming needs planning.&lt;/li&gt;
+&lt;li&gt;&lt;strong&gt;macOS&lt;/strong&gt;: ARC runs runners as pods built from a Linux image. For macOS jobs, GitHub Docs points to the Runner Scale Set Client, which supports Windows, Linux and macOS outside Kubernetes, and you provide the Macs. See &lt;a href=&quot;/blog/self-hosted-macos-runners-fresh-vm-every-job&quot;&gt;self-hosted macOS runners with a fresh VM every job&lt;/a&gt;.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;For a closer look at ARC, see &lt;a href=&quot;/blog/actions-runner-controller-github-actions-runner-controller-arc&quot;&gt;Actions Runner Controller (ARC) explained&lt;/a&gt;, and for a wider survey, &lt;a href=&quot;/blog/best-self-hosted-ci-runners&quot;&gt;the best self-hosted CI runners&lt;/a&gt;.&lt;/p&gt;
+&lt;h2 id=&quot;when-you-have-machines-but-no-cluster-potluck&quot;&gt;When you have machines but no cluster: Potluck&lt;/h2&gt;
+&lt;p&gt;Potluck is free, open-source (Apache-2.0) software that puts a team's idle Macs and Linux boxes to work. It runs GitHub Actions jobs and coding agents in a fresh VM or sandbox on machines you own. It is not a hosted cloud, not a sandbox runtime of its own (it drives Tart, Kata, gVisor and Incus) and not a cluster scheduler, so it does not replace ARC on a cluster you already run.&lt;/p&gt;
+&lt;p&gt;The status is early. A real Actions job has been run through Potluck's runner broker, by hand, on a Mac with Tart and on a Linux box on another machine with OCI and gVisor. It is not yet running daily in our own CI.&lt;/p&gt;
+&lt;p&gt;What to know before you share a machine:&lt;/p&gt;
+&lt;ul&gt;
+&lt;li&gt;Sharing needs Tart on an Apple silicon Mac, or Docker or Podman with Kata or gVisor on Linux.&lt;/li&gt;
+&lt;li&gt;Apple's licence allows up to two macOS VMs on a Mac you own, so Potluck caps macOS guests at two per Mac. Lending them to your team or invited friends is fine; selling Mac time to the public is not. This is not legal advice.&lt;/li&gt;
+&lt;li&gt;A Mac sandbox ends when its owner touches the keyboard or pointer. On Linux, hand-back works only as a time window today.&lt;/li&gt;
+&lt;li&gt;The machine running a VM can read everything in it, including secrets, and the machine running a pool can read commands and output passing through it. Join only a pool whose owner you trust.&lt;/li&gt;
+&lt;/ul&gt;
+&lt;p&gt;More on the runner side is on the &lt;a href=&quot;/github-actions-runner&quot;&gt;GitHub Actions runner page&lt;/a&gt; and in &lt;a href=&quot;/blog/pool-spare-macs-and-linux-boxes-for-builds-and-agents&quot;&gt;pool spare Macs and Linux boxes for builds and agents&lt;/a&gt;.&lt;/p&gt;
+&lt;h2 id=&quot;how-to-start-with-potluck&quot;&gt;How to start with Potluck&lt;/h2&gt;
+&lt;p&gt;On macOS or Linux (no Go needed), run the one-line install script, install.sh from the main branch of the sengirunners/potluck repository on GitHub, piped to sh. Then start the daemon:&lt;/p&gt;
+&lt;pre&gt;&lt;code class=&quot;language-sh&quot;&gt;potluck daemon --detach
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;On the machine that runs the pool, create it and invite people. The first &lt;code&gt;create&lt;/code&gt; prints a Tailscale login URL.&lt;/p&gt;
+&lt;pre&gt;&lt;code class=&quot;language-sh&quot;&gt;potluck create friends
+potluck invite ana
+potluck invite carl --host
+&lt;/code&gt;&lt;/pre&gt;
+&lt;p&gt;Ana runs &lt;code&gt;potluck join '&amp;lt;code&amp;gt;'&lt;/code&gt;. Carl shares a machine with &lt;code&gt;potluck host '&amp;lt;code&amp;gt;'&lt;/code&gt;, which checks the machine, pulls the image, runs a conformance check per size and joins only when a size passes. Before that, &lt;code&gt;potluck doctor&lt;/code&gt; shows what the machine can share and &lt;code&gt;potluck host --dry-run&lt;/code&gt; prints the plan. &lt;code&gt;--share&lt;/code&gt; (default 0.5) sets the fraction of cores and RAM shared, and &lt;code&gt;potluck host stop&lt;/code&gt; ends sharing. Run &lt;code&gt;potluck isolation test &amp;lt;size&amp;gt;&lt;/code&gt; to check that a box cannot reach the host, its LAN or its tailnet. The source code is in the sengirunners/potluck repository on GitHub.&lt;/p&gt;
+&lt;h2 id=&quot;questions-people-ask&quot;&gt;Questions people ask&lt;/h2&gt;
+&lt;h3 id=&quot;what-is-actions-runner-controller&quot;&gt;What is Actions Runner Controller?&lt;/h3&gt;
+&lt;p&gt;ARC is a Kubernetes operator that runs and scales self-hosted GitHub Actions runners. GitHub Docs calls it the reference implementation of GitHub's scale set APIs and the recommended Kubernetes option for autoscaling runners.&lt;/p&gt;
+&lt;h3 id=&quot;does-actions-runner-controller-cost-anything&quot;&gt;Does Actions Runner Controller cost anything?&lt;/h3&gt;
+&lt;p&gt;The code is Apache-2.0 licensed, as the legal notice in GitHub Docs shows. You pay for the cluster that runs the pods and the time to maintain charts, images and log forwarding.&lt;/p&gt;
+&lt;h3 id=&quot;how-do-i-install-arc&quot;&gt;How do I install ARC?&lt;/h3&gt;
+&lt;p&gt;Install the &lt;code&gt;gha-runner-scale-set-controller&lt;/code&gt; Helm chart, then one &lt;code&gt;gha-runner-scale-set&lt;/code&gt; chart per scale set. Both are published only as OCI packages on GitHub Packages.&lt;/p&gt;
+&lt;h3 id=&quot;can-arc-run-macos-jobs&quot;&gt;Can ARC run macOS jobs?&lt;/h3&gt;
+&lt;p&gt;ARC runs runners as pods built from a Linux runner image. For macOS, GitHub Docs points to the Runner Scale Set Client, which works outside Kubernetes and supports macOS on machines you provide.&lt;/p&gt;
+&lt;h3 id=&quot;how-long-does-a-job-wait-if-no-arc-runner-picks-it-up&quot;&gt;How long does a job wait if no ARC runner picks it up?&lt;/h3&gt;
+&lt;p&gt;GitHub Docs says a job with no matching runner stays queued for up to 24 hours and then fails. An assigned runner that does not take the job within 60 seconds causes a re-queue.&lt;/p&gt;
+&lt;h3 id=&quot;do-i-need-kubernetes-to-autoscale-self-hosted-runners&quot;&gt;Do I need Kubernetes to autoscale self-hosted runners?&lt;/h3&gt;
+&lt;p&gt;No. GitHub Docs lists the Runner Scale Set Client and webhook-based autoscaling as options outside Kubernetes. Potluck is another route for teams with spare Macs and Linux boxes, though it is early.&lt;/p&gt;
+&lt;h3 id=&quot;is-potluck-a-replacement-for-arc&quot;&gt;Is Potluck a replacement for ARC?&lt;/h3&gt;
+&lt;p&gt;Not for teams already running a cluster. Potluck pools machines you own and runs each job in a fresh VM or sandbox; it is not a cluster scheduler.&lt;/p&gt;</content>
+  </entry>
   <entry>
     <id>https://potluck.sh/blog/run-claude-code-sandbox-own-computer</id>
     <title>How do I run Claude Code in a sandbox on my own computer? (2026)</title>

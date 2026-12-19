@@ -55,9 +55,9 @@ func init() {
 
 func TestRunnerTooOld(t *testing.T) {
 	for v, want := range map[string]bool{
-		"2.332.0": true, "v2.332.0": true, "2.338.1": true, "1.999.999": true, "2.9.0": true,
-		runnerMinVersion: false, "v" + runnerMinVersion: false, "2.338.3": false, "2.339.0": false, "3.0.0": false, "2.1000.0": false,
-		"": true, "-": true, "2.338": true, "2.338.2.1": true, "two.338.2": true, "2.-1.0": true, "2.338.2-beta": true,
+		"2.332.0": true, "v2.332.0": true, "2.338.1": true, "2.338.2": true, "2.339.0": true, "1.999.999": true, "2.9.0": true,
+		runnerMinVersion: false, "v" + runnerMinVersion: false, "2.339.2": false, "2.340.0": false, "3.0.0": false, "2.1000.0": false,
+		"": true, "-": true, "2.339": true, "2.339.1.1": true, "two.339.1": true, "2.-1.0": true, "2.338.2-beta": true,
 	} {
 		if got := runnerTooOld(v); got != want {
 			t.Errorf("runnerTooOld(%q) = %v, want %v", v, got, want)

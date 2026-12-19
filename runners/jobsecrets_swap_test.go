@@ -141,7 +141,7 @@ func TestJobGrantTakeOverGivesTheTakerItsOwnGrant(t *testing.T) {
 	if g := df.served(t, 9401, 940, 1); g.Run == nil || g.Run.ID != 940 {
 		t.Fatalf("A's guard %+v", g.Run)
 	}
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401"))
 	eventually(t, "B's token under B's marker in A's box", func() bool {
 		return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == markerB
 	})
@@ -164,14 +164,14 @@ func TestJobGrantTakeOverGivesTheTakerItsOwnGrant(t *testing.T) {
 	// B fails: its token alone is revoked; it was served, not bounced, so
 	// it is not re-run (a bounce would be, its run completed).
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 1 })
 	if _, rev := df.issued(); !slices.Equal(rev, []string{all[0].token}) {
 		t.Fatalf("B's completion revoked %v, want B's token alone", rev)
 	}
 
 	// A on its new box: GH_TOKEN alone, under run 940's own marker.
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9401-2"))
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9401-2"))
 	eventually(t, "A's token in its new box", func() bool {
 		all, _ := df.issued()
 		return len(all) == 2 && df.issuedAndMarked(ctx, 9401)
@@ -201,8 +201,8 @@ func TestJobGrantSymmetricSwapAcrossRuns(t *testing.T) {
 	twoWorkflows(t, df)
 	df.served(t, 9401, 940, 1)
 	df.served(t, 9411, 941, 2)
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401"))
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9411"))
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401"))
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9411"))
 	eventually(t, "each job's own token in the box it took", func() bool {
 		w := df.boxWrites()
 		return w["box:small/b1"][protocol.SecretNameReady] == markerB && w["box:small/b2"][protocol.SecretNameReady] == markerA
@@ -221,13 +221,13 @@ func TestJobGrantSymmetricSwapAcrossRuns(t *testing.T) {
 	}
 
 	df.failedOnGitHub(9401, 940)
-	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-9411"))
+	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-a1-9411"))
 	eventually(t, "A's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 1 })
 	if _, rev := df.issued(); !slices.Equal(rev, []string{inB}) {
 		t.Fatalf("A's completion revoked %v, want the token in B's box (A's own) alone", rev)
 	}
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 2 })
 	time.Sleep(time.Second) // a bounce recorded by either completion would be re-run by now
 	if r := df.reruns(); len(r) != 0 {
@@ -264,19 +264,38 @@ func TestJobGrantBounceRecordedWhenCompletedComesFirst(t *testing.T) {
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
 	eventuallyBox(t, "A's new box", func() bool { return len(df.guards()) >= 2 && df.svc.Undone(ctx) == 0 })
 	if g := df.guards()[1]; g == nil || g.Run == nil || g.Run.ID != 940 {
 		t.Fatalf("A's new box's guard %+v, want run 940's", g)
 	}
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401")) // the late in_progress
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401")) // the late in_progress
 	time.Sleep(500 * time.Millisecond)
 	if all, _ := df.issued(); len(all) != 0 || len(df.boxWrites()) != 0 {
 		t.Fatalf("issued %+v, box writes %v; want nothing anywhere", all, df.boxWrites())
 	}
 	if r := df.reruns(); len(r) != 1 {
 		t.Fatalf("re-runs %v, want B's once", r)
+	}
+}
+
+// B completes on another broker's runner named for A's job (another App's,
+// potluck-a2-9401): that is not A's box, so nothing is recorded bounced,
+// nothing re-run, and A keeps its box.
+func TestJobGrantNoBounceOnAnotherBrokersRunner(t *testing.T) {
+	df := noReguardFixture(t)
+	ctx := context.Background()
+	df.served(t, 9401, 940, 1)
+	df.failedOnGitHub(9411, 941)
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a2-9401"))
+	eventually(t, "applied", func() bool { return df.svc.Undone(ctx) == 0 })
+	time.Sleep(500 * time.Millisecond)
+	if r := df.reruns(); len(r) != 0 {
+		t.Fatalf("re-runs %v for a job that ended on another broker's runner", r)
+	}
+	if g := df.guards(); len(g) != 1 {
+		t.Fatalf("%d boxes guarded, want A's one, kept", len(g))
 	}
 }
 
@@ -292,7 +311,7 @@ func TestJobGrantBounceWhenTheTakerIsRefused(t *testing.T) {
 	twoWorkflows(t, df)
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
-	df.applied(t, df.startOn(9501, 950, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9501, 950, "acme/app", "potluck-a1-9401"))
 	// A served again (a second box) deletes the refused row, so either shows it.
 	eventuallyBox(t, "A's box refused to B", func() bool { return df.svc.JobSecretsEver(ctx, 9401, "") || len(df.guards()) >= 2 })
 	eventuallyBox(t, "A's new box before B ends", func() bool { return len(df.guards()) >= 2 && df.svc.Undone(ctx) == 0 })
@@ -309,7 +328,7 @@ func TestJobGrantBounceWhenTheTakerIsRefused(t *testing.T) {
 	df.gh.mu.Lock()
 	df.gh.attempt[950] = 3
 	df.gh.mu.Unlock()
-	df.applied(t, endOn(9501, 950, "failure", 3, "potluck-9401"))
+	df.applied(t, endOn(9501, 950, "failure", 3, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9501") })
 }
 
@@ -321,14 +340,14 @@ func TestJobGrantBounceCap(t *testing.T) {
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
 	df.svc.SeedBounceReruns(ctx, "acme/app", 950, 5)
-	df.applied(t, df.startOn(9501, 950, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9501, 950, "acme/app", "potluck-a1-9401"))
 	// A served again (a second box) deletes the refused row, so either shows it.
 	eventuallyBox(t, "A's box refused to B", func() bool { return df.svc.JobSecretsEver(ctx, 9401, "") || len(df.guards()) >= 2 })
 	df.failedOnGitHub(9501, 950)
 	df.gh.mu.Lock()
 	df.gh.attempt[950] = 6
 	df.gh.mu.Unlock()
-	df.applied(t, endOn(9501, 950, "failure", 6, "potluck-9401"))
+	df.applied(t, endOn(9501, 950, "failure", 6, "potluck-a1-9401"))
 	eventually(t, "B closed at the cap", func() bool {
 		return strings.Contains(df.jobs(t)[9501].Why, "re-run 5 times for bounces already")
 	})
@@ -365,8 +384,8 @@ func TestJobGrantTakeOverServesATakerNoGrantNames(t *testing.T) {
 		runner   string
 		marker   string
 	}{
-		{9421, 942, "potluck-9401", "942 acme/app/.github/workflows/z.yml@refs/heads/main refs/heads/main"},
-		{9511, 951, "potluck-9401-2", "951 acme/app/.github/workflows/z.yml@refs/heads/feature refs/heads/feature"},
+		{9421, 942, "potluck-a1-9401", "942 acme/app/.github/workflows/z.yml@refs/heads/main refs/heads/main"},
+		{9511, 951, "potluck-a1-9401-2", "951 acme/app/.github/workflows/z.yml@refs/heads/feature refs/heads/feature"},
 	}
 	for i, tk := range takes {
 		box := fmt.Sprintf("box:small/b%d", i+1)
@@ -384,17 +403,17 @@ func TestJobGrantTakeOverServesATakerNoGrantNames(t *testing.T) {
 	}
 	df.noGrantCrosses(t)
 
-	df.applied(t, df.startOn(9541, 954, "acme/app", "potluck-9401-3"))
+	df.applied(t, df.startOn(9541, 954, "acme/app", "potluck-a1-9401-3"))
 	eventuallyBox(t, "A's box after the bounce", func() bool { return len(df.guards()) >= 4 && df.svc.Undone(ctx) == 0 })
 	if why, bounced := df.svc.LostWhy(ctx, 9541); !bounced || !strings.Contains(why, `a tag is named like its head branch "v1"`) {
 		t.Fatalf("the taker on a tag-named branch recorded %q (bounced %v), want a bounce", why, bounced)
 	}
-	df.applied(t, df.startOn(9551, 955, "acme/app", "potluck-9401-4"))
+	df.applied(t, df.startOn(9551, 955, "acme/app", "potluck-a1-9401-4"))
 	eventuallyBox(t, "A's box after the second bounce", func() bool { return len(df.guards()) >= 5 && df.svc.Undone(ctx) == 0 })
 	if why, bounced := df.svc.LostWhy(ctx, 9551); !bounced || !strings.Contains(why, `branch "v2"`) {
 		t.Fatalf("the taker whose head is no branch recorded %q (bounced %v), want a bounce", why, bounced)
 	}
-	df.applied(t, df.startOn(9561, 956, "acme/app", "potluck-9401-5"))
+	df.applied(t, df.startOn(9561, 956, "acme/app", "potluck-a1-9401-5"))
 	// A is not served a sixth box (maxServes): the bounce's record shows it.
 	eventuallyBox(t, "the third bounce", func() bool { _, b := df.svc.LostWhy(ctx, 9561); return b && df.svc.Undone(ctx) == 0 })
 	if why, bounced := df.svc.LostWhy(ctx, 9561); !bounced || !strings.Contains(why, `its commit is not on a branch "v3"`) {
@@ -409,7 +428,7 @@ func TestJobGrantTakeOverServesATakerNoGrantNames(t *testing.T) {
 		df.applied(t, endOn(tk.job, tk.run, "failure", 1, tk.runner))
 	}
 	df.failedOnGitHub(9541, 954)
-	df.applied(t, endOn(9541, 954, "failure", 1, "potluck-9401-3"))
+	df.applied(t, endOn(9541, 954, "failure", 1, "potluck-a1-9401-3"))
 	eventually(t, "the bounced taker re-run", func() bool { return slices.Contains(df.reruns(), "job 9541") })
 	time.Sleep(time.Second)
 	if r := df.reruns(); len(r) != 1 {
@@ -430,7 +449,7 @@ func TestJobGrantTakeOverServesATakerNoGrantNames(t *testing.T) {
 func (df *doorFixture) ownerCancelled(t *testing.T, job, run int64) {
 	t.Helper()
 	df.gh.mu.Lock()
-	df.gh.busy[fmt.Sprintf("potluck-%d", job)] = true
+	df.gh.busy[fmt.Sprintf("potluck-a1-%d", job)] = true
 	df.gh.jobDone[job], df.gh.conclusion[job], df.gh.jobRun[job] = true, "cancelled", run
 	df.gh.mu.Unlock()
 	df.applied(t, endOn(job, run, "cancelled", 1, ""))
@@ -452,7 +471,7 @@ func TestJobGrantTakeOverAfterTheOwnerEndedUnclaimed(t *testing.T) {
 	if st := df.svc.JobSecretsState(ctx, 9401); st != "ended" {
 		t.Fatalf("A's row is %q, want ended", st)
 	}
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401"))
 	eventually(t, "B's token under B's marker in A's box", func() bool {
 		return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == markerB
 	})
@@ -470,7 +489,7 @@ func TestJobGrantTakeOverAfterTheOwnerEndedUnclaimed(t *testing.T) {
 		t.Fatalf("B recorded %q (bounced %v), want no record", why, bounced)
 	}
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 1 })
 	time.Sleep(time.Second)
 	if r := df.reruns(); len(r) != 0 {
@@ -486,13 +505,13 @@ func TestJobGrantSwapAfterTheOwnerEndedUnclaimed(t *testing.T) {
 	twoWorkflows(t, df)
 	df.served(t, 9401, 940, 1)
 	df.ownerCancelled(t, 9401, 940)
-	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-a1-9401"))
 	eventually(t, "C's token under run 940's marker in A's box", func() bool {
 		return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == "940"
 	})
 	df.issuedFor(t, 9401)
 	df.noGrantCrosses(t)
-	df.applied(t, endOn(9402, 940, "success", 1, "potluck-9401"))
+	df.applied(t, endOn(9402, 940, "success", 1, "potluck-a1-9401"))
 	eventually(t, "C's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 1 })
 }
 
@@ -516,7 +535,7 @@ func TestJobGrantTakenRowGuardsNothing(t *testing.T) {
 	}()
 	df.set(func(d *doorGitHub) { d.gate, d.gated = gate, gated }) // C's mint waits
 	df.served(t, 9401, 940, 1)
-	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9402, 940, "acme/app", "potluck-a1-9401"))
 	select {
 	case <-gated:
 	case <-time.After(60 * time.Second):
@@ -532,7 +551,7 @@ func TestJobGrantTakenRowGuardsNothing(t *testing.T) {
 	df.gh.mu.Lock()
 	df.gh.jobDone[9402], df.gh.conclusion[9402] = true, "success"
 	df.gh.mu.Unlock()
-	df.applied(t, endOn(9402, 940, "success", 1, "potluck-9401"))
+	df.applied(t, endOn(9402, 940, "success", 1, "potluck-a1-9401"))
 	eventuallyBox(t, "A served again, unguarded", func() bool { return len(df.guards()) >= 2 && df.svc.Undone(ctx) == 0 })
 	if g := df.guards()[1]; g == nil || g.Run != nil {
 		t.Fatalf("A's new box's guard %+v, want no run", g)
@@ -541,12 +560,12 @@ func TestJobGrantTakenRowGuardsNothing(t *testing.T) {
 		t.Fatalf("A has %d job-grant rows, want C's taken one alone", n)
 	}
 	df.served(t, 9421, 942, 3)
-	df.applied(t, df.startOn(9421, 942, "acme/app", "potluck-9401-2"))
-	if j := df.jobs(t)[9401]; j.State != "serving" || j.Runner != "potluck-9401-2" {
-		t.Fatalf("A's record %+v, want it carrying its box on potluck-9401-2", j)
+	df.applied(t, df.startOn(9421, 942, "acme/app", "potluck-a1-9401-2"))
+	if j := df.jobs(t)[9401]; j.State != "serving" || j.Runner != "potluck-a1-9401-2" {
+		t.Fatalf("A's record %+v, want it carrying its box on potluck-a1-9401-2", j)
 	}
 	df.failedOnGitHub(9421, 942)
-	df.applied(t, endOn(9421, 942, "failure", 1, "potluck-9401-2"))
+	df.applied(t, endOn(9421, 942, "failure", 1, "potluck-a1-9401-2"))
 	time.Sleep(time.Second)
 	if why, bounced := df.svc.LostWhy(ctx, 9421); why != "" || bounced {
 		t.Fatalf("D recorded %q (bounced %v), want no record: its box is guarded to no run", why, bounced)
@@ -580,7 +599,7 @@ func TestJobGrantTakeOverRingOfFour(t *testing.T) {
 	}
 	for i, r := range ring {
 		next := ring[(i+1)%len(ring)]
-		df.applied(t, df.startOn(r.job, r.run, "acme/app", fmt.Sprintf("potluck-%d", next.job)))
+		df.applied(t, df.startOn(r.job, r.run, "acme/app", fmt.Sprintf("potluck-a1-%d", next.job)))
 	}
 	eventually(t, "each job's own marker in the box it took", func() bool {
 		w := df.boxWrites()
@@ -603,7 +622,7 @@ func TestJobGrantTakeOverRingOfFour(t *testing.T) {
 	}
 	for i, r := range ring {
 		df.failedOnGitHub(r.job, r.run)
-		df.applied(t, endOn(r.job, r.run, "failure", 1, fmt.Sprintf("potluck-%d", ring[(i+1)%len(ring)].job)))
+		df.applied(t, endOn(r.job, r.run, "failure", 1, fmt.Sprintf("potluck-a1-%d", ring[(i+1)%len(ring)].job)))
 	}
 	eventually(t, "every token revoked", func() bool { _, rev := df.issued(); return len(rev) == 4 })
 	time.Sleep(time.Second)
@@ -630,7 +649,7 @@ func TestJobGrantTakeOverByATakerWithItsOwnBox(t *testing.T) {
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
 	df.served(t, 9411, 941, 2)
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401"))
 	eventually(t, "B's token under B's marker in A's box", func() bool {
 		return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == markerB
 	})
@@ -642,7 +661,7 @@ func TestJobGrantTakeOverByATakerWithItsOwnBox(t *testing.T) {
 	}
 
 	df.failedOnGitHub(9411, 941)
-	end := endOn(9411, 941, "failure", 1, "potluck-9401")
+	end := endOn(9411, 941, "failure", 1, "potluck-a1-9401")
 	df.applied(t, end)
 	eventually(t, "B's token revoked", func() bool { _, rev := df.issued(); return len(rev) == 1 })
 	eventuallyBox(t, "A served again", func() bool {
@@ -674,10 +693,10 @@ func TestJobGrantOpenGuardIsNeverTakenOver(t *testing.T) {
 	if !g.OpenIfPrivate || g.Run == nil {
 		t.Fatalf("A's guard %+v, want an open guard held to run 940", g)
 	}
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401"))
 	eventuallyBox(t, "B keeps A's box, A served again", func() bool {
 		j := df.jobs(t)
-		return j[9411].State == "serving" && j[9411].Runner == "potluck-9401" && j[9401].Runner == "potluck-9401-2" &&
+		return j[9411].State == "serving" && j[9411].Runner == "potluck-a1-9401" && j[9401].Runner == "potluck-a1-9401-2" &&
 			len(df.guards()) == 2 && df.svc.Undone(ctx) == 0
 	})
 	time.Sleep(500 * time.Millisecond)
@@ -688,7 +707,7 @@ func TestJobGrantOpenGuardIsNeverTakenOver(t *testing.T) {
 		t.Fatalf("%d acquires, want A's first box and its new one", n)
 	}
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	time.Sleep(time.Second)
 	if r := df.reruns(); len(r) != 0 {
 		t.Fatalf("re-runs %v, want none on an open guard", r)
@@ -708,7 +727,7 @@ func TestJobGrantBounceRerunKeepsItsGrantAfterMainMoves(t *testing.T) {
 	old := strings.Repeat("c", 40)
 	df.served(t, 9401, 940, 1)
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
 	eventuallyBox(t, "A's new box", func() bool { return len(df.guards()) >= 2 && df.svc.Undone(ctx) == 0 })
 	if r := df.svc.BounceReruns(ctx, "acme/app", 941); len(r) != 1 || !r[1] {
@@ -723,7 +742,7 @@ func TestJobGrantBounceRerunKeepsItsGrantAfterMainMoves(t *testing.T) {
 	if g := df.served(t, 9412, 941, 3); g.Run == nil || g.Run.ID != 941 || !strings.Contains(g.Run.WorkflowRef, "/y.yml@") {
 		t.Fatalf("the bounce re-run's guard %+v, want run 941's y.yml", g.Run)
 	}
-	df.deliver(t, "workflow_job", df.startOn(9412, 941, "acme/app", "potluck-9412"))
+	df.deliver(t, "workflow_job", df.startOn(9412, 941, "acme/app", "potluck-a1-9412"))
 	eventually(t, "the re-run's token under its run's marker", func() bool {
 		return df.boxWrites()["box:small/b3"][protocol.SecretNameReady] == "941"
 	})
@@ -808,7 +827,7 @@ func TestJobGrantRefusedBounceRerunWidensNothing(t *testing.T) {
 	df.gh.rerunRefused = true
 	df.gh.mu.Unlock()
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "the re-run refused", func() bool {
 		df.gh.mu.Lock()
 		defer df.gh.mu.Unlock()
@@ -849,7 +868,7 @@ func TestJobGrantBounceRerunNotRecordedWhenAnotherAttemptRacedIt(t *testing.T) {
 	df.gh.rerunExtra = 1
 	df.gh.mu.Unlock()
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
 	eventually(t, "the re-run closed", func() bool { return df.svc.Undone(ctx) == 0 })
 	if r := df.svc.BounceReruns(ctx, "acme/app", 941); len(r) != 0 {
@@ -867,7 +886,7 @@ func TestJobGrantBounceRerunRecordedWhenGitHubLagsBehindItsAnswer(t *testing.T) 
 	df.gh.staleRuns = 2
 	df.gh.mu.Unlock()
 	df.failedOnGitHub(9411, 941)
-	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-9401"))
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
 	eventually(t, "the re-run recorded", func() bool { r := df.svc.BounceReruns(ctx, "acme/app", 941); return len(r) == 1 && r[1] })
 }
@@ -885,7 +904,7 @@ func TestJobGrantRowOfAnEarlierBoxIsNotTheNewBoxs(t *testing.T) {
 	ctx := context.Background()
 	df.served(t, 9401, 940, 1)
 	df.set(func(d *doorGitHub) { d.runs[940] = doorRun{event: "push", branch: "feature", sha: mainSHA} })
-	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-9401"))
+	df.applied(t, df.startOn(9411, 941, "acme/app", "potluck-a1-9401"))
 	eventually(t, "B's token under B's marker in A's box", func() bool {
 		return df.boxWrites()["box:small/b1"][protocol.SecretNameReady] == markerB
 	})
@@ -893,7 +912,7 @@ func TestJobGrantRowOfAnEarlierBoxIsNotTheNewBoxs(t *testing.T) {
 	if g := df.guards()[1]; g == nil || g.Run != nil {
 		t.Fatalf("A's new box's guard %+v, want no run", g)
 	}
-	df.applied(t, df.startOn(9421, 942, "acme/app", "potluck-9401-2"))
+	df.applied(t, df.startOn(9421, 942, "acme/app", "potluck-a1-9401-2"))
 	time.Sleep(2 * time.Second)
 	if why, bounced := df.svc.LostWhy(ctx, 9421); why != "" || bounced {
 		t.Fatalf("C recorded %q (bounced %v), want no record: its box is guarded to no run", why, bounced)
@@ -934,7 +953,7 @@ func TestJobGrantTakerOfAnUnguardedBoxIsStoppedAndRerun(t *testing.T) {
 	if g := df.guards()[0]; g != nil && g.Run != nil {
 		t.Fatalf("the ungranted job's box is guarded %+v, want unguarded", g.Run)
 	}
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9421"))
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9421"))
 	eventuallyBox(t, "the taken box released and its job served again", func() bool {
 		return df.releases() >= 1 && len(df.guards()) >= 2 && df.svc.Undone(ctx) == 0
 	})
@@ -944,12 +963,12 @@ func TestJobGrantTakerOfAnUnguardedBoxIsStoppedAndRerun(t *testing.T) {
 	if why, bounced := df.svc.LostWhy(ctx, 9401); !bounced || !strings.Contains(why, "not guarded to any run") || strings.Contains(why, "job grants of another run") {
 		t.Fatalf("B's record %q (bounced %v), want a bounce off an unguarded box", why, bounced)
 	}
-	if !df.logged("ALERT: job 9401 of acme/app, which a job grant names, took the runner potluck-9421 of job 9421") {
+	if !df.logged("ALERT: job 9401 of acme/app, which a job grant names, took the runner potluck-a1-9421 of job 9421") {
 		t.Fatal("no ALERT logged for B on the unguarded box")
 	}
 	// GitHub fails B (its box is gone); its run completes: B is re-run.
 	df.failedOnGitHub(9401, 940)
-	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-9421"))
+	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-a1-9421"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9401") })
 }
 
@@ -967,7 +986,7 @@ func TestJobGrantTakerWithItsOwnBoxOfAnUnguardedBoxIsStoppedAndRerun(t *testing.
 	if g := df.served(t, 9421, 942, 2); g.Run != nil {
 		t.Fatalf("the ungranted job's box is guarded %+v, want unguarded", g.Run)
 	}
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9421"))
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9421"))
 	eventuallyBox(t, "the taken box released and its job served again", func() bool {
 		return df.releases() >= 1 && len(df.guards()) >= 3 && df.svc.Undone(ctx) == 0
 	})
@@ -983,11 +1002,11 @@ func TestJobGrantTakerWithItsOwnBoxOfAnUnguardedBoxIsStoppedAndRerun(t *testing.
 	if _, bounced := df.svc.LostWhy(ctx, 9401); !bounced {
 		t.Fatal("B not recorded as a bounce")
 	}
-	if !df.logged("ALERT: job 9401 of acme/app, which a job grant names, took the runner potluck-9421 of job 9421") {
+	if !df.logged("ALERT: job 9401 of acme/app, which a job grant names, took the runner potluck-a1-9421 of job 9421") {
 		t.Fatal("no ALERT logged for B on the unguarded box")
 	}
 	df.failedOnGitHub(9401, 940)
-	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-9421"))
+	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-a1-9421"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9401") })
 }
 
@@ -1003,7 +1022,7 @@ func TestJobGrantUngrantedTakerOfAnUnguardedBoxIsLeftAlone(t *testing.T) {
 	df.set(func(d *doorGitHub) {
 		d.runs[943] = doorRun{event: "push", branch: "main", sha: mainSHA, path: ".github/workflows/z.yml"}
 	})
-	df.applied(t, df.startOn(9431, 943, "acme/app", "potluck-9421"))
+	df.applied(t, df.startOn(9431, 943, "acme/app", "potluck-a1-9421"))
 	// The positive tests release within a second of the start; give it longer.
 	time.Sleep(2 * time.Second)
 	if n := df.releases(); n != 0 {
@@ -1037,7 +1056,7 @@ func TestJobGrantTakerOfAnUnguardedBoxCompletedFirst(t *testing.T) {
 	}
 	df.served(t, 9401, 940, 2)
 	df.failedOnGitHub(9401, 940)
-	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-9421"))
+	df.applied(t, endOn(9401, 940, "failure", 1, "potluck-a1-9421"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9401") })
 	if why, bounced := df.svc.LostWhy(ctx, 9401); !bounced || !strings.Contains(why, "not guarded to any run") {
 		t.Fatalf("B's record %q (bounced %v), want a bounce off an unguarded box", why, bounced)
@@ -1046,7 +1065,7 @@ func TestJobGrantTakerOfAnUnguardedBoxCompletedFirst(t *testing.T) {
 	if g := df.guards()[2]; g == nil || g.Run != nil {
 		t.Fatalf("the ungranted job served again with guard %+v, want an unguarded box", g)
 	}
-	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-9421")) // the late in_progress
+	df.applied(t, df.startOn(9401, 940, "acme/app", "potluck-a1-9421")) // the late in_progress
 	time.Sleep(500 * time.Millisecond)
 	if all, _ := df.issued(); len(all) != 0 || len(df.boxWrites()) != 0 {
 		t.Fatalf("issued %+v, box writes %v; want nothing anywhere", all, df.boxWrites())

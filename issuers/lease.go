@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"regexp"
 	"slices"
 	"time"
@@ -50,11 +51,14 @@ type LeaseBackend interface {
 // LeaseRequest is what a backend is asked. Provider and Model are the
 // request's; Holder names who the credential is for ("identity:<id>"); Box
 // is where it lands, HostClass that box's machine's class (always trusted:
-// nothing is leased to another).
+// nothing is leased to another). Name is the file name the credential must
+// take in the box (the request's): a backend answers a credential of that
+// name, or refuses, rather than lease one that is released again unused.
 type LeaseRequest struct {
 	Provider  string
 	Model     string // "": any
 	Holder    string
+	Name      string
 	Box       Box
 	HostClass string
 }
@@ -86,7 +90,47 @@ func ProvideLeaseBackend(d *core.Deps, b LeaseBackend) { d.Provide(leaseBackendS
 // leaseBackendOf is the backend registered on d, or nil.
 func leaseBackendOf(d *core.Deps) LeaseBackend {
 	b, _ := d.Service(leaseBackendService).(LeaseBackend)
+	if isNilBackend(b) {
+		return nil
+	}
 	return b
+}
+
+// isNilBackend is true for no backend and for a typed nil inside the
+// interface, which passes a == nil and panics at first use.
+func isNilBackend(b LeaseBackend) bool {
+	if b == nil {
+		return true
+	}
+	v := reflect.ValueOf(b)
+	switch v.Kind() {
+	case reflect.Pointer, reflect.Map, reflect.Slice, reflect.Func, reflect.Chan, reflect.Interface:
+		return v.IsNil()
+	}
+	return false
+}
+
+// safeLease runs a backend so that a panic in it is an error whose text
+// holds nothing the panic carried (a panic value can hold a credential, and
+// an unrecovered one reaches net/http's log or stops the renewal loop).
+type safeLease struct{ b LeaseBackend }
+
+func (s safeLease) Lease(ctx context.Context, req LeaseRequest) (got LeaseCredential, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			got, err = LeaseCredential{}, errors.New("the lease backend panicked in Lease")
+		}
+	}()
+	return s.b.Lease(ctx, req)
+}
+
+func (s safeLease) Release(ctx context.Context, id string) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = errors.New("the lease backend panicked in Release")
+		}
+	}()
+	return s.b.Release(ctx, id)
 }
 
 // NoLeaseBackend is the refusal where a provider-lease is asked of a pool
@@ -121,10 +165,10 @@ type leaseBackend struct {
 }
 
 func newLeaseBackend(b LeaseBackend, o Options) (*leaseBackend, error) {
-	if b == nil || o.BoxExpires == nil {
+	if isNilBackend(b) || o.BoxExpires == nil {
 		return nil, errors.New("a provider-lease issuer needs a lease backend and the boxes' leases")
 	}
-	return &leaseBackend{b: b, classOf: o.ClassOf, expires: o.BoxExpires, now: o.Now}, nil
+	return &leaseBackend{b: safeLease{b}, classOf: o.ClassOf, expires: o.BoxExpires, now: o.Now}, nil
 }
 
 func (b *leaseBackend) kind() string { return KindProviderLease }
@@ -165,10 +209,7 @@ func (b *leaseBackend) mint(ctx context.Context, req *Request, _ plan) (Credenti
 		return nil, fmt.Errorf("reading the box's machine class: %w", err)
 	}
 	got, err := b.b.Lease(ctx, LeaseRequest{Provider: req.Provider, Model: req.Model, Holder: "identity:" + req.Subject.IdentityID,
-		Box: req.Box, HostClass: class})
-	if err != nil {
-		return nil, fmt.Errorf("the lease backend did not lease: %w", err)
-	}
+		Name: req.Name, Box: req.Box, HostClass: class})
 	cred := leaseCred{id: got.LeaseID, value: got.Value, exp: exp}
 	if !got.ExpiresAt.IsZero() && got.ExpiresAt.Before(exp) {
 		cred.exp = got.ExpiresAt
@@ -182,6 +223,18 @@ func (b *leaseBackend) mint(ctx context.Context, req *Request, _ plan) (Credenti
 			}
 		}
 		return nil, errors.New(why + " (it was released)")
+	}
+	if err != nil {
+		// A backend may answer a lease id together with an error: what it
+		// holds is released, not left until the box ends.
+		if got.LeaseID != "" {
+			if rerr := b.revoke(context.WithoutCancel(ctx), cred); rerr != nil {
+				return nil, &unrevokedError{cred: cred, err: fmt.Errorf("the lease backend did not lease, and releasing what it held failed: %w", err)}
+			}
+		}
+		// The backend's error text is scrubbed of what it answered: a value
+		// must never reach the answer or the ledger.
+		return nil, errors.New("the lease backend did not lease: " + scrub(err.Error(), cred))
 	}
 	switch {
 	case got.LeaseID == "":

@@ -53,7 +53,7 @@ func TestJobGrantServedAgainAfterASwap(t *testing.T) {
 	df.set(func(d *doorGitHub) { d.runs[830] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 8301, 830, 1)
 	df.served(t, 8302, 830, 2)
-	df.applied(t, df.startOn(8302, 830, "acme/app", "potluck-8301")) // B takes A's runner
+	df.applied(t, df.startOn(8302, 830, "acme/app", "potluck-a1-8301")) // B takes A's runner
 	eventually(t, "B's token in A's box", df.marked)
 	all, _ := df.issued()
 	if len(all) != 1 {
@@ -72,7 +72,7 @@ func TestJobGrantServedAgainAfterASwap(t *testing.T) {
 	if g := df.guards()[2]; g == nil || g.Run == nil || g.Run.ID != 830 {
 		t.Fatalf("A's new box's guard: %+v", g)
 	}
-	df.applied(t, df.startOn(8301, 830, "acme/app", "potluck-8301-2"))
+	df.applied(t, df.startOn(8301, 830, "acme/app", "potluck-a1-8301-2"))
 	// Minted is not yet issued: the row turns issued once the token and the
 	// marker are in the box, after GitHub's fake has counted the mint.
 	eventually(t, "A's token in its new box", func() bool {
@@ -114,7 +114,7 @@ func TestJobGrantRowsForgotten(t *testing.T) {
 		}
 	}
 	df.served(t, 7921, 792, 3)
-	df.applied(t, df.startOn(7921, 792, "acme/app", "potluck-7921"))
+	df.applied(t, df.startOn(7921, 792, "acme/app", "potluck-a1-7921"))
 	eventually(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(ctx, 7921) })
 
 	for _, job := range []int64{7901, 7921} {
@@ -154,7 +154,7 @@ func TestJobGrantStartedBeforeTheHandle(t *testing.T) {
 	gate := df.gateAcquires(t)
 	df.deliver(t, "workflow_job", jobEvent("queued", 8001, 800, "acme/app", true, "self-hosted", "sengi"))
 	eventuallyBox(t, "the acquire asked", func() bool { return len(df.guards()) == 1 })
-	df.deliver(t, "workflow_job", df.startOn(8001, 800, "acme/app", "potluck-8001"))
+	df.deliver(t, "workflow_job", df.startOn(8001, 800, "acme/app", "potluck-a1-8001"))
 	eventually(t, "the start claimed the row while the handle is not recorded", func() bool {
 		return df.svc.JobSecretsState(context.Background(), 8001) == "issuing"
 	})
@@ -180,7 +180,7 @@ func TestJobGrantLateStartOfACompletedJob(t *testing.T) {
 	df.gh.jobDone[8102] = true
 	df.gh.mu.Unlock()
 	df.applied(t, jobEvent("completed", 8102, 810, "acme/app", true, "self-hosted", "sengi"))
-	df.applied(t, df.startOn(8102, 810, "acme/app", "potluck-8101"))
+	df.applied(t, df.startOn(8102, 810, "acme/app", "potluck-a1-8101"))
 	time.Sleep(500 * time.Millisecond)
 	if all, _ := df.issued(); len(all) != 0 || df.marked() {
 		t.Fatalf("a completed job's late start minted %+v, box secrets %v", all, df.boxSecrets())
@@ -256,7 +256,7 @@ func TestJobGrantStartWhileGitHubLags(t *testing.T) {
 	df.set(func(d *doorGitHub) { d.runs[820] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 8201, 820, 1)
 	df.ready(t, 1)
-	start := df.startOn(8201, 820, "acme/app", "potluck-8201")
+	start := df.startOn(8201, 820, "acme/app", "potluck-a1-8201")
 	df.gh.mu.Lock()
 	df.gh.status[8201], df.gh.runnerOf[8201] = "queued", ""
 	df.gh.mu.Unlock()
@@ -267,7 +267,7 @@ func TestJobGrantStartWhileGitHubLags(t *testing.T) {
 	}
 	df.gh.mu.Lock()
 	delete(df.gh.status, 8201)
-	df.gh.runnerOf[8201] = "potluck-8201"
+	df.gh.runnerOf[8201] = "potluck-a1-8201"
 	df.gh.mu.Unlock()
 	eventuallyBox(t, "the box's secrets issued", func() bool { return df.issuedAndMarked(context.Background(), 8201) })
 }
@@ -282,7 +282,7 @@ func TestJobGrantStartAfterItsCompletion(t *testing.T) {
 	df.set(func(d *doorGitHub) { d.runs[840] = doorRun{event: "push", branch: "main", sha: mainSHA} })
 	df.served(t, 8401, 840, 1)
 	df.served(t, 8402, 840, 2)
-	start := df.startOn(8402, 840, "acme/app", "potluck-8401") // GitHub's API: in progress on A's runner
+	start := df.startOn(8402, 840, "acme/app", "potluck-a1-8401") // GitHub's API: in progress on A's runner
 	df.applied(t, jobEvent("completed", 8402, 840, "acme/app", true, "self-hosted", "sengi"))
 	df.applied(t, start)
 	time.Sleep(500 * time.Millisecond)
@@ -314,7 +314,7 @@ func TestJobGrantIssuingLeftByARestart(t *testing.T) {
 	})
 	df.served(t, 8501, 850, 1)
 	df.served(t, 8502, 850, 2)
-	df.deliver(t, "workflow_job", df.startOn(8502, 850, "acme/app", "potluck-8501")) // B takes A's runner
+	df.deliver(t, "workflow_job", df.startOn(8502, 850, "acme/app", "potluck-a1-8501")) // B takes A's runner
 	select {
 	case <-gated:
 	case <-time.After(60 * time.Second):
@@ -342,7 +342,7 @@ func TestJobGrantStartTooLongAgo(t *testing.T) {
 	df.gh.jobStarts[8601] = df.clock.now().UTC().Format(time.RFC3339) // as its box was ready
 	df.gh.mu.Unlock()
 	df.clock.advance(250 * time.Second) // the in_progress applied 250 s later
-	df.applied(t, df.startOn(8601, 860, "acme/app", "potluck-8601"))
+	df.applied(t, df.startOn(8601, 860, "acme/app", "potluck-a1-8601"))
 	time.Sleep(500 * time.Millisecond)
 	if all, _ := df.issued(); len(all) != 0 || df.marked() {
 		t.Fatalf("a start 250 s ago minted %+v, box secrets %v", all, df.boxSecrets())
@@ -360,6 +360,6 @@ func TestJobGrantStartedBeforeItsBox(t *testing.T) {
 	df.gh.mu.Unlock()
 	df.served(t, 8701, 870, 1)
 	df.ready(t, 1)
-	df.deliver(t, "workflow_job", df.startOn(8701, 870, "acme/app", "potluck-8701"))
+	df.deliver(t, "workflow_job", df.startOn(8701, 870, "acme/app", "potluck-a1-8701"))
 	eventually(t, "the marker", df.marked)
 }

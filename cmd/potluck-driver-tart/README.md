@@ -122,7 +122,7 @@ A box is a VM kept up for its lease, which its holder drives with `exec` ([proto
 
 Before a box's `jit_config` runner starts, the supervisor reads its version (`bin/Runner.Listener --version`).
 A just-in-time runner never updates itself, and GitHub registers a deprecated one and then refuses it work, so
-below the pinned minimum (`runnerMinVersion` in `vmhost/runner_refresh.go`, now v2.338.2) the pinned release
+below the pinned minimum (`runnerMinVersion` in `vmhost/runner_refresh.go`, now v2.339.1) the pinned release
 replaces the image's `bin/` and `externals/` (its `.env`, `.path` and `_work` stay). The tarball (osx-arm64,
 linux-arm64 or linux-x64) comes from a host copy under `<state_dir>/cache/runner/`, downloaded once while the VM
 boots and kept only if its sha256 is the pinned one, and is checked against that sha256 again in the guest

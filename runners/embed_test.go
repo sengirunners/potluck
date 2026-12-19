@@ -164,7 +164,7 @@ func TestProgramReadsAJob(t *testing.T) {
 	f.gh.mu.Lock()
 	f.gh.jobStarts[6001] = "2026-11-23T10:00:00Z"
 	f.gh.mu.Unlock()
-	f.deliver(t, "workflow_job", startEvent(6001, 90, "acme/app", "potluck-6001"))
+	f.deliver(t, "workflow_job", startEvent(6001, 90, "acme/app", "potluck-a1-6001"))
 	eventually(t, "GitHub's start", func() bool {
 		j, _ = prog.broker.Job(ctx, 6001)
 		return !j.Started.IsZero()
@@ -173,7 +173,7 @@ func TestProgramReadsAJob(t *testing.T) {
 		t.Errorf("started job %+v, want start %v on %s", j, want, h.Handle)
 	}
 
-	f.deliver(t, "workflow_job", completedEvent(6001, 90, "acme/app", "potluck-6001", "success", "2026-11-23T10:07:30Z"))
+	f.deliver(t, "workflow_job", completedEvent(6001, 90, "acme/app", "potluck-a1-6001", "success", "2026-11-23T10:07:30Z"))
 	eventually(t, "GitHub's end", func() bool {
 		j, _ = prog.broker.Job(ctx, 6001)
 		return j.State == "done" && !j.Ended.IsZero()
@@ -185,7 +185,7 @@ func TestProgramReadsAJob(t *testing.T) {
 	// and the end is when the broker saw it.
 	f.deliver(t, "workflow_job", jobEvent("queued", 6002, 91, "acme/app", true, "self-hosted", "sengi"))
 	eventuallyBox(t, "the second job's box", func() bool { return len(liveBoxes(t, f)) == 1 })
-	f.started(t, 6002, 91, "acme/app", "potluck-6002")
+	f.started(t, 6002, 91, "acme/app", "potluck-a1-6002")
 	eventually(t, "the second job running", func() bool { j, _ := prog.broker.Job(ctx, 6002); return !j.Started.IsZero() })
 	f.gh.mu.Lock()
 	f.gh.status[6002], f.gh.conclusion[6002] = "completed", "success"
@@ -329,7 +329,7 @@ func TestProgramEndsARunningJob(t *testing.T) {
 	if err := prog.broker.EndJob(ctx, 6301, " "); !api.IsCode(err, api.CodeBadRequest) {
 		t.Errorf("ending a job without a reason: %v, want bad_request", err)
 	}
-	f.started(t, 6301, 90, "acme/app", "potluck-6301")
+	f.started(t, 6301, 90, "acme/app", "potluck-a1-6301")
 	eventually(t, "the job running", func() bool { j, _ := prog.broker.Job(ctx, 6301); return !j.Started.IsZero() })
 
 	// The host loses the box just as it is released: a watch then must not
@@ -386,7 +386,7 @@ func TestProgramEndsARunningJob(t *testing.T) {
 	f.gh.mu.Lock()
 	f.gh.status[6301], f.gh.conclusion[6301] = "completed", "failure"
 	f.gh.mu.Unlock()
-	f.deliver(t, "workflow_job", completedEvent(6301, 90, "acme/app", "potluck-6301", "failure", "2026-11-23T11:00:00Z"))
+	f.deliver(t, "workflow_job", completedEvent(6301, 90, "acme/app", "potluck-a1-6301", "failure", "2026-11-23T11:00:00Z"))
 	eventually(t, "the end applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.svc.Watch(ctx)
 	f.svc.Sweep(ctx)

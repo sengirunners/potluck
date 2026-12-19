@@ -126,6 +126,47 @@ type backend interface {
 	within(ceiling, params json.RawMessage) error
 }
 
+// safeBackend turns a panic in a kind's backend into an error that holds
+// nothing the panic carried: a panic value can hold a credential, and an
+// unrecovered one reaches net/http's log or stops the renewal loop.
+type safeBackend struct{ backend }
+
+func (s safeBackend) check(ctx context.Context, req Request) (p plan, refusal string, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			p, refusal, err = plan{}, "", errors.New("the issuer's backend panicked in check")
+		}
+	}()
+	return s.backend.check(ctx, req)
+}
+
+func (s safeBackend) mint(ctx context.Context, req *Request, p plan) (c Credential, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			c, err = nil, errors.New("the issuer's backend panicked in mint")
+		}
+	}()
+	return s.backend.mint(ctx, req, p)
+}
+
+func (s safeBackend) revoke(ctx context.Context, c Credential) (err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = errors.New("the issuer's backend panicked in revoke")
+		}
+	}()
+	return s.backend.revoke(ctx, c)
+}
+
+func (s safeBackend) settle(ctx context.Context, e Entry) (ok bool) {
+	defer func() {
+		if r := recover(); r != nil {
+			ok = false
+		}
+	}()
+	return s.backend.settle(ctx, e)
+}
+
 // plan is what a request is minted as, decided by the backend's check.
 type plan struct {
 	perms      map[string]string // what the credential may do (github-token: permissions, metadata read added)
@@ -274,7 +315,7 @@ func New(ctx context.Context, s Spec, o Options) (*Minted, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Minted{name: s.Name, b: b, o: o, born: o.Now(), held: map[string]*held{}}, nil
+	return &Minted{name: s.Name, b: safeBackend{b}, o: o, born: o.Now(), held: map[string]*held{}}, nil
 }
 
 // Kind is the credential kind the issuer mints.
