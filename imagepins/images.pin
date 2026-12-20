@@ -41,8 +41,8 @@ tart darwin ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f
 #   Mac from Cirrus Labs' Debian image (perl and git added, floor lowered to 1 vCPU and 2 GiB) and pushes it to
 #   ghcr.io/sengirunners/potluck-box-tart-linux (public); write the digest it prints here. No GitHub runner.
 tart linux ghcr.io/sengirunners/potluck-box-tart-linux@sha256:918d883297f39cb3da38d170b42c3cf1bb7876c5a8c616c136087529b8564589 name=small-linux min_cpu=1 min_memory_mb=2048 min_free_gb=10 pull_minutes=20 pull_gb=1 min_host_macos=13 arch=arm64
-oci linux ghcr.io/sengirunners/potluck-box-linux@sha256:639ebe31f8003112e64bab2f367de13a6a9ec923f8ac191ea2d234bb78949dbb runner_dir=/home/runner
-oci linux ghcr.io/sengirunners/potluck-box-agent@sha256:b7255eacdd88f9eaa03c1f5fc03fcd026a610beee935f29ed52acba8500d8862 runner_dir=/home/runner template=agent
+oci linux ghcr.io/sengirunners/potluck-box-linux@sha256:52d4579f4396c53e7466f5be79da3701e7a2382a8c3f89232c6dd1024feacc89 runner_dir=/home/runner
+oci linux ghcr.io/sengirunners/potluck-box-agent@sha256:4907fdbed73eb4e7dfa33ea6c701202266230c9cf9c23999f00d2724acf073dc runner_dir=/home/runner template=agent
 # Built by box-images run 43289820968 from its freshly published agent/Linux chain.
 oci linux ghcr.io/sengirunners/potluck-box-browser@sha256:28b009beab77de08afbc02a1205085a4e595191f32198e4c8df3e164583b487e runner_dir=/home/runner template=browser
 # min_free_gb budgets download, unpacked disk and box space; pull_minutes bounds the pull; pull_gb is about what a
@@ -50,6 +50,9 @@ oci linux ghcr.io/sengirunners/potluck-box-browser@sha256:28b009beab77de08afbc02
 # Named Mac image: selected alone by --with xcode, not as a sandbox template.
 # Cirrus Xcode 26.3 (67.5 GB download, 120 GB disk); runner refreshed by the driver before each Actions job.
 tart darwin ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:39980f3a654be50fab35d8ead868b25b7b5c52adb59ec2fca23073c714cac9c6 min_cpu=2 min_memory_mb=4096 runner_dir=actions-runner root=on name=xcode min_free_gb=200 pull_minutes=180 pull_gb=68 min_host_macos=26 arch=arm64
+# Cirrus Xcode 27.2 on Tahoe (tag 27.2, read from ghcr.io 2026-12-20; 70.8 GB download, 140 GB disk; Tart config
+# cpuCountMin 2, memorySizeMin 4096 MiB). For iOS apps that need the iOS 27 SDK; selected alone by --with xcode27.
+tart darwin ghcr.io/cirruslabs/macos-tahoe-xcode@sha256:f8315a2f627daf64ab2c4e11d29a4d267953902a16151ee28fcdd7185927c317 min_cpu=2 min_memory_mb=4096 runner_dir=actions-runner root=on name=xcode27 min_free_gb=200 pull_minutes=180 pull_gb=71 min_host_macos=26 arch=arm64
 # Sequoia alternative for macOS 15 hosts: upstream manifest/config inspected 2026-11-19.
 # Digest 8386ef67, arm64/darwin, cpuCountMin=2, memorySizeMin=4294967296, 25.4 GB compressed.
 # Host floor 15 is conservative Potluck policy; live exact-digest boot/isolation proof remains open.

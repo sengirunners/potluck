@@ -9,7 +9,14 @@ The file: "MZR1", a uint32 header length, the header (JSON, padded to 4 bytes), 
 positions (int16 x3, quantised to the header's centre and scale), normals (int8 x3), colours (uint8 x4: sRGB, and
 the material's roughness x200, or 255 for a glowing material), each array padded to 4 bytes, and triangle indices
 (uint16 x3). Positions are the picture's pose in Blender's world space (z up, -y towards the camera); each part names
-its parent and the pivot it turns about, and each plate its centre, its axis and the top of its stick.
+its parent and the pivot it turns about, and each plate its centre, its axis and the top of its stick. The eyes are a
+part of their own, with the face's up and right ("face"), so robot.js can blink them and glance them across the
+screen; the antenna is its own part, so it can lag behind the head. The lights carry a warm rim from behind ("rim").
+
+The still the page shows before the robot is live, and for good without WebGL or with reduced motion
+(mezze/public/img/robot.webp), is the live robot's own first frame: robot.js drawn in headless Chrome at the picture's
+880x960, twice over and halved, on a transparent ground, then `cwebp -q 86 -alpha_q 100 -m 6`. Draw it again whenever
+this file changes, so the still and the first frame stay one picture.
 """
 import bpy, bmesh, math, json, os, random, struct, sys
 from mathutils import Vector, Matrix
@@ -23,6 +30,21 @@ sc = bpy.context.scene
 sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 from mezze_shapes import *  # the helpers, the palette, the plate and the tapas (build/mezze_shapes.py)
+
+# The live robot's finish, kept here so the props (build/mezze-props.py) keep theirs: the shells are smooth, glazed
+# ceramic rather than facets; limbs are smooth tubes with flat ends; the joints stay faceted, the picture's gems.
+def shell(loc, r, m, scale=(1, 1, 1)):
+    return sphere(loc, r, m, 3, scale, flat=False)
+def tube(a, b, r, m, verts=12):
+    o = limb(a, b, r, m, verts)
+    for p in o.data.polygons: p.use_smooth = abs(p.normal.z) < 0.5  # the sides smooth, the ends flat
+    return o
+def rounded(o, segments=3):
+    o.modifiers["b"].segments = segments; return o
+glaze = mat("glaze", CREAM, .09, spec=1.0)          # the shells: glossier than the props' cream
+visor = mat("visor", "#1E2B2A", .06, spec=1.0)      # the face: a dark glass screen
+rim_m = mat("rimband", "#2A3A39", .3)               # the screen's bezel
+blush = mat("blush", "#FF8A7A", .3, emit=.6)        # cheeks on the screen
 
 # Parts: every object made while a part is open belongs to it.
 PARTS = []  # [name, parent, pivot, set of objects, extra]
@@ -50,28 +72,28 @@ def empty(name, loc):
     e = bpy.data.objects.new(name, None); sc.collection.objects.link(e); e.location = loc; return e
 
 part("root", None, (0.06, -0.1, 0.07))
-limb((0.0, 0, 0.3), (0.0, 0, 1.35), 0.16, sage)
+tube((0.0, 0, 0.3), (0.0, 0, 1.35), 0.16, sage)
 sphere((0.0, 0, 0.5), 0.2, cream, 1)
-box((0.06, -0.1, 0.14), (0.44, 0.58, 0.14), terra, bevel=0.07)
+rounded(box((0.06, -0.1, 0.14), (0.44, 0.58, 0.14), terra, bevel=0.07))
 part("kick", "root", (-0.02, 0, 1.32))
 sphere((-0.02, 0, 1.32), 0.3, cream, 1)
-limb((-0.05, 0, 1.3), (-0.9, 0.1, 0.8), 0.15, sage)
+tube((-0.05, 0, 1.3), (-0.9, 0.1, 0.8), 0.15, sage)
 sphere((-0.9, 0.1, 0.8), 0.19, cream, 1)
-limb((-0.9, 0.1, 0.8), (-1.5, 0.1, 1.4), 0.14, sage)
+tube((-0.9, 0.1, 0.8), (-1.5, 0.1, 1.4), 0.14, sage)
 sphere((-1.5, 0.1, 1.4), 0.17, cream, 1)
-box((-1.62, 0.1, 1.5), (0.4, 0.22, 0.09), terra, rot=(0, math.radians(-38), 0), bevel=0.05)
+rounded(box((-1.62, 0.1, 1.5), (0.4, 0.22, 0.09), terra, rot=(0, math.radians(-38), 0), bevel=0.05))
 STICK_FOOT = (-1.68, 0.1, 1.63)
 
 _b = set(bpy.data.objects)
 part("body", "root", PIV)
-sphere((0, 0, 1.95), 1.0, cream, 2, (0.78, 0.6, 0.78))
+shell((0, 0, 1.95), 1.0, glaze, (0.78, 0.6, 0.78))
 sphere((0, -0.37, 1.9), 0.5, teal, 2, (0.9, 0.33, 0.95))
 sphere((0, -0.58, 1.97), 0.12, mat("btn", RUBY, .15, emit=1.2), 1)
 for i, c in enumerate((SAFF, AMET)):
     sphere((-0.15 + 0.3 * i, -0.56, 1.68), 0.075, mat("d" + c, c, .15, emit=.5), 1)
-bpy.ops.mesh.primitive_torus_add(major_radius=0.7, minor_radius=0.075, major_segments=14, minor_segments=5, location=(0, 0, 1.45))
-t = bpy.context.object; t.scale = (1, 0.78, 1); put(t, terra, True)
-box((0, 0.5, 2.15), (0.4, 0.14, 0.3), sky, bevel=0.05)
+bpy.ops.mesh.primitive_torus_add(major_radius=0.7, minor_radius=0.075, major_segments=24, minor_segments=8, location=(0, 0, 1.45))
+t = bpy.context.object; t.scale = (1, 0.78, 1); put(t, terra, False)
+rounded(box((0, 0.5, 2.15), (0.4, 0.14, 0.3), sky, bevel=0.05))
 for dx in (-0.25, 0, 0.25):
     cyl((dx, 0.5, 2.5), 0.065, 0.2, mat("saff", SAFF, .12, spec=1.0), 8)
 RK = [empty("rk%d" % i, (dx, 0.5, 2.55)) for i, dx in enumerate((-0.25, 0, 0.25))]
@@ -81,23 +103,33 @@ HAND_L, HAND_R = (-1.75, -0.15, 3.05), (1.85, -0.1, 3.15)
 for side, (a, b, c) in (("arm_l", (SH_L, EL_L, HAND_L)), ("arm_r", (SH_R, EL_R, HAND_R))):
     part(side, "body", a)  # pivot in the picture's pose is fixed below, once the lean is applied
     sphere(a, 0.2, sky, 1)
-    limb(a, b, 0.12, sage); sphere(b, 0.15, cream, 1); limb(b, c, 0.12, sage)
+    tube(a, b, 0.12, sage); sphere(b, 0.15, cream, 1); tube(b, c, 0.12, sage)
     sphere(c, 0.19, terra, 1)
 HL, HR = empty("hl", HAND_L), empty("hr", HAND_R)
 SHL, SHR = empty("shl", SH_L), empty("shr", SH_R)
 _h = set(bpy.data.objects)
 HEAD = (0.0, -0.02, 3.2)
 part("head", "body", (0, 0, 2.75))
-sphere(HEAD, 1.0, cream, 2, (1.05, 0.85, 0.85))
-box((0, -0.8, 3.18), (0.84, 0.08, 0.52), ink, bevel=0.14)
-sphere((-0.3, -0.9, 3.25), 0.15, eye, 2, (1, 0.45, 1))
-sphere((0.3, -0.9, 3.25), 0.15, eye, 2, (1, 0.45, 1))
-limb((-0.12, -0.9, 2.94), (0.2, -0.9, 2.94), 0.05, eye, 6)
+shell(HEAD, 1.0, glaze, (1.05, 0.85, 0.85))
+rounded(box((0, -0.8, 3.18), (0.9, 0.08, 0.57), rim_m, bevel=0.17), 4)
+rounded(box((0, -0.83, 3.18), (0.84, 0.07, 0.52), visor, bevel=0.14), 4)
+limb((-0.12, -0.92, 2.94), (0.2, -0.92, 2.94), 0.05, eye, 6)
 for sx in (-1, 1):
-    cyl((sx * 1.02, 0, 3.15), 0.26, 0.2, terra, 10, rot=(0, math.radians(90), 0))
-limb((0, 0, 3.95), (0.06, 0, 4.35), 0.045, stick_m, 6)
-sphere((0.07, 0, 4.45), 0.15, red, 2)
+    sphere((sx * 0.56, -0.91, 3.0), 0.085, blush, 2, (1.3, 0.25, 0.7))
+    cyl((sx * 1.02, 0, 3.15), 0.26, 0.2, terra, 16, rot=(0, math.radians(90), 0))
+    cyl((sx * 1.13, 0, 3.15), 0.15, 0.04, cream, 12, rot=(0, math.radians(90), 0))
+EYES = (0.0, -0.92, 3.25)
+ANT = (-0.36, -0.12, 3.85)
+part("antenna", "head", ANT)
+tube(ANT, (-0.56, -0.12, 4.30), 0.045, stick_m, 8)
+sphere((-0.61, -0.12, 4.40), 0.15, red, 2, flat=False)
+sphere((-0.65, -0.22, 4.45), 0.035, mat("antglint", "#FFE8E0", .1, emit=1), 1)
+part("eyes", "head", EYES)
+sphere((-0.3, -0.92, 3.25), 0.15, eye, 2, (1, 0.45, 1))
+sphere((0.3, -0.92, 3.25), 0.15, eye, 2, (1, 0.45, 1))
 NECK = empty("neck", (0, 0, 2.75))
+ANTP, EYEP = empty("antp", ANT), empty("eyep", EYES)
+EUP, ERT = empty("eup", (EYES[0], EYES[1], EYES[2] + 1)), empty("ert", (EYES[0] + 1, EYES[1], EYES[2]))
 EH = grp(_h, Vector((0, 0, 2.75)), HEADROLL)
 EB = grp(_b, PIV, LEAN)
 bpy.context.view_layer.update()
@@ -108,6 +140,9 @@ for p in PARTS:  # the pivots, where they are in the picture's pose
     if p[0] == "arm_l": p[2] = W(SHL)
     if p[0] == "arm_r": p[2] = W(SHR)
     if p[0] == "head": p[2] = W(NECK)
+    if p[0] == "antenna": p[2] = W(ANTP)
+    if p[0] == "eyes":  # the face's own up and right, for blinking and glancing on the screen
+        p[2] = W(EYEP); p[4] = {"up": list((W(EUP) - W(EYEP)).normalized()), "right": list((W(ERT) - W(EYEP)).normalized())}
 
 # ---------- plates ----------
 # name, plate centre (x, z), tilt, rim colour, the stick's start, the part that carries it, food
@@ -171,6 +206,7 @@ cam_m = Matrix.Translation(target - 20 * look) @ Matrix.Rotation(th, 4, "X")
 view = cam_m.inverted()
 sun_dir = (Matrix.Rotation(math.radians(-25), 3, "Z") @ Matrix.Rotation(math.radians(8), 3, "Y") @ Matrix.Rotation(math.radians(68), 3, "X")) @ Vector((0, 0, 1))
 fill_dir = Vector((5, -8, 4)).normalized()
+rim_dir = Vector((-4, 7, 5)).normalized()  # a warm light from behind, up and to the left: the edges glow
 
 # ---------- write ----------
 bpy.context.view_layer.update()
@@ -217,6 +253,8 @@ for (name, parent, pivot, objs, extra), (vs, ts) in data:
     bc = sum(pts, Vector()) / len(pts)
     j = {"name": name, "parent": parent, "pivot": [round(x, 4) for x in pivot] if pivot is not None else None,
          "verts": len(vs), "tris": len(ts), "bound": [round(bc.x, 4), round(bc.y, 4), round(bc.z, 4), round(max((p - bc).length for p in pts), 4)]}
+    if "up" in extra:
+        j["face"] = {k: [round(x, 4) for x in extra[k]] for k in ("up", "right")}
     if name.startswith("plate:"):
         pl = dict(plates)[extra["label"]]
         mw = pl.matrix_world
@@ -225,10 +263,11 @@ for (name, parent, pivot, objs, extra), (vs, ts) in data:
     parts_json.append(j)
 
 header = {"size": [RW, RH], "quant": {"centre": [round(x, 5) for x in centre], "scale": round(scale, 5)},
-          "camera": {"view": [round(view[r][c], 6) for c in range(4) for r in range(4)], "ortho": 6.5},
+          "camera": {"view": [round(view[r][c], 6) for c in range(4) for r in range(4)], "ortho": 6.82},
           "lights": {"sun": [round(x, 4) for x in sun_dir], "sunColor": [1, .96, .9], "sunEnergy": 2.3,
-                     "fill": [round(x, 4) for x in fill_dir], "fillColor": [.85, .92, 1], "sky": [1, .97, .92]},
-          "shadows": [{"at": [0.06, -0.1], "r": [0.75, 0.6], "a": 0.32}, {"at": [1.7, -0.5], "r": [0.85, 0.6], "a": 0.26},
+                     "fill": [round(x, 4) for x in fill_dir], "fillColor": [.85, .92, 1], "sky": [1, .97, .92],
+                     "rim": [round(x, 4) for x in rim_dir], "rimColor": [1, .78, .6]},
+          "shadows": [{"at": [0.06, -0.1], "r": [0.75, 0.6], "a": 0.32, "follow": "root"}, {"at": [1.7, -0.5], "r": [0.85, 0.6], "a": 0.26},
                       {"at": [-1.4, -0.5], "r": [0.8, 0.6], "a": 0.18}],
           "parts": parts_json}
 hb = pad4(json.dumps(header, separators=(",", ":")).encode())

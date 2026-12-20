@@ -198,9 +198,12 @@ test("the robot's model file parses, lines up with the picture, and has every pl
     for (const i of p.idx) assert.ok(i < p.verts, `${p.name}: index in range`);
   }
   // Every label is tied to a part of the model, and the picture's seven labels are there.
-  const tagged = [...HTML.matchAll(/<li data-part="([^"]+)"[^>]*><i class="d\d"><\/i>([^<]+)<\/li>/g)];
-  assert.deepEqual(tagged.map((m) => m[2]).sort(), ["Ana's agents", "Leo's agents", "events", "mail", "sessions", "work items", "your agent"]);
-  for (const [, part] of tagged) assert.ok(names.includes(part), part);
+  const tagged = [...HTML.matchAll(/<li data-part="([^"]+)"[^>]*><a href="#([^"]+)"[^>]*><i class="d\d"><\/i>([^<]+)<\/a><\/li>/g)];
+  assert.deepEqual(tagged.map((m) => m[3]).sort(), ["Ana's agents", "Leo's agents", "events", "mail", "sessions", "work items", "your agent"]);
+  for (const [, part, target] of tagged) {
+    assert.ok(names.includes(part), part);
+    assert.ok(HTML.includes(`<h2 id="${target}">`), target);
+  }
   assert.ok(buf.length < 256 * 1024, `the model is ${buf.length} bytes`);
 });
 

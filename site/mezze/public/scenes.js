@@ -6,6 +6,7 @@
 // index.html loads this, as it loads robot.js, only when motion is welcome, and it starts after the page has loaded,
 // when the browser is idle. A plate shows its still picture until its scene comes near; then its sheet of turns loads.
 // If the reader turns reduced motion on, everything stops and goes back to as drawn; turned off again, it starts again.
+import { paused as reduce } from "./motion.js";
 import { COLS, SPIN, TURNS } from "./plates.js";
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
@@ -14,7 +15,6 @@ const q = (sel, root = document) => root.querySelector(sel);
 class Spring { constructor(k = 90, d = 7) { this.x = 0; this.v = 0; this.to = 0; this.k = k; this.d = d; }
   step(dt) { this.v += (-this.k * (this.x - this.to) - this.d * this.v) * dt; this.x += this.v * dt; return this.x; } }
 const ROWS = Math.ceil(TURNS / COLS);
-const reduce = matchMedia("(prefers-reduced-motion: reduce)");
 
 // Every scene as drawn, to go back to when the reader turns reduced motion on.
 const ATTRS = ["transform", "opacity", "stroke-dashoffset", "stroke", "class"];
@@ -24,14 +24,15 @@ const asDrawn = [...document.querySelectorAll(".scene, .scene *")].map((el) => (
 // ---------- plates ----------
 const plates = [...document.querySelectorAll(".dish")].map((el) => {
   const p = { el, tilt: new Spring(60, 4.5), bob: new Spring(140, 9), phase: Math.random() * 9, spin: Math.random() * 6.3,
-    dir: Math.random() < 0.5 ? -1 : 1, sec: el.closest("section"), sheet: false };
+    dir: Math.random() < 0.5 ? -1 : 1, picture: el.closest(".scene"), sheet: false };
   let last = null;
   el.addEventListener("pointermove", (e) => {
+    if (reduce.matches) return;
     if (last) { p.tilt.v += clamp((e.clientX - last.x) * 6, -160, 160); p.bob.v += clamp((e.clientY - last.y) * 4, -80, 80); }
     last = { x: e.clientX, y: e.clientY };
   });
   el.addEventListener("pointerleave", () => { last = null; });
-  el.addEventListener("pointerdown", () => { p.tilt.v += p.dir * 140; p.bob.v -= 90; });
+  el.addEventListener("pointerdown", () => { if (reduce.matches) return; p.tilt.v += p.dir * 140; p.bob.v -= 90; });
   return p;
 });
 function drawPlate(p, t) {
@@ -50,14 +51,20 @@ function useSheet(p) {
   if (p.sheet || p.loading) return;
   p.loading = true;
   const src = `/img/props/plate-${p.el.dataset.food}-turns.webp`, img = new Image();
-  img.onload = () => { p.loading = false; p.sheet = true; p.el.style.backgroundImage = `url(${src})`; p.el.style.backgroundSize = `${COLS * 100}% ${ROWS * 100}%`; };
+  img.onload = () => {
+    p.loading = false;
+    if (reduce.matches) return;
+    p.sheet = true;
+    p.el.style.backgroundImage = `url(${src})`;
+    p.el.style.backgroundSize = `${COLS * 100}% ${ROWS * 100}%`;
+  };
   img.onerror = () => { p.loading = false; };
   img.src = src;
 }
 
 // ---------- helpers for the scenes ----------
 const swings = [...document.querySelectorAll(".tk")].map((g) => ({ g, px: +g.dataset.px, py: +g.dataset.py, rest: +g.dataset.rest,
-  s: new Spring(30, 2.2), phase: Math.random() * 9, sec: g.closest("section") }));
+  s: new Spring(30, 2.2), phase: Math.random() * 9, picture: g.closest(".scene") }));
 const drawSwing = (w, t, dy = 0) => w.g.setAttribute("transform", `translate(0 ${dy.toFixed(2)}) rotate(${(w.rest + w.s.x + Math.sin(t * 1.3 + w.phase) * 0.8).toFixed(2)} ${w.px} ${w.py})`);
 // A pop: something that scales on a spring (x = -1 is gone, 0 is full size). SVG groups scale about data-cx/cy.
 const pop = (el) => ({ el, s: new Spring(180, 11), svg: el instanceof SVGElement, draw() {
@@ -66,9 +73,9 @@ const pop = (el) => ({ el, s: new Spring(180, 11), svg: el instanceof SVGElement
   else this.el.style.transform = `scale(${k.toFixed(3)})`;
 } });
 const onScreen = new Set();
-const sections = [...new Set([...document.querySelectorAll(".scene")].map((s) => s.closest("section")))];
+const pictures = document.querySelectorAll(".scene");
 const scenes = [];
-const scene = (name, fn) => { const sec = q(`[data-beat="${name}"]`); if (sec) scenes.push({ sec, fn, t0: null }); };
+const scene = (name, fn) => { const sec = q(`[data-beat="${name}"]`); if (sec) scenes.push({ sec, picture: q(".scene", sec), fn, t0: null }); };
 const swung = new Set();
 
 // The pass: the heat lamps breathe.
@@ -76,7 +83,7 @@ scene("pass", (t, sec) => { q(".lamps", sec).setAttribute("opacity", (0.75 + 0.2
 
 // Mail: a new note drops onto the rail and knocks its neighbours; the idle plate gets its one line.
 const mailSec = q('[data-beat="mail"]');
-const mailSwings = swings.filter((w) => w.sec === mailSec);
+const mailSwings = swings.filter((w) => mailSec.contains(w.g));
 mailSwings.forEach((w) => swung.add(w));
 const newTk = mailSwings.find((w) => w.g.classList.contains("new"));
 const inbox = pop(q(".inbox", mailSec)), drop = new Spring(120, 10);
@@ -205,34 +212,35 @@ scene("mach", (t, sec, dt, fresh) => {
     p.el.style.opacity = Math.min(1, f * 10, (1 - f) * 10).toFixed(3);
     p.spin += SPIN * dt * 1.5; showTurn(p.el, p.spin);
   });
-  if (Math.floor(t / 5) !== lastKick) { lastKick = Math.floor(t / 5); swings.forEach((w) => { if (w.sec === sec) w.s.v += 50; }); }
+  if (Math.floor(t / 5) !== lastKick) { lastKick = Math.floor(t / 5); swings.forEach((w) => { if (sec.contains(w.g)) w.s.v += 50; }); }
 });
 
 // ---------- the loop: runs only while a scene is on screen and motion is welcome ----------
-let raf = 0, prev = 0;
+let raf = 0, prev = 0, elapsed = 0;
 function frame(now) {
   raf = 0;
-  if (reduce.matches) return asBefore(); // as well as on the change event, which not every browser sends
-  if (!onScreen.size) return;
-  const dt = Math.min(0.05, (now - prev) / 1000); prev = now;
-  const t = now / 1000;
+  if (reduce.matches) return;
+  if (document.hidden || !onScreen.size) return;
+  const dt = clamp((now - prev) / 1000, 0, 0.05); prev = now;
+  elapsed += dt;
+  const t = elapsed;
   for (const p of plates) {
-    if (!onScreen.has(p.sec)) continue;
+    if (!onScreen.has(p.picture)) continue;
     p.tilt.step(dt); p.bob.step(dt);
     p.spin += SPIN * p.dir * dt * (1 + Math.min(2, Math.abs(p.tilt.v) * 0.01));
     drawPlate(p, t);
   }
   for (const s of scenes) {
-    if (!onScreen.has(s.sec)) { s.t0 = null; continue; }
+    if (!onScreen.has(s.picture)) { s.t0 = null; continue; }
     const fresh = s.t0 === null;
     if (fresh) s.t0 = t;
     s.fn(t - s.t0, s.sec, dt, fresh);
   }
-  swings.forEach((w) => { if (!swung.has(w) && onScreen.has(w.sec)) { w.s.step(dt); drawSwing(w, t); } });
+  swings.forEach((w) => { if (!swung.has(w) && onScreen.has(w.picture)) { w.s.step(dt); drawSwing(w, t); } });
   raf = requestAnimationFrame(frame);
 }
 function wake() {
-  if (raf || reduce.matches || !onScreen.size) return;
+  if (raf || document.hidden || reduce.matches || !onScreen.size) return;
   prev = performance.now();
   raf = requestAnimationFrame(frame);
 }
@@ -254,18 +262,28 @@ function asBefore() {
 
 // What is near loads its sheets; what is on screen moves.
 const near = new IntersectionObserver((es) => es.forEach((e) => {
-  if (e.isIntersecting && !reduce.matches) plates.forEach((p) => { if (p.sec === e.target) useSheet(p); });
+  if (e.isIntersecting && !reduce.matches) plates.forEach((p) => { if (p.picture === e.target) useSheet(p); });
 }), { rootMargin: "150px 0px" });
 const seen = new IntersectionObserver((es) => {
   es.forEach((e) => e.isIntersecting ? onScreen.add(e.target) : onScreen.delete(e.target));
   wake();
-}, { rootMargin: "80px 0px" });
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden) return wake();
+  cancelAnimationFrame(raf);
+  raf = 0;
+});
 reduce.addEventListener("change", () => {
+  document.documentElement.classList.toggle("animated", !reduce.matches);
   if (reduce.matches) return asBefore();
-  for (const sec of sections) { near.unobserve(sec); near.observe(sec); }
+  for (const el of pictures) { near.unobserve(el); near.observe(el); }
   wake();
 });
-const start = () => sections.forEach((sec) => { near.observe(sec); seen.observe(sec); });
+// Observe the art itself. On phones the accompanying text can fill a screen on its own.
+const start = () => {
+  document.documentElement.classList.toggle("animated", !reduce.matches);
+  pictures.forEach((el) => { near.observe(el); seen.observe(el); });
+};
 const whenIdle = (fn) => (window.requestIdleCallback ? requestIdleCallback(fn, { timeout: 1500 }) : setTimeout(fn, 200));
 if (document.readyState === "complete") whenIdle(start);
 else addEventListener("load", () => whenIdle(start), { once: true });

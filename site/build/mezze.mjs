@@ -4,7 +4,7 @@
 // copies the font from public/fonts so there is one copy of it in the repository.
 //
 // Hand-written under mezze/public/: index.html (outside its markers), site.css, scenes.js, thanks.html,
-// site.webmanifest, img/robot.webp and og/home.png (from Mezze's private design source, its social-preview assets, the image Jackson picked), the
+// site.webmanifest, img/robot.webp (the live model at rest) and og/home.png (the original social preview), the
 // icons (`npm run og-assets` draws them from the olive below) and the IndexNow key file. Drawn by hand-run tools and
 // committed: 3d/robot.bin (build/mezze-robot.py) and img/props/ (build/mezze-props.mjs).
 import { readFileSync } from "node:fs";

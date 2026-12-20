@@ -57,18 +57,21 @@
     <p class="fine">On one machine it needs no account and no cloud. Mezze's source is not public yet; <a href="#talk">ask to try it</a>.</p>
     <p class="ctas"><a class="btn solid" href="#start">See the quick start</a> <a class="btn line" href="#talk">Ask to try it</a></p>
   </div>
-  <figure class="stage">
-    <img src="/img/robot.webp" width="880" height="960" alt="A low-poly robot, labelled your agent, stands on one leg spinning six plates of tapas on sticks, labelled sessions, events, Leo's agents, work items, mail and Ana's agents.">
-    <ul class="tags" aria-hidden="true">
-      <li data-part="plate:sessions" style="--x:47%;--y:0%"><i class="d4"></i>sessions</li>
-      <li data-part="plate:events" style="--x:86%;--y:1%"><i class="d5"></i>events</li>
-      <li data-part="plate:Leo's agents" style="--x:22%;--y:14%"><i class="d0"></i>Leo's agents</li>
-      <li data-part="plate:work items" style="--x:70%;--y:36%"><i class="d3"></i>work items</li>
-      <li data-part="plate:mail" style="--x:88%;--y:44%"><i class="d2"></i>mail</li>
-      <li data-part="plate:Ana's agents" style="--x:20%;--y:56%"><i class="d1"></i>Ana's agents</li>
-      <li data-part="root" style="--x:72%;--y:74%"><i class="d6"></i>your agent</li>
-    </ul>
-  </figure>
+  <div class="illustration">
+    <figure class="stage">
+      <img src="/img/robot.webp" width="880" height="960" alt="A low-poly robot, labelled your agent, stands on one leg spinning six plates of tapas on sticks, labelled sessions, events, Leo's agents, work items, mail and Ana's agents.">
+      <ul class="tags" aria-label="Explore Mezze">
+        <li data-part="plate:sessions" style="--x:47%;--y:0%"><a href="#run-h" aria-label="Agent sessions"><i class="d4"></i>sessions</a></li>
+        <li data-part="plate:events" style="--x:86%;--y:1%"><a href="#ask-h" aria-label="Events and approvals"><i class="d5"></i>events</a></li>
+        <li data-part="plate:Leo's agents" style="--x:22%;--y:14%"><a href="#mach-h" aria-label="Leo’s agents on other machines"><i class="d0"></i>Leo's agents</a></li>
+        <li data-part="plate:work items" style="--x:70%;--y:36%"><a href="#lease-h" aria-label="Claiming work items"><i class="d3"></i>work items</a></li>
+        <li data-part="plate:mail" style="--x:88%;--y:44%"><a href="#mail-h" aria-label="Agent mail"><i class="d2"></i>mail</a></li>
+        <li data-part="plate:Ana's agents" style="--x:20%;--y:56%"><a href="#pass-h" aria-label="Ana’s agents on one machine"><i class="d1"></i>Ana's agents</a></li>
+        <li data-part="root" style="--x:72%;--y:74%"><a href="#works-h" aria-label="Your agent and its tools"><i class="d6"></i>your agent</a></li>
+      </ul>
+    </figure>
+    <div class="motion-control"><button type="button" id="motion" hidden>Play animations</button></div>
+  </div>
 </section>
 
 <section class="open wrap" id="does" aria-labelledby="open-h">
@@ -409,12 +412,25 @@ zm ls                                      <span class="c"># sessions, the ones 
   </nav>
 </footer>
 <script type="module">
-// The live robot (robot.js) and the moving scenes below it (scenes.js) are loaded only when motion is welcome, or once
-// the reader turns reduced motion off; until then every picture stays as drawn.
-const still = matchMedia("(prefers-reduced-motion: reduce)");
-const load = () => { import("/robot.js"); import("/scenes.js"); };
-if (still.matches) still.addEventListener("change", load, { once: true });
-else load();
+import { setupMotion, startStill } from "/motion.js";
+
+if ("IntersectionObserver" in window && "ResizeObserver" in window) {
+  setupMotion({
+    reduced: matchMedia("(prefers-reduced-motion: reduce)"),
+    light: startStill({
+      small: matchMedia("(max-width: 760px), (pointer: coarse)").matches,
+      hardwareConcurrency: navigator.hardwareConcurrency,
+      deviceMemory: navigator.deviceMemory,
+      connection: navigator.connection,
+    }),
+    button: document.querySelector("#motion"),
+    async load() {
+      // Each enhancement can fail independently. Every illustration starts as HTML.
+      const results = await Promise.allSettled([import("/robot.js"), import("/scenes.js")]);
+      return results.some((result) => result.status === "fulfilled");
+    },
+  });
+}
 </script>
 </body>
 </html>

@@ -64,7 +64,11 @@ func TestStartedOnAnotherBrokersRunnerStandsDown(t *testing.T) {
 	if why := f.jobs(t)[9001].Why; !strings.Contains(why, "another runner") || !strings.Contains(why, "potluck-a2-9001") {
 		t.Errorf("why: %q", why)
 	}
-	if !f.logged("job 9001 started on another broker's runner potluck-a2-9001: box released") {
+	// The box can be up before its handle is recorded (jobs.go records it after
+	// Acquire returns): then the stand-down is the "as it comes up" line, and
+	// the handle's own write finds the job done and releases the box.
+	if !f.logged("job 9001 started on another broker's runner potluck-a2-9001: box released") &&
+		!f.logged("job 9001 started on another broker's runner potluck-a2-9001: its box is released as it comes up") {
 		t.Error("no stand-down line in the log")
 	}
 	f.gh.mu.Lock()

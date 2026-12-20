@@ -1,18 +1,20 @@
 // mezze.sh's live robot: the robot of Mezze's picture, drawn with WebGL from /3d/robot.bin (written by
-// build/mezze-robot.py), balancing its six plates. It sways a little at rest; the pointer is a hand that can touch
-// it: the part it touches (an arm, the head, a plate, the body) is pushed the way the pointer moves, harder the faster
-// it moves, and every joint springs back. The plates tilt, slide and wobble on their sticks but never fall: every
-// angle and slide is clamped. The head looks towards a pointer nearby.
+// build/mezze-robot.py), balancing its six plates. At rest it is alive but calm: it breathes, shifts its weight,
+// pumps its arms a little to keep the plates turning, glances about and blinks, and its antenna follows its head a
+// beat late. The pointer is a hand that can touch it: the part it touches (an arm, the head, a plate, the body) is
+// pushed the way the pointer moves, harder the faster it moves, and every joint springs back and settles. The plates
+// tilt, slide and wobble on their sticks but never fall: every angle and slide is limited. Its eyes, then its head,
+// turn towards a pointer nearby. The first frame is the picture's pose exactly, and life fades in from there.
 //
 // It never blocks the page: it starts after the load event, when the browser is idle, and only when the picture is
 // on screen. Until its first frame, and for good when there is no WebGL, when the reader prefers reduced motion, or
 // without script, the picture (img/robot.webp, the same pose) stays.
+import { paused as reduce } from "./motion.js";
 import { SPIN } from "./plates.js"; // radians a second: the plates turn on their sticks
 
 const browser = typeof document !== "undefined";
 const stage = browser ? document.querySelector(".stage") : null;
 const img = stage?.querySelector("img");
-const reduce = browser ? matchMedia("(prefers-reduced-motion: reduce)") : { matches: true };
 
 // ---------- small 4x4 matrix helpers (column-major, as WebGL takes them) ----------
 const I = () => new Float32Array([1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
@@ -55,6 +57,7 @@ export function parse(buf) {
   const take = (Type, n) => { const a = new Type(buf, at, n); at += Math.ceil((n * Type.BYTES_PER_ELEMENT) / 4) * 4; return a; };
   const { centre, scale } = head.quant;
   for (const p of head.parts) {
+    if (p.plate) p.spin = 0; // Keep the authored arrangement in the still.
     p.pos = take(Int16Array, p.verts * 3);
     p.nor = take(Int8Array, p.verts * 3);
     p.col = take(Uint8Array, p.verts * 4);
@@ -70,14 +73,17 @@ export function parse(buf) {
 // and yaw (about z). k is stiffness, c damping, max the clamp in radians. A plate also slides on its stick, as far as
 // SLIDE and no further.
 const DEG = Math.PI / 180;
+// Damping is about half of critical for the body (one soft overshoot, then still), less for what dangles: the plates
+// wobble a few times and the antenna boings.
 export const JOINTS = {
-  root: { k: 16, c: 3.0, max: 9 * DEG, inertia: 3.2 },
-  kick: { k: 40, c: 5, max: 14 * DEG, inertia: 1.2 },
-  body: { k: 30, c: 4.2, max: 12 * DEG, inertia: 2.0 },
-  arm_l: { k: 38, c: 4.5, max: 20 * DEG, inertia: 0.9 },
-  arm_r: { k: 38, c: 4.5, max: 20 * DEG, inertia: 0.9 },
-  head: { k: 34, c: 5.0, max: 18 * DEG, inertia: 0.8 },
-  plate: { k: 22, c: 2.2, max: 22 * DEG, inertia: 0.35 },
+  root: { k: 16, c: 5.2, max: 9 * DEG, inertia: 3.2 },
+  kick: { k: 40, c: 6.5, max: 14 * DEG, inertia: 1.2 },
+  body: { k: 30, c: 5.8, max: 12 * DEG, inertia: 2.0 },
+  arm_l: { k: 38, c: 6.0, max: 20 * DEG, inertia: 0.9 },
+  arm_r: { k: 38, c: 6.0, max: 20 * DEG, inertia: 0.9 },
+  head: { k: 34, c: 6.4, max: 18 * DEG, inertia: 0.8 },
+  antenna: { k: 70, c: 2.6, max: 24 * DEG, inertia: 0.25 },
+  plate: { k: 22, c: 2.4, max: 22 * DEG, inertia: 0.35 },
 };
 export const SLIDE = 0.09; // world units: a plate's centre stays this close to its stick's top, so it never comes off
 
@@ -87,20 +93,41 @@ export function joint(kind) {
 
 const finite = (xs) => xs.every(Number.isFinite);
 
-// One step of a joint's springs. A joint that has gone non-finite (NaN compares false against every limit) starts
-// again from rest rather than drawing nothing.
+// One step of a joint's springs. Past SOFT of its limit a joint meets a stiffening cushion, as a real joint does, so
+// a hard push slows to a stop rather than hitting a wall; the limit itself is still never passed. A joint that has gone
+// non-finite (NaN compares false against every limit) starts again from rest rather than drawing nothing.
+export const SOFT = 0.7;
 export function step(J, dt) {
   const { k, c, max } = J.j;
   if (!finite(J.a) || !finite(J.v)) { J.a = [0, 0, 0]; J.v = [0, 0, 0]; }
+  const edge = SOFT * max;
   for (let i = 0; i < 3; i++) {
-    J.v[i] += (-k * (J.a[i] - J.goal[i]) - c * J.v[i]) * dt;
+    const a = J.a[i], over = Math.abs(a) - edge;
+    // The cushion: stiffer the deeper in, and soaking up the push as it goes (damped hardest the deeper in, and only
+    // while moving outwards), so a joint never rings back off its limit.
+    const deep = over > 0 ? over / (max - edge) : 0, out = J.v[i] * a > 0;
+    const cushion = deep ? -Math.sign(a) * deep * deep * k * 6 - (out ? 8 : 2) * Math.sqrt(k) * deep * J.v[i] : 0;
+    J.v[i] += (-k * (a - J.goal[i]) - c * J.v[i] + cushion) * dt;
     J.a[i] += J.v[i] * dt;
-    if (Math.abs(J.a[i]) > max) { // the hard limit: never past it, and a small bounce back
+    if (Math.abs(J.a[i]) > max) { // the hard limit: never past it, and the push spent
       J.a[i] = Math.sign(J.a[i]) * max;
-      if (J.v[i] * J.a[i] > 0) J.v[i] *= -0.3;
+      if (J.v[i] * J.a[i] > 0) J.v[i] *= -0.15;
     }
   }
 }
+
+// How many even steps a frame of dt seconds takes: none longer than 1/240 s, so the springs move the same at 30, 60
+// or 144 frames a second.
+export const substeps = (dt) => Math.max(1, Math.ceil(dt * 240 - 1e-9));
+// Smooth noise in [-1, 1]: three incommensurate waves, so the sway never repeats and never jerks.
+export const drift = (t, seed) => (Math.sin(t * 0.83 + seed) * 0.5 + Math.sin(t * 1.37 + seed * 2.1) * 0.3 + Math.sin(t * 2.29 + seed * 3.7) * 0.2);
+// 0 to 1 and back over d seconds: a blink's lid.
+export const blink = (x, d = 0.17) => (x <= 0 || x >= d ? 0 : Math.sin((x / d) * Math.PI) ** 2);
+// Eased 0 to 1 over d seconds: how much of the idle life is on, so the first frame is the picture's pose exactly.
+export const easeIn = (t, d) => { const x = clamp(t / d, 0, 1); return x * x * (3 - 2 * x); };
+
+const POSTER_FADE = 0.4; // seconds, matching .stage canvas in site.css
+export const plateSpeed = (t) => SPIN * easeIn(t - POSTER_FADE, 0.5);
 
 // One step of a plate's slide on its stick: downhill when tilted, a spring back to the stick, and never further than
 // SLIDE from it, so the stick's top always stays under the plate.
@@ -119,19 +146,32 @@ export function slide(J, dt) {
 // again when they turn it off.
 let stop = null, booting = false, modelBuf = null;
 if (stage && img) {
-  const start = () => (window.requestIdleCallback ? requestIdleCallback(boot, { timeout: 2500 }) : setTimeout(boot, 200));
-  if (!reduce.matches) {
-    if (document.readyState === "complete") start();
-    else addEventListener("load", start, { once: true });
+  // A direct link to a section below the hero should never start WebGL.
+  const seen = new IntersectionObserver(([entry]) => {
+    inView = entry.isIntersecting;
+    start();
+  });
+  function start() {
+    if (document.readyState !== "complete" || !canStart()) return;
+    if (window.requestIdleCallback) window.requestIdleCallback(boot, { timeout: 2500 });
+    else setTimeout(boot, 200);
   }
-  reduce.addEventListener?.("change", () => {
+  seen.observe(stage);
+  addEventListener("load", start, { once: true });
+  document.addEventListener("visibilitychange", start);
+  reduce.addEventListener("change", () => {
     if (reduce.matches) stop?.();
-    else if (!stop && !booting) start();
+    else start();
   });
 }
 
+let inView = false;
+function canStart() {
+  return inView && !document.hidden && !stop && !booting && !reduce.matches;
+}
+
 async function boot() {
-  if (stop || booting || reduce.matches) return;
+  if (!canStart()) return;
   booting = true;
   try {
     const canvas = document.createElement("canvas");
@@ -149,7 +189,7 @@ async function boot() {
     } catch {
       return;
     }
-    if (reduce.matches) return;
+    if (reduce.matches || !inView || document.hidden) return;
     stage.append(canvas);
     try {
       stop = run(gl, canvas, model);
@@ -180,8 +220,8 @@ function program(gl, vs, fs) {
 // Lit like the picture: a warm sun, a cool fill, a cream sky; flat facets on the robot, gloss on the jewel colours.
 const VS = `attribute vec3 p; attribute vec3 n; attribute vec4 c;
 uniform mat4 M, VP; uniform vec3 C; uniform float S;
-varying vec3 vn; varying vec4 vc;
-void main(){ vec4 w = M * vec4(C + p * S, 1.0); vn = mat3(M) * n; vc = c; gl_Position = VP * w; }`;
+varying vec3 vn; varying vec4 vc; varying float vz;
+void main(){ vec4 w = M * vec4(C + p * S, 1.0); vn = mat3(M) * n; vc = c; vz = w.z; gl_Position = VP * w; }`;
 // The robot's light, also used to draw the lower page's props (build/mezze-props.mjs), so they light the same.
 export const FS = `precision mediump float;
 varying vec3 vn; varying vec4 vc;
@@ -200,6 +240,30 @@ void main(){
   col += sp * LC + pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.08;
   gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;
+// The robot's own finish on the same light: a softer terminator (light wraps a little round its shells, as round
+// glazed ceramic), a warm rim from behind that picks out its edges, a gentle tone curve so the cream keeps its shape
+// instead of clipping to white, a touch of shade near the ground, and G, a glow each part can turn up (the chest
+// light's slow pulse, the eyes when startled). The props keep FS.
+const RFS = `precision mediump float;
+varying vec3 vn; varying vec4 vc; varying float vz;
+uniform vec3 L, F, V, LC, FC, SKY, RL, RC; uniform float G;
+vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
+void main(){
+  vec3 base = lin(vc.rgb);
+  if (vc.a > 0.995) { gl_FragColor = vec4(pow(min(base * (1.25 + G * 2.0) + 0.06 + G * 0.2, 1.0), vec3(1.0 / 2.2)), 1.0); return; }
+  float rough = clamp(vc.a * 255.0 / 200.0, 0.05, 1.0);
+  vec3 N = normalize(vn);
+  float d = max((dot(N, L) + 0.3) / 1.3, 0.0);
+  vec3 amb = mix(vec3(0.6, 0.47, 0.38), SKY, N.z * 0.5 + 0.5) * 0.5;
+  float ao = mix(0.78, 1.0, smoothstep(0.0, 0.9, vz));
+  vec3 col = base * (amb * ao + d * d * LC * 1.1 + max(dot(N, F), 0.0) * FC * 0.32);
+  vec3 H = normalize(L + V);
+  float sp = pow(max(dot(N, H), 0.0), mix(110.0, 8.0, rough)) * (1.0 - rough) * 0.85;
+  float fr = pow(1.0 - max(dot(N, V), 0.0), 3.0);
+  col += sp * LC + fr * (0.05 + 0.5 * max(dot(N, RL), 0.0)) * RC * (0.6 + 0.4 * (1.0 - rough));
+  col = col * 1.08 / (1.0 + max(col - 0.75, 0.0) * 0.7);
+  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+}`;
 // Soft shadows on the ground: an ellipse each, under the foot, the cazuela and the napkin.
 const SVS = `attribute vec2 q; uniform mat4 VP; uniform vec4 E; varying vec2 u;
 void main(){ u = q; gl_Position = VP * vec4(E.xy + q * E.zw, 0.0, 1.0); }`;
@@ -209,7 +273,7 @@ void main(){ float a = A * (1.0 - smoothstep(0.15, 1.0, length(u))); gl_FragColo
 // Draws and animates until the returned function is called, which takes everything down again.
 function run(gl, canvas, model) {
   const bye = new AbortController(), on = { signal: bye.signal };
-  const prog = program(gl, VS, FS), sprog = program(gl, SVS, SFS);
+  const prog = program(gl, VS, RFS), sprog = program(gl, SVS, SFS);
   const loc = (p, n) => gl.getUniformLocation(p, n);
   const attr = { p: gl.getAttribLocation(prog, "p"), n: gl.getAttribLocation(prog, "n"), c: gl.getAttribLocation(prog, "c") };
   const parts = model.parts;
@@ -218,13 +282,12 @@ function run(gl, canvas, model) {
     const buf = (data, target = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; };
     p.gl = { pos: buf(p.pos), nor: buf(p.nor), col: buf(p.col), idx: buf(p.idx, gl.ELEMENT_ARRAY_BUFFER) };
     p.joint = p.name.startsWith("plate:") ? joint("plate") : JOINTS[p.name] ? joint(p.name) : null;
-    if (p.plate) p.spin = Math.random() * Math.PI * 2;
   }
   const quad = gl.createBuffer();
   gl.bindBuffer(gl.ARRAY_BUFFER, quad);
   gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
 
-  // The picture's camera: orthographic, 6.5 units tall, looking down at 18 degrees.
+  // The picture's camera: orthographic, looking down at 18 degrees.
   const view = new Float32Array(model.camera.view);
   const invView = rigidInverse(view);
   const [W0, H0] = model.size, aspect = W0 / H0, half = model.camera.ortho / 2;
@@ -240,7 +303,19 @@ function run(gl, canvas, model) {
   const lights = model.lights;
   const toCam = camFwd.map((x) => -x);
 
-  // Each part's matrix: its parent's, then its own turn about its pivot (a plate: tilt, slide, spin).
+  // The face: its eyes glance across the screen (look, in world units along its right and up) and squash along its up
+  // to blink (lid: 0 open, 1 shut) or grow when startled (wide).
+  const face = { look: [0, 0], lookV: [0, 0], lookGoal: [0, 0], lid: 0, wide: 0, wideV: 0 };
+  function eyeMatrix(p) {
+    const { up, right } = p.face, s = (1 - 0.92 * face.lid) * (1 + 0.22 * face.wide), w = 1 + 0.12 * face.wide;
+    // Scale by s along up and w across it, about the eyes' centre, then slide along the screen.
+    const S = I();
+    for (let c = 0; c < 3; c++) for (let r = 0; r < 3; r++) S[c * 4 + r] = (r === c ? w : 0) + (s - w) * up[r] * up[c];
+    const g = [0, 1, 2].map((i) => right[i] * face.look[0] + up[i] * face.look[1]);
+    return mul(T(g[0], g[1], g[2]), about(p.pivot, S));
+  }
+  // Each part's matrix: its parent's, then its own turn about its pivot (a plate: tilt, slide, spin; the eyes: blink
+  // and glance).
   function matrices(t) {
     for (const p of parts) {
       let m = p.parent ? byName[p.parent].m : I();
@@ -249,6 +324,7 @@ function run(gl, canvas, model) {
         const r = mul(R(0, 0, 1, J.a[2]), mul(R(0, 1, 0, J.a[0]), R(1, 0, 0, J.a[1])));
         m = mul(m, about(p.pivot, r));
       }
+      if (p.face) m = mul(m, eyeMatrix(p));
       if (p.plate) {
         const { centre, axis } = p.plate;
         // Slide in the plate's own plane: two directions across its axis.
@@ -273,7 +349,7 @@ function run(gl, canvas, model) {
   function pick(r) {
     let best = null;
     for (const p of parts) {
-      if (p.name === "ground") continue;
+      if (p.name === "ground" || p.face) continue; // the eyes squash, so are not rigid: the screen behind them is the head
       const inv = rigidInverse(p.m);
       const o = apply(inv, r.o), d = apply(inv, r.d, 0);
       const bc = p.bound, oc = sub(o, bc), along = dot(oc, d);
@@ -314,6 +390,10 @@ function run(gl, canvas, model) {
     };
     let p = hit.part.name.startsWith("stick:") ? byName[hit.part.parent] : hit.part;
     kick(p, 1);
+    // A hard push startles it: the eyes go wide, and the antenna takes the jolt.
+    const hard = Math.hypot(...vel);
+    face.wideV += clamp(hard * 0.06, 0, 4);
+    if (byName.antenna) { const A = byName.antenna.joint; A.v[0] = clamp(A.v[0] - vel[0] * 0.04, -MAX_KICK, MAX_KICK); A.v[1] = clamp(A.v[1] + vel[2] * 0.03, -MAX_KICK, MAX_KICK); }
     const touched = p;
     for (let share = 0.25; p.parent; share *= 0.6) { p = byName[p.parent]; kick(p, share); }
     if (touched.name === "arm_l" || touched.name === "arm_r" || touched.name === "kick") {
@@ -329,6 +409,7 @@ function run(gl, canvas, model) {
     return [0, 1, 2].map((i) => camRight[i] * vx * k - camUp[i] * vy * k);
   };
   stage.addEventListener("pointermove", (e) => {
+    if (e.target.closest("a")) return;
     const now = e.timeStamp / 1000, dt = Math.max(1 / 240, now - (ptr.t || now - 1 / 60));
     const vx = (e.clientX - ptr.x) / dt, vy = (e.clientY - ptr.y) / dt;
     if (ptr.in) { ptr.vx = ptr.vx * 0.5 + vx * 0.5; ptr.vy = ptr.vy * 0.5 + vy * 0.5; }
@@ -344,6 +425,7 @@ function run(gl, canvas, model) {
   }, on);
   stage.addEventListener("pointerleave", () => { ptr.in = false; ptr.vx = ptr.vy = 0; }, on);
   stage.addEventListener("pointerdown", (e) => {
+    if (e.target.closest("a")) return;
     ptr.x = e.clientX; ptr.y = e.clientY; ptr.t = e.timeStamp / 1000; ptr.in = e.pointerType === "mouse";
     if (!stage.classList.contains("live")) return;
     const hit = pick(ray(e.clientX, e.clientY));
@@ -376,13 +458,16 @@ function run(gl, canvas, model) {
   }
 
   // ---------- drawing ----------
-  const U = { M: loc(prog, "M"), VP: loc(prog, "VP"), C: loc(prog, "C"), S: loc(prog, "S"), L: loc(prog, "L"), F: loc(prog, "F"), V: loc(prog, "V"), LC: loc(prog, "LC"), FC: loc(prog, "FC"), SKY: loc(prog, "SKY") };
+  const U = Object.fromEntries(["M", "VP", "C", "S", "L", "F", "V", "LC", "FC", "SKY", "RL", "RC", "G"].map((n) => [n, loc(prog, n)]));
   const SU = { VP: loc(sprog, "VP"), E: loc(sprog, "E"), A: loc(sprog, "A") };
   const sq = gl.getAttribLocation(sprog, "q");
   // The canvas's window and size, measured only when the figure changes size (a ResizeObserver), never in a frame.
   const size = { picW: 1, picH: 1 };
+  // If most frames over a full second miss even 30 Hz, draw at CSS
+  // resolution. A single long frame or a background tab should not count.
+  let pixelRatioLimit = 2, slowFrames = 0, frames = 0, sampleStart = 0;
   function measure() {
-    const b = rect(), pic = img.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, 2);
+    const b = rect(), pic = img.getBoundingClientRect(), dpr = Math.min(devicePixelRatio || 1, pixelRatioLimit);
     if (!pic.width || !pic.height) return;
     const ux = (2 * half * aspect) / pic.width, uy = (2 * half) / pic.height; // camera units per CSS pixel
     win = [-half * aspect - (pic.left - b.left) * ux, half * aspect + (b.right - pic.right) * ux, -half - (b.bottom - pic.bottom) * uy, half + (pic.top - b.top) * uy];
@@ -407,8 +492,16 @@ function run(gl, canvas, model) {
     gl.enableVertexAttribArray(sq);
     gl.vertexAttribPointer(sq, 2, gl.FLOAT, false, 0, 0);
     for (const s of model.shadows) {
-      gl.uniform4f(SU.E, s.at[0], s.at[1], s.r[0], s.r[1]);
-      gl.uniform1f(SU.A, s.a);
+      // A shadow that follows a part slides with it, and fades a little as it leans away.
+      let [x, y] = s.at, a = s.a;
+      const f = s.follow && byName[s.follow];
+      if (f) {
+        const top = apply(f.m, [x, y, 1.4]);
+        x += (top[0] - x) * 0.6; y += (top[1] - y) * 0.6;
+        a *= 1 - Math.min(0.3, Math.hypot(top[0] - s.at[0], top[1] - s.at[1]) * 0.8);
+      }
+      gl.uniform4f(SU.E, x, y, s.r[0], s.r[1]);
+      gl.uniform1f(SU.A, a);
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     }
     gl.disableVertexAttribArray(sq);
@@ -424,9 +517,12 @@ function run(gl, canvas, model) {
     gl.uniform3fv(U.LC, lights.sunColor);
     gl.uniform3fv(U.FC, lights.fillColor);
     gl.uniform3fv(U.SKY, lights.sky);
+    gl.uniform3fv(U.RL, lights.rim || lights.fill);
+    gl.uniform3fv(U.RC, lights.rimColor || [0, 0, 0]);
     for (const k of Object.values(attr)) gl.enableVertexAttribArray(k);
     for (const p of parts) {
       gl.uniformMatrix4fv(U.M, false, p.m);
+      gl.uniform1f(U.G, p.face ? 0.25 * face.wide + glow.eyes : p.name === "body" ? glow.chest : 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.gl.pos); gl.vertexAttribPointer(attr.p, 3, gl.SHORT, true, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.gl.nor); gl.vertexAttribPointer(attr.n, 3, gl.BYTE, true, 0, 0);
       gl.bindBuffer(gl.ARRAY_BUFFER, p.gl.col); gl.vertexAttribPointer(attr.c, 4, gl.UNSIGNED_BYTE, true, 0, 0);
@@ -434,6 +530,7 @@ function run(gl, canvas, model) {
       gl.drawElements(gl.TRIANGLES, p.idx.length, gl.UNSIGNED_SHORT, 0);
     }
     for (const tag of tags) {
+      if (tag.matches(":hover, :focus-within")) continue;
       const p = byName[tag.dataset.part];
       const at = project(apply(p.m, p.plate ? p.plate.centre : p.bound));
       const dx = (at[0] - tag.rest[0]) * size.picW, dy = (at[1] - tag.rest[1]) * size.picH;
@@ -443,36 +540,110 @@ function run(gl, canvas, model) {
 
   // ---------- the loop ----------
   let t = 0, last = 0, raf = 0, shown = false, visible = true;
-  function physics(dt) {
-    const root = byName.root.joint, head = byName.head.joint;
-    // At rest: a slow balance sway, never the same twice.
-    root.goal[0] = (1.6 * Math.sin(t * 1.05) + 0.6 * Math.sin(t * 2.4 + 1)) * DEG;
-    root.goal[1] = 0.5 * Math.sin(t * 0.8 + 2) * DEG;
-    byName.body.joint.goal[0] = -0.5 * root.goal[0];
-    // The head looks towards a pointer nearby.
+  // The idle life's clocks: when to blink next, when to glance next, where the weight is going.
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  const life = { blinkAt: rnd(1.2, 2.5), blinkAgain: 0, glanceAt: rnd(1.5, 3), glance: [0, 0, 0], prevHead: [0, 0, 0] };
+  const glow = { chest: 0, eyes: 0 };
+  const carriers = parts.filter((p) => p.plate).map((p) => {
+    // A plate feels every joint it hangs from, its stick's carrier first.
+    const chain = [];
+    for (let q = byName[p.parent]; q; q = q.parent ? byName[q.parent] : null) if (q.joint) chain.push(q.joint);
+    return [p, chain];
+  });
+  function idle() {
+    const on = easeIn(t - POSTER_FADE, 2.2); // nothing for a moment (the picture fades out), then life fades in
+    const root = byName.root.joint, body = byName.body.joint, head = byName.head.joint;
+    // Balance: a slow sway on the standing leg, never the same twice, and the body leaning against it.
+    root.goal[0] = on * (1.5 * drift(t * 0.9, 1) + 0.35 * Math.sin(t * 2.6)) * DEG;
+    root.goal[1] = on * 0.6 * drift(t * 0.7, 4) * DEG;
+    // Breath: about every four seconds, the chest rises and the head nods back a hair.
+    const breath = Math.sin(t * 1.55);
+    body.goal[0] = -0.55 * root.goal[0];
+    body.goal[1] = on * 0.9 * breath * DEG;
+    // The arms pump a little to keep the plates turning, one after the other, the kicking leg answers.
+    byName.arm_l.joint.goal[0] = on * (2.2 * Math.sin(t * 2.1) + 0.8 * drift(t, 7)) * DEG;
+    byName.arm_r.joint.goal[0] = on * (2.2 * Math.sin(t * 2.1 + 2.2) + 0.8 * drift(t, 9)) * DEG;
+    byName.arm_l.joint.goal[1] = on * 1.2 * Math.sin(t * 2.1 + 1.2) * DEG;
+    byName.arm_r.joint.goal[1] = on * 1.2 * Math.sin(t * 2.1 + 3.4) * DEG;
+    byName.kick.joint.goal[0] = on * 1.6 * drift(t * 1.2, 3) * DEG;
+    // Looking: towards a pointer nearby, eyes first and the head after; else a glance about now and then, held.
     if (ptr.near) {
-      head.goal[2] = clamp(ptr.hx * 0.35, -0.3, 0.3);
-      head.goal[1] = clamp(ptr.hy * 0.2, -0.2, 0.2);
-    } else head.goal[1] = head.goal[2] = 0;
+      life.glance = [clamp(ptr.hx * 0.35, -0.3, 0.3), clamp(ptr.hy * 0.2, -0.2, 0.2), clamp(ptr.hx * 0.05, -0.06, 0.06)];
+      life.glanceAt = t + rnd(1, 2);
+    } else if (t > life.glanceAt) {
+      const centre = Math.random() < 0.4; // often back to the front
+      life.glance = centre ? [0, 0, 0] : [rnd(-0.22, 0.22), rnd(-0.1, 0.08), rnd(-0.06, 0.06)];
+      life.glanceAt = t + rnd(1.4, 3.6);
+      if (Math.random() < 0.5) life.blinkAt = Math.min(life.blinkAt, t + 0.02); // a glance often comes with a blink
+    }
+    head.goal[2] = on * life.glance[0];
+    head.goal[1] = on * life.glance[1] - 0.35 * body.goal[1];
+    head.goal[0] = on * (life.glance[2] + 0.6 * DEG * drift(t * 0.6, 5));
+    face.lookGoal = [on * clamp(life.glance[0] * 0.45, -0.08, 0.08), on * clamp(-life.glance[1] * 0.4, -0.04, 0.04)];
+    // Blinks, every two to six seconds, sometimes twice.
+    if (t > life.blinkAt + 0.17) {
+      life.blinkAt = life.blinkAgain || t + rnd(2, 6);
+      life.blinkAgain = life.blinkAgain ? 0 : Math.random() < 0.2 ? life.blinkAt + 0.24 : 0;
+    }
+    face.lid = blink(t - life.blinkAt);
+    glow.chest = on * 0.12 * (0.5 + 0.5 * Math.sin(t * 1.55 - 0.8));
+  }
+  function physics(dt) {
+    const head = byName.head.joint;
     for (const p of parts) {
       const J = p.joint;
       if (!J) continue;
       step(J, dt);
       if (p.plate) {
         slide(J, dt);
-        p.spin += SPIN * dt * (1 + Math.abs(J.v[0]) * 0.4);
+        p.spin += plateSpeed(t) * dt * (1 + Math.abs(J.v[0]) * 0.4);
       }
     }
-    // The plates lag behind their carriers: a sway felt through the sticks.
-    const sway = byName.root.joint.v[0] + byName.body.joint.v[0];
-    for (const p of parts) if (p.plate) p.joint.v[0] -= sway * 0.9 * dt;
+    // The plates lag behind what carries them: a sway felt through the sticks.
+    for (const [p, chain] of carriers) {
+      let roll = 0, pitch = 0;
+      for (const J of chain) { roll += J.v[0]; pitch += J.v[1]; }
+      p.joint.v[0] -= roll * 0.9 * dt;
+      p.joint.v[1] -= pitch * 0.5 * dt;
+    }
+    // The antenna follows the head a beat late: it is pushed by the head's turning, and springs back.
+    const A = byName.antenna?.joint;
+    if (A) {
+      for (let i = 0; i < 2; i++) { A.v[i] -= (head.v[i] - life.prevHead[i]) * 0.9 + (i === 0 ? byName.root.joint.v[0] + byName.body.joint.v[0] : 0) * 1.2 * dt; }
+      life.prevHead = [head.v[0], head.v[1], head.v[2]];
+    }
+    // The eyes: a quick, damped glance (they lead the head), and startled wideness that eases off.
+    for (let i = 0; i < 2; i++) {
+      face.lookV[i] += (-260 * (face.look[i] - face.lookGoal[i]) - 30 * face.lookV[i]) * dt;
+      face.look[i] += face.lookV[i] * dt;
+    }
+    face.wideV += (-90 * face.wide - 12 * face.wideV) * dt;
+    face.wide = clamp(face.wide + face.wideV * dt, -0.3, 1);
+    glow.eyes = 0.2 * Math.max(0, face.wide);
   }
   function frame(now) {
     raf = 0;
-    const dt = Math.min(0.05, last ? (now - last) / 1000 : 1 / 60);
+    if (pixelRatioLimit > 1 && devicePixelRatio > 1) {
+      if (!last || !sampleStart) {
+        sampleStart = now;
+        slowFrames = frames = 0;
+      } else {
+        frames++;
+        if (now - last > 36) slowFrames++;
+        if (now - sampleStart >= 1200) {
+          if (frames >= 5 && slowFrames > frames * 0.75) {
+            pixelRatioLimit = 1;
+            measure();
+          }
+          sampleStart = 0;
+        }
+      }
+    }
+    const dt = Math.min(0.05, last ? (now - last) / 1000 : 0);
     last = now;
     t += dt;
-    for (let n = 0, h = dt / 3; n < 3; n++) physics(h);
+    idle();
+    for (let i = 0, n = substeps(dt); i < n; i++) physics(dt / n);
     matrices(t);
     draw();
     if (!shown) {
