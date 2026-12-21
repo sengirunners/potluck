@@ -444,12 +444,21 @@ func buildSetup(f Facts, st Status) Setup {
 		// A Mac set up to lend, or part way there, starts it again when the
 		// app starts (after a restart nothing else does), unless a person
 		// stopped it; one never set up waits for a press.
-		add(Check{ID: "daemon", State: Todo, Detail: "the Potluck daemon is not running: " + f.Daemon, Action: f.Start, Do: &Do{Label: "Start Potluck", Args: startArgs, Auto: out.State != SetupNone && s.AutoStart && !notInstalled(s)}}.
-			say("Potluck isn't running", "Potluck runs quietly in the background. Start it to go on."))
+		c := Check{ID: "daemon", State: Todo, Detail: "the Potluck daemon is not running: " + f.Daemon, Action: f.Start, Do: &Do{Label: "Start Potluck", Args: startArgs, Auto: out.State != SetupNone && s.AutoStart && !notInstalled(s)}}.
+			say("Potluck isn't running", "Potluck runs quietly in the background. Start it to go on.")
+		if n := st.Lending.Jobs; n > 0 { // a driver runs them on without it (Facts.Running)
+			goes := plural(n, "job") + " running on this Mac go on without it"
+			if n == 1 {
+				goes = "1 job running on this Mac goes on without it"
+			}
+			c.Detail += "; " + goes
+			c.help = "What runs now goes on without it. Start Potluck to keep lending after that."
+		}
+		add(c)
 	} else {
 		add(Check{ID: "daemon", State: Done, Detail: "the Potluck daemon is running"}.say("Potluck is running", ""))
 	}
-	out.Checks = append(out.Checks, setupCheck(f, out.State, st.Lending.Sizes > 0))
+	out.Checks = append(out.Checks, setupCheck(f, out.State, st.Lending.Sizes > 0, st.Lending.Jobs))
 	lendingCheck(&out, f, st)
 	if m := s.Menu; m != nil {
 		menu := Check{ID: "menu", State: Todo, Action: m.Open, optional: true} // no words: the window is the menu bar item's own
@@ -615,7 +624,7 @@ func RunAgain(r *hostsetup.Run, share string) string {
 
 // setupCheck is the last host run as a check; shares: this machine shares
 // sizes already.
-func setupCheck(f Facts, state string, shares bool) Check {
+func setupCheck(f Facts, state string, shares bool, jobs int) Check {
 	r := f.Setup.Run
 	again := f.Share
 	if r != nil && r.Again != "" {
@@ -646,6 +655,10 @@ func setupCheck(f Facts, state string, shares bool) Check {
 		}
 		if f.ListErr != "" {
 			return c(Unknown, "this machine has no record of a setup, and what it shares cannot be read", "", nil).say("Couldn't tell whether this Mac is set up", "")
+		}
+		if f.Daemon != "" && jobs > 0 { // it was set up to lend: what set it up cannot be read until the daemon runs
+			return c(Unknown, fmt.Sprintf("this machine has no record of a setup, but it runs %s now, so it was set up to lend; what it shares can be read once the daemon runs", plural(jobs, "job")), "", nil).
+				say("Setup can be checked once Potluck is running", "")
 		}
 		words, help := "Not set up yet", ""
 		if f.Daemon != "" { // a Mac that lends and lost its record looks the same
@@ -722,7 +735,7 @@ func lendingCheck(out *Setup, f Facts, st Status) {
 		out.Checks = append(out.Checks, c)
 		return
 	case noDriver(l): // shared, and nothing can use it: how much or when it lends is not so
-		c := Check{ID: "lending", State: Blocked, Detail: "no driver answers for what this machine shares (" + unanswered(f.Targets, l.Unknown) + "): restart this machine; if it stays, send these details to whoever invited you"}
+		c := Check{ID: "lending", State: Blocked, Detail: "no driver answers for what this machine shares (" + unanswered(l) + "): restart this machine; if it stays, send these details to whoever invited you"}
 		if st.Mode == protocol.HostClosed || st.Mode == protocol.HostDrain {
 			c.State = Unknown // the person stopped lending: as in needsAttention, nothing to mark
 		}
@@ -762,14 +775,10 @@ func lendingCheck(out *Setup, f Facts, st Status) {
 // unanswered names the shared sizes whose driver did not answer, each with
 // the error it gave (a driver that answered with an error, such as a missing
 // image, says what to do in it).
-func unanswered(targets []computeapi.RunTargetView, names []string) string {
+func unanswered(l Lending) string {
 	var out []string
-	for _, n := range names {
-		why := ""
-		if i := slices.IndexFunc(targets, func(t computeapi.RunTargetView) bool { return t.Name == n && !t.Elsewhere() }); i >= 0 {
-			why = targets[i].Error
-		}
-		out = append(out, strings.TrimSuffix(n+": "+why, ": "))
+	for i, n := range l.Unknown {
+		out = append(out, strings.TrimSuffix(n+": "+l.why[i], ": "))
 	}
 	return strings.Join(out, ", ")
 }

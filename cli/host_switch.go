@@ -43,7 +43,8 @@ host run's stages (preflight, images, validation, join, usable capacity),
 when this machine may lend, and on a Mac the menu bar item and the daily
 update, with the one thing to do next. With --json it prints the menu
 the macOS menu bar item draws, and the checklist (docs/menubar.md). It never
-starts the daemon.
+starts the daemon; while the daemon does not answer, it counts the jobs the
+drivers' state directories show running, which go on without it.
 
 --probe adds, on a Mac, what a Mac needs before a host run can work: Apple
 silicon, macOS 13 or newer and virtualization; Tart; Softnet; and the free
@@ -90,6 +91,7 @@ status leaves them out.`,
 				sw += "; the host's admission controller refuses new work now (above)"
 			}
 			lines = append(lines, sw)
+			lines = append(lines, st.NotCounted...)
 			lines = append(lines, st.ImagesBehind...)
 			lines = append(lines, st.Followed...)
 			a.say("%s", strings.Join(lines, "\n"))
@@ -146,7 +148,7 @@ func (a *app) hostFacts(ctx context.Context) menubar.Facts {
 	targets, running, err := a.liveBindings(ctx)
 	switch {
 	case !running:
-		f.Daemon = err.Error()
+		f.Daemon, f.Running = err.Error(), a.runningBoxJobs()
 	case err != nil:
 		f.ListErr = err.Error()
 	}
@@ -253,11 +255,18 @@ func (a *app) servedViews(ctx context.Context, live bool) (out []computeapi.RunT
 
 // servedViewsOn is servedViews of the daemon c talks to.
 func servedViewsOn(ctx context.Context, c *client.Client, live bool) (out []computeapi.RunTargetView, running bool, first error) {
+	running, first = eachServed(ctx, c, live, func(_ string, v computeapi.RunTargetView) { out = append(out, v) })
+	return out, running, first
+}
+
+// eachServed calls see with each binding servedViewsOn returns, in its
+// order, and the slug of the pool it is in ("" for a machine-level one).
+func eachServed(ctx context.Context, c *client.Client, live bool, see func(pool string, v computeapi.RunTargetView)) (running bool, first error) {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	h, err := c.Health(ctx)
 	if err != nil {
-		return nil, false, err
+		return false, err
 	}
 	hostList, poolList := computeclient.HostRunTargets, func(ctx context.Context, c *client.Client) (computeapi.RunTargetList, error) {
 		return computeclient.RunTargets(ctx, c, false)
@@ -268,11 +277,13 @@ func servedViewsOn(ctx context.Context, c *client.Client, live bool) (out []comp
 	if l, err := hostList(ctx, c); err != nil {
 		first = err
 	} else {
-		out = ownViews(l, h.Machine)
+		for _, v := range ownViews(l, h.Machine) {
+			see("", v)
+		}
 	}
 	ps, err := c.LocalProjects(ctx)
 	if err != nil {
-		return out, true, cmp.Or(first, err)
+		return true, cmp.Or(first, err)
 	}
 	for _, p := range ps {
 		pl, err := poolList(ctx, inPool(c, p.Slug))
@@ -280,9 +291,11 @@ func servedViewsOn(ctx context.Context, c *client.Client, live bool) (out []comp
 			first = cmp.Or(first, fmt.Errorf("pool %s: %w", p.Slug, err))
 			continue
 		}
-		out = append(out, ownViews(pl, h.Machine)...)
+		for _, v := range ownViews(pl, h.Machine) {
+			see(p.Slug, v)
+		}
 	}
-	return out, true, first
+	return true, first
 }
 
 // ownViews is a list's bindings this machine (the daemon's machine name)

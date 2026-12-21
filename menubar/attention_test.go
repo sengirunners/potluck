@@ -20,6 +20,7 @@ func TestMenuAttention(t *testing.T) {
 		"blocked at images": true, "cut off at images": true, "status-blocked-validation.json": true,
 		"status-probe-fresh-mac.json": false, "stopped, no record": false, "ready": false, "nothing shared": false,
 		"status-setup-running.json": false, "lending": false, "paused": false, "in use": false, "winding down": false,
+		"stopped daemon, a job runs on": true, "stopped, no record, a job runs on": false,
 	} {
 		f, ok := cases[name]
 		if !ok {
@@ -84,7 +85,7 @@ func TestMenuAttention(t *testing.T) {
 	f.Targets = []computeapi.RunTargetView{{RunTarget: computeapi.RunTarget{Name: "c2", Kind: "box"}, Error: "dead"}}
 	f.Setup.Run = cases["blocked at images"].Setup.Run
 	m := Build(f).Menu
-	if m.Title != "Cannot reach what this Mac lends" || !strings.Contains(m.Note, "not counted (no answer): c2") || strings.Contains(m.Note, "still lends") {
+	if m.Title != "Cannot reach what this Mac lends" || !strings.Contains(m.Note, "not counted (host status says why): c2") || strings.Contains(m.Note, "still lends") {
 		t.Errorf("no driver answers after a blocked run: title %q, note %q", m.Title, m.Note)
 	}
 

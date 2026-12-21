@@ -44,21 +44,32 @@ second daemon of the same program on another home leaves a live record alone. Th
 1. `POTLUCK_BOX_CREDENTIAL` set: the authority that credential names, and no daemon on this machine.
 2. `POTLUCK_HOME` set: that home. When a daemon of another program that serves compute runs on it, potluck uses
    that daemon; else (also when the records cannot be read) potluck's own.
-3. Potluck's own home (`~/.potluck`) exists: potluck's own daemon, started when a command needs it.
+3. Potluck's own home (`~/.potluck`) exists and holds something of its own: potluck's own daemon, started when a
+   command needs it. A home holds something when it has a bindings file (`run_targets.toml`), a pool it runs (an
+   entry in `projects/`), a pool it joined (an entry in `remotes/`) or a host run's record (`host-setup.json`);
+   the daemon's own files (`config.json`, `registry.db`, logs, locks) and the menu bar item's note do not count. The
+   check only lists those names (`attach.Holds`); what it cannot read counts as held.
 4. Exactly one daemon of another program that serves compute runs (its record has every module of
-   `wiring.ComputeModules`): potluck uses it. Two or more: potluck refuses and names them; choose one with
-   `POTLUCK_HOME=<its home>`.
+   `wiring.ComputeModules`): potluck uses it, also when potluck's own home exists but holds nothing (a daemon start
+   made it, for instance while that daemon was restarting, and nothing used it since). Two or more: potluck refuses
+   and names them; choose one with `POTLUCK_HOME=<its home>`. With an own home that holds nothing, two or more, or
+   records it cannot read, mean potluck's own daemon, as before.
 5. Else potluck's own home, made on first use. Where a daemon built on Potluck has run before (the records
    directory exists), the command that would make that home first waits up to 3 seconds for one restarting.
 
 Using another program's daemon, potluck sends every call over that daemon's socket and reads that home's
-`config.json` but writes nothing there. It never starts that program, and never starts `potluck daemon` on that
+`config.json`. It writes none of that daemon's files there (its database, config, locks or log); what it does write
+there is its own record of a run, read back from the same home: a host run's lock, pid, log and stage record
+(`host.lock`, `host.pid`, `host.bgpid`, `host.log`, `host-setup.json`), and the menu bar item's note
+(`menubar-seen.json`). It never starts that program, and never starts `potluck daemon` on that
 home. `potluck status` says whose daemon it uses. These refuse, saying which program owns the daemon: `potluck
-daemon` (in the foreground or with `--detach`), `daemon stop`, `daemon preflight`, `driver pin`, `isolation test`
-and `host shelf`. `potluck upgrade` installs potluck's own programs and leaves the daemon, its home and its
-driver pins as they are, and says that the program named in the daemon's machine record (zm, say) keeps them and
-updates them its own way (Potluck does not name that program's commands); it does the same when potluck has no home yet, so installing potluck never makes
-`~/.potluck`.
+daemon` (in the foreground or with `--detach`), `daemon stop`, `daemon preflight`, `driver pin`, `isolation test`,
+`host shelf` and `uninstall`. When potluck's own home was passed over for holding nothing and a potluck daemon still
+runs there, `potluck status` names it and `potluck daemon stop` stops that one instead; nothing stops it on its own.
+`potluck upgrade` installs potluck's own programs and leaves the daemon, its home and its driver pins as they are, and
+says that the program named in the daemon's machine record (zm, say) keeps them and updates them its own way (Potluck
+does not name that program's commands); it does the same when potluck has no home yet, so installing potluck never
+makes `~/.potluck`.
 
 **A home has one program.** The first daemon on a home writes its program's name into `<home>/program`; a daemon
 of another program refuses that home before it opens anything there. With `POTLUCK_HOME` naming such a home while
@@ -1443,12 +1454,13 @@ runs. A limit on an area the project no longer defines is dropped at the next ch
 its own) that lets the unmodified E2B SDKs run on boxes.
 
 - Which daemon: the same rule as `potluck` (above, package `attach`). On a machine whose Potluck daemon is another
-  program's and that has no `~/.potluck`, the gateway serves from that daemon and makes no `~/.potluck`; it also
-  waits, as `potluck` does (end of rule 5), for such a daemon that is restarting. It writes nothing under another
-  program's home, so there its CA, token secret and keys go where `--state <dir>` says (also for `keygen`), and it
+  program's and that has no `~/.potluck` holding a pool, binding or host run, the gateway serves from that daemon; it
+  also waits, as `potluck` does (end of rule 5), for such a daemon that is restarting. It writes nothing under
+  another program's home: when `~/.potluck` exists (and holds nothing), its CA, token secret and keys stay in
+  `~/.potluck/e2b`; with no `~/.potluck` it makes none, they go where `--state <dir>` says (also for `keygen`), and it
   refuses without it. The old name `zm-e2b` follows the same rule with zm's names: it keeps zm's home when zm has
-  one (`~/.zm`, `ZM_HOME`), else uses the machine's one daemon. `POTLUCK_BOX_CREDENTIAL` is not read: the gateway
-  runs on a host.
+  one (`~/.zm`, `ZM_HOME`) that holds something, else uses the machine's one daemon. `POTLUCK_BOX_CREDENTIAL` is not
+  read: the gateway runs on a host.
 - Control plane: create (placement as `potluck sandbox create`), get, list, kill, timeout and connect (a renew within
   `ttl_max_s`), resume, and with `--pause-nap` pause and paused-retention. A sandbox id is a hash of the handle.
 - A key's sandboxes are the boxes its own zm address acquired with a request id that starts with `e2b-<tag>-`. The

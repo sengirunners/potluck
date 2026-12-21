@@ -80,10 +80,12 @@ func dial(state, project string) (string, *client.Client, error) {
 // stateDir is the gateway's state directory and the client config of the
 // daemon it serves from, chosen by the one-daemon rule (package attach): on
 // a machine whose Potluck daemon is another program's, and where this
-// program has no home, that daemon (also one that is restarting: attach.
-// Starting). The gateway makes no home of its own then, and writes nothing
-// under another program's home: its state goes where --state says, and
-// without it the gateway refuses.
+// program has no home that holds something, that daemon (also one that is
+// restarting: attach.Starting). It writes nothing under another program's
+// home: its state stays in this program's own home when that exists (passed
+// over for holding no pool, attach.Home.PassedOver); else the gateway makes
+// no home, its state goes where --state says, and without it the gateway
+// refuses.
 func stateDir(flagged string) (string, *config.Config, error) {
 	v := attach.Vars{Home: config.HomeEnv()}
 	ctx := context.Background()
@@ -93,6 +95,9 @@ func stateDir(flagged string) (string, *config.Config, error) {
 	}
 	if flagged != "" {
 		return flagged, h.Cfg, nil
+	}
+	if h.PassedOver != "" {
+		return (&config.Config{Home: h.PassedOver}).Path("e2b"), h.Cfg, nil
 	}
 	if h.Owner == "" {
 		if o := attach.Starting(ctx, v, h); o != nil {

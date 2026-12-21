@@ -9,6 +9,7 @@ import (
 	"github.com/sengirunners/potluck/hostprobe"
 	"github.com/sengirunners/potluck/hostsetup"
 	"github.com/sengirunners/potluck/protocol"
+	"github.com/sengirunners/potluck/vmhost"
 )
 
 // viewCases are the window's states: the fixtures and what they leave out.
@@ -48,6 +49,10 @@ func viewCases(t *testing.T) map[string]Facts {
 	add("limits unread", lending, func(f *Facts) { f.LendErr = "x /y" })
 	add("lending, no record", lending, func(f *Facts) { f.Setup.Run = nil })
 	add("stopped, no record", lending, func(f *Facts) { f.Setup.Run, f.Targets, f.Daemon = nil, nil, "refused" })
+	// The daemon is gone and a driver's supervisor runs its job on (zm-crjtz).
+	runsOn := []vmhost.Job{{Handle: "box:c2/a", Kind: "box", CPU: 2}}
+	add("stopped daemon, a job runs on", lending, func(f *Facts) { f.Daemon, f.Running = "connection refused", runsOn })
+	add("stopped, no record, a job runs on", lending, func(f *Facts) { f.Setup.Run, f.Targets, f.Daemon, f.Running = nil, nil, "refused", runsOn })
 	add("Tart to install", never, func(f *Facts) {
 		f.Setup.Mac.Tart, f.Setup.TartInstall = hostprobe.Layer{Problems: []string{"none"}}, "potluck tart install"
 	})
@@ -135,38 +140,40 @@ func TestSetupViewIsInPlainWords(t *testing.T) {
 func TestSetupViewHeadings(t *testing.T) {
 	cases := viewCases(t)
 	for name, want := range map[string]struct{ heading, button string }{
-		"status-probe-fresh-mac.json":    {"This Mac isn't set up yet", "Install Potluck"}, // the helper it waits on is not needed to install Potluck
-		"status-probe-fresh-mac-26.json": {"This Mac isn't set up yet", "Install Potluck"},
-		"status-probe-no-helper.json":    {"This Mac isn't set up yet", ""},
-		"status-probe-ready.json":        {"This Mac isn't set up yet", "Set up this Mac"},
-		"status-setup-running.json":      {"Setting up this Mac", ""},
-		"status-join-sign-in.json":       {"Sign in to finish setting up", "Sign in"},
-		"status-blocked-validation.json": {"Setup stopped", "Try again"},
-		"status-lending.json":            {"This Mac is lending", ""},
-		"intel":                          {"This Mac can't lend", ""},
-		"a virtual machine":              {"This Mac can't lend", ""},
-		"low disk":                       {"This Mac isn't set up yet", ""},
-		"no Softnet":                     {"This Mac isn't set up yet", "Install the network helper"},
-		"stopped daemon":                 {"Potluck isn't running", "Start Potluck"},
-		"paused":                         {"Lending is paused", ""},
-		"in use":                         {"This Mac is ready and waiting", ""},
-		"unlisted":                       {"Potluck can't tell what this Mac lends", ""},
-		"unlisted, no record":            {"Potluck can't tell what this Mac lends", ""},
-		"unlisted, no record, no Tart":   {"This Mac needs attention", "Open the download page"},
-		"Tart to install":                {"This Mac isn't set up yet", "Install Tart"},
-		"winding down":                   {"Lending is winding down", ""},
-		"switch unread":                  {"Lending is on hold", ""},
-		"limits unread":                  {"Lending is on hold", ""},
-		"lending, no record":             {"This Mac is lending", ""},
-		"stopped, no record":             {"Potluck isn't running", "Start Potluck"},
-		"set up, stopped, Tart gone":     {"This Mac needs attention", "Open the download page"},
-		"helper without permission":      {"This Mac isn't set up yet", ""},
-		"unreadable record":              {"Potluck can't tell how setup went", "Set up again"},
-		"nothing shared":                 {"This Mac isn't lending", "Lend this Mac"},
-		"lending, Tart gone":             {"This Mac needs attention", "Open the download page"},
-		"cut off at images":              {"Setup stopped", "Continue setup"},
-		"a refused setting":              {"Setup stopped", ""},
-		"lending, last setup blocked":    {"This Mac is set up, but the last change didn't finish", "Try again"},
+		"status-probe-fresh-mac.json":       {"This Mac isn't set up yet", "Install Potluck"}, // the helper it waits on is not needed to install Potluck
+		"status-probe-fresh-mac-26.json":    {"This Mac isn't set up yet", "Install Potluck"},
+		"status-probe-no-helper.json":       {"This Mac isn't set up yet", ""},
+		"status-probe-ready.json":           {"This Mac isn't set up yet", "Set up this Mac"},
+		"status-setup-running.json":         {"Setting up this Mac", ""},
+		"status-join-sign-in.json":          {"Sign in to finish setting up", "Sign in"},
+		"status-blocked-validation.json":    {"Setup stopped", "Try again"},
+		"status-lending.json":               {"This Mac is lending", ""},
+		"intel":                             {"This Mac can't lend", ""},
+		"a virtual machine":                 {"This Mac can't lend", ""},
+		"low disk":                          {"This Mac isn't set up yet", ""},
+		"no Softnet":                        {"This Mac isn't set up yet", "Install the network helper"},
+		"stopped daemon":                    {"Potluck isn't running", "Start Potluck"},
+		"paused":                            {"Lending is paused", ""},
+		"in use":                            {"This Mac is ready and waiting", ""},
+		"unlisted":                          {"Potluck can't tell what this Mac lends", ""},
+		"unlisted, no record":               {"Potluck can't tell what this Mac lends", ""},
+		"unlisted, no record, no Tart":      {"This Mac needs attention", "Open the download page"},
+		"Tart to install":                   {"This Mac isn't set up yet", "Install Tart"},
+		"winding down":                      {"Lending is winding down", ""},
+		"switch unread":                     {"Lending is on hold", ""},
+		"limits unread":                     {"Lending is on hold", ""},
+		"lending, no record":                {"This Mac is lending", ""},
+		"stopped, no record":                {"Potluck isn't running", "Start Potluck"},
+		"stopped daemon, a job runs on":     {"1 job running, but Potluck isn't", "Start Potluck"},
+		"stopped, no record, a job runs on": {"1 job running, but Potluck isn't", "Start Potluck"},
+		"set up, stopped, Tart gone":        {"This Mac needs attention", "Open the download page"},
+		"helper without permission":         {"This Mac isn't set up yet", ""},
+		"unreadable record":                 {"Potluck can't tell how setup went", "Set up again"},
+		"nothing shared":                    {"This Mac isn't lending", "Lend this Mac"},
+		"lending, Tart gone":                {"This Mac needs attention", "Open the download page"},
+		"cut off at images":                 {"Setup stopped", "Continue setup"},
+		"a refused setting":                 {"Setup stopped", ""},
+		"lending, last setup blocked":       {"This Mac is set up, but the last change didn't finish", "Try again"},
 	} {
 		f, ok := cases[name]
 		if !ok {

@@ -3,8 +3,9 @@ package cli
 // Which daemon the potluck command uses: one daemon per machine
 // (docs/daemon.md "One daemon per machine"). A daemon built on Potluck's kit
 // is the machine's Potluck daemon, whichever program runs it; with no home
-// of its own, potluck uses a running one of another program (its machine
-// record, kit/daemonrecord) and never starts a second daemon beside it.
+// of its own (none, or one that holds nothing: attach.Holds), potluck uses a
+// running one of another program (its machine record, kit/daemonrecord) and
+// never starts a second daemon beside it.
 
 import (
 	"context"
@@ -60,6 +61,33 @@ func (a *app) attachedTo() *daemonrecord.Record {
 		return nil
 	}
 	return h.Other
+}
+
+// stray is potluck's own daemon still running on the own home the rule
+// passed over for holding nothing (attach.Stray; nil: none).
+func (a *app) stray(ctx context.Context) *daemonrecord.Record {
+	h, err := a.home()
+	if err != nil {
+		return nil
+	}
+	return attach.Stray(ctx, h)
+}
+
+// asOwnHome makes this run's home potluck's own home when the rule passed
+// it over for holding nothing (attach.Home.PassedOver): for daemon stop, to
+// stop a daemon of potluck's still running there (stray). Only that: upgrade
+// and uninstall stay as on a machine with no own home, since the machine's
+// daemon is the other program's and runs drivers and reads files they would
+// replace or remove. Nothing changes when none was passed over, or the rule
+// could not choose (the command says so itself).
+func (a *app) asOwnHome() error {
+	h, err := a.home()
+	if err != nil || h.PassedOver == "" {
+		return nil
+	}
+	cfg, err := config.LoadClientFrom(h.PassedOver)
+	a.homeV, a.homeErr = daemonHome{Cfg: cfg, Existed: true}, err
+	return err
 }
 
 // othersHome says, when this run's home is another program's, whose and

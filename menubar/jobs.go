@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sengirunners/potluck/protocol"
 	"github.com/sengirunners/potluck/vmhost"
 )
 
@@ -31,12 +32,21 @@ type JobFacts struct {
 	// Jobs are every job of every state directory this machine's sizes
 	// use, in any order.
 	Jobs []vmhost.Job
-	// Pools names the pool each relayed job's handle came from. A handle
-	// not in it was started on this machine if its job ended at or after
-	// PoolsFrom (the host's ledger forgets older ones), or is still up;
-	// before it, or with PoolsFrom zero (no ledger read), it is not known.
-	Pools     map[string]string
-	PoolsFrom time.Time
+	// Pools names the pool each job's handle came from: a pool on another
+	// machine that asked through a relay, or one this machine runs. A job
+	// of the conformance suite's binding is one of the setup's checks,
+	// whatever its age. Any other job no pool holds was started on this
+	// machine, from no pool, only when all of these hold: its size is one
+	// this machine serves itself now (Here: not only a pool's, nor one
+	// since removed), it ended at or after PoolsFrom or is still up (the
+	// host's ledger forgets older ones), and it started at or after
+	// ListedFrom (a pool's list holds only its newest handles). Else, and
+	// with PoolsFrom zero (the ledger or a pool this machine runs could not
+	// be read), it is not known.
+	Pools      map[string]string
+	PoolsFrom  time.Time
+	ListedFrom time.Time
+	Here       map[string]bool
 	// Unread says which state directories could not be read, and why.
 	Unread []string
 	Loc    *time.Location
@@ -179,7 +189,10 @@ func poolOf(f JobFacts, j vmhost.Job) string {
 	if p := f.Pools[j.Handle]; p != "" {
 		return p
 	}
-	if !f.PoolsFrom.IsZero() && (j.End.IsZero() || !j.End.Before(f.PoolsFrom)) {
+	if j.Binding == protocol.ConformanceTarget {
+		return "a setup check"
+	}
+	if f.Here[j.Binding] && !f.PoolsFrom.IsZero() && !j.Start.Before(f.ListedFrom) && (j.End.IsZero() || !j.End.Before(f.PoolsFrom)) {
 		return "this Mac"
 	}
 	return "not known"

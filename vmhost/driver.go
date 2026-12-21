@@ -437,6 +437,14 @@ func (d *drv) spend(r record) map[string]any {
 	return map[string]any{"unit": costUnit, "amount": float64(r.upMs(end)) / 60000}
 }
 
+// supervisorNeverStarted is whether r is a record no supervisor ever got
+// going for, bootTimeout seconds (and the acquire's 15 s of grace) after
+// it began: the sweep ends it, and the job list counts it as ended (Jobs),
+// both as endNeverStarted leaves it.
+func (r record) supervisorNeverStarted(bootTimeout int, now time.Time) bool {
+	return r.State == stStarting && r.Starts == 0 && !r.Answered && r.Supervisor == 0 && now.Sub(r.Start) > time.Duration(bootTimeout+15)*time.Second
+}
+
 // upMs is how many milliseconds r was up from its start to end: for a
 // persistent box only its time up, since a stopped box is not billed
 // (persist.go). The spend and the lender's job list (jobs.go) both count it.
@@ -665,7 +673,7 @@ func (d *drv) sweep() error {
 				}
 			}
 			_ = d.st.save(r)
-		case r.State == stStarting && r.Starts == 0 && !r.Answered && r.Supervisor == 0 && time.Since(r.Start) > time.Duration(d.cfg.BootTimeout+15)*time.Second:
+		case r.supervisorNeverStarted(d.cfg.BootTimeout, time.Now()):
 			// No supervisor ever got going: one records its own pid first thing
 			// (supervise), and the driver that spawned it saves it too, so the
 			// driver died between saving the record and spawning it (acquire.go).
@@ -674,8 +682,8 @@ func (d *drv) sweep() error {
 			// before supervisors recorded their pid may have none and be held. Nor
 			// is a kept box starting again (Starts): Start is its first acquire's
 			// time, and its disk is the user's.
+			d.st.endNeverStarted(&r) // before anything here writes: its end is the last its files show of it
 			r.bindLayer(d.vm).Destroy(r.VM, r.RunPID)
-			r.State, r.End, r.Why = stLost, time.Now().UTC(), "its supervisor never started"
 			_ = d.st.save(r)
 		case r.Warm && !r.live() && (r.State != stFailed || time.Since(r.End) > warmBackoff) && !alive(r.Supervisor):
 			d.st.remove(r) // warm.go: an ended warm box was nobody's (a failed one is kept a while: fillWarm's backoff)

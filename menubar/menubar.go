@@ -58,6 +58,11 @@ type Facts struct {
 	// DiskFreeGB and DiskTotalGB are the disk boxes live on (-1 and 0: not
 	// read).
 	DiskFreeGB, DiskTotalGB float64
+	// Running is the box jobs running now that the drivers' state
+	// directories show, read only when the daemon did not answer: a
+	// driver's supervisor runs its job on without the daemon, so the Mac
+	// still lends.
+	Running []vmhost.Job
 }
 
 // Background is a host run in the background (host --detach): running
@@ -88,8 +93,9 @@ type Lending struct {
 	Groups int `json:"groups"`
 	// Sizes is how many sizes this machine shares, answered or not.
 	Sizes int `json:"sizes"`
-	// Unknown names the shared sizes whose driver did not answer, so their
-	// boxes are not counted.
+	// Unknown names the shared sizes whose boxes are not counted: their
+	// driver did not answer, or answered with an error (Status.NotCounted
+	// says why for each).
 	Unknown []string `json:"unknown,omitempty"`
 	// DialsIgnoredBy names the shared sizes whose driver's describe does not
 	// list protocol.CapHostLend: the lender's dials do not limit their jobs
@@ -99,6 +105,11 @@ type Lending struct {
 	// are the sizes that answered, for the choices too small for some.
 	minCPU, minMemory int
 	sizes             []computeapi.RunTargetSize
+	// why is, for each of Unknown in turn, the error the daemon gives for
+	// it (a driver that timed out, could not start or refused, a describe
+	// with no size; "": none). Two bindings may share a name, so it is
+	// kept here rather than looked up again by name.
+	why []string
 }
 
 // Lend sums the bindings under the lender's dials. A binding with no size
@@ -117,7 +128,7 @@ func Lend(targets []computeapi.RunTargetView, dial vmhost.HostLend) Lending {
 		}
 		out.Sizes++
 		if t.Error != "" || t.Describe == nil || t.Describe.Size == nil {
-			out.Unknown = append(out.Unknown, t.Name)
+			out.Unknown, out.why = append(out.Unknown, t.Name), append(out.why, t.Error)
 			continue
 		}
 		size := t.Describe.Size
@@ -231,6 +242,9 @@ type Status struct {
 	Background *Background `json:"background,omitempty"`
 	// Setup is the setup checklist and the one thing to do next.
 	Setup Setup `json:"setup"`
+	// NotCounted is a line per shared size whose boxes are not counted
+	// (Lending.Unknown), and why.
+	NotCounted []string `json:"not_counted,omitempty"`
 	// ImagesBehind is a line per shared size that lends other images than
 	// the daemon's build pins, and why (computeapi.ImagesBehind).
 	ImagesBehind []string `json:"images_behind,omitempty"`
@@ -258,6 +272,15 @@ func followed(targets []computeapi.RunTargetView) []string {
 			}
 			out = append(out, line)
 		}
+	}
+	return out
+}
+
+// notCounted is Status.NotCounted of l.
+func (l Lending) notCounted() []string {
+	var out []string
+	for i, n := range l.Unknown {
+		out = append(out, n+" is not counted: "+cmp.Or(l.why[i], "its driver did not describe its size"))
 	}
 	return out
 }
@@ -308,6 +331,12 @@ func Build(f Facts) Status {
 	over := overNote(l)
 	// A size nobody can use any more lends nothing, but a job still on it runs.
 	l.Jobs, l.InUse, l.MemoryInUse = l.Jobs+ended.Jobs, l.InUse+ended.InUse, l.MemoryInUse+ended.MemoryInUse
+	if f.Daemon != "" { // no size answered: what runs is what the state directories show
+		l.Jobs, l.InUse, l.MemoryInUse = 0, 0, 0
+		for _, j := range f.Running {
+			l.Jobs, l.InUse, l.MemoryInUse = l.Jobs+1, l.InUse+j.CPU, l.MemoryInUse+j.MemoryMB
+		}
+	}
 	st := Status{Cores: f.Cores, Lending: l, Mode: protocol.HostUnreadable, State: protocol.HostHolding, Background: f.Background}
 	if f.Host != nil {
 		st.Mode, st.State, st.Until = f.Host.Mode, f.Host.State, f.Host.Until
@@ -318,6 +347,15 @@ func Build(f Facts) Status {
 	m := &st.Menu
 	lent := l.Lent
 	switch {
+	case f.Daemon != "" && l.Jobs > 0 && st.Mode == protocol.HostClosed: // a person's switch keeps its words
+		m.Title = "Paused: lending nothing"
+		m.Note = runsOnAlone(l.Jobs, f.Start, false)
+	case f.Daemon != "" && l.Jobs > 0 && st.Mode == protocol.HostDrain:
+		m.Title = "Winding down: " + plural(l.Jobs, "job") + " running"
+		m.Note = runsOnAlone(l.Jobs, f.Start, false)
+	case f.Daemon != "" && l.Jobs > 0: // nothing new can start, so it does not read as lending
+		m.Title = plural(l.Jobs, "job") + " running; Potluck is off"
+		m.Note = runsOnAlone(l.Jobs, f.Start, true)
 	case f.Daemon != "": // before the switch, as in needsAttention
 		m.Title = "Potluck is not running"
 		m.Note = "start it: " + f.Start
@@ -367,10 +405,12 @@ func Build(f Facts) Status {
 	default: // auto, and the owner's schedule or idle rule says no now
 		m.Title = "Paused by your lending rules"
 	}
-	if f.Daemon == "" {
+	if f.Daemon == "" || l.Jobs > 0 {
 		m.Detail = inUse(l)
+	}
+	if f.Daemon == "" {
 		if len(l.Unknown) > 0 {
-			m.Note = join(m.Note, "not counted (no answer): "+strings.Join(l.Unknown, ", "))
+			m.Note = join(m.Note, "not counted (host status says why): "+strings.Join(l.Unknown, ", "))
 		}
 		if f.ListErr != "" {
 			m.Note = join(m.Note, "not everything shared could be read: "+f.ListErr)
@@ -391,6 +431,7 @@ func Build(f Facts) Status {
 		m.Note = join(m.Note, "sharing goes on in the background: "+f.Background.Last)
 	}
 	st.Followed = followed(f.Targets)
+	st.NotCounted = l.notCounted()
 	if st.ImagesBehind = imagesBehind(f.Targets); len(st.ImagesBehind) > 0 {
 		lend := " lend"
 		if len(st.ImagesBehind) == 1 {
@@ -410,6 +451,9 @@ func Build(f Facts) Status {
 		m.Note = join(m.Note, n)
 	}
 	m.Attention = needsAttention(f, st, setup, ended.Sizes)
+	if f.Daemon != "" { // no size answered, so nothing is lent: the dots show what runs
+		lent = l.InUse
+	}
 	m.Cores = dots(f.Cores, lent, l.InUse)
 	m.Memory = memoryLine(f, l)
 	keep := st.Mode == protocol.HostAuto || st.Mode == protocol.HostOpen
@@ -507,10 +551,29 @@ func item(id, label, sub string, checked bool, mode string) Item {
 }
 
 func inUse(l Lending) string {
-	if l.Jobs == 0 {
+	switch {
+	case l.Jobs == 0:
 		return "nothing running"
+	case l.InUse == 0: // each keeps its image's own cores, not known here
+		return plural(l.Jobs, "job") + " running"
 	}
 	return fmt.Sprintf("%s in use by %s", plural(l.InUse, "core"), plural(l.Jobs, "job"))
+}
+
+// runsOnAlone is the note of a Mac whose daemon is down while n jobs run:
+// their driver runs them on its own (start is the command that starts the
+// daemon). takes: the switch takes new work, so none starts only until the
+// daemon runs again; under a person's Stop now or Wind down it is the
+// switch that holds new work, so the note does not say so.
+func runsOnAlone(n int, start string, takes bool) string {
+	them := "them"
+	if n == 1 {
+		them = "it"
+	}
+	if takes {
+		return fmt.Sprintf("the driver runs %s on its own; no new work starts until Potluck runs again; start it: %s", them, start)
+	}
+	return fmt.Sprintf("the driver runs %s on its own; start Potluck: %s", them, start)
 }
 
 func plural(n int, word string) string {

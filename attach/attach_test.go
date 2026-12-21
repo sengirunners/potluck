@@ -2,6 +2,9 @@ package attach
 
 import (
 	"errors"
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -30,7 +33,11 @@ func TestChooseDaemon(t *testing.T) {
 		noRead bool // the records are never read
 	}{
 		{name: "box credential", facts: Facts{BoxCredential: true, HomeEnv: "/u/.supper"}, live: []daemonrecord.Record{supper}, noRead: true},
-		{name: "own home exists", facts: Facts{OwnHome: true}, live: []daemonrecord.Record{supper}, noRead: true},
+		{name: "own home holds something", facts: Facts{OwnHome: true, OwnHolds: true}, live: []daemonrecord.Record{supper}, noRead: true},
+		{name: "own home holds nothing: the one other compute daemon", facts: Facts{OwnHome: true}, live: []daemonrecord.Record{supper, kitOnly, own}, want: "supper"},
+		{name: "own home holds nothing, none other", facts: Facts{OwnHome: true}, live: []daemonrecord.Record{kitOnly, own}},
+		{name: "own home holds nothing, two others: its own, no refusal", facts: Facts{OwnHome: true}, live: []daemonrecord.Record{supper, other}},
+		{name: "own home holds nothing, records unreadable: its own, no error", facts: Facts{OwnHome: true}, liveEr: errors.New("permission denied")},
 		{name: "POTLUCK_HOME: a new home", facts: Facts{HomeEnv: "/u/new"}, live: []daemonrecord.Record{supper}},
 		{name: "POTLUCK_HOME: another program's running home", facts: Facts{HomeEnv: "/u/.supper"}, live: []daemonrecord.Record{other, supper}, want: "supper"},
 		{name: "POTLUCK_HOME: a home whose daemon serves no compute", facts: Facts{HomeEnv: "/u/.kit"}, live: []daemonrecord.Record{kitOnly}},
@@ -71,4 +78,88 @@ func TestChooseDaemon(t *testing.T) {
 			}
 		})
 	}
+}
+
+// Holds: what a daemon start, the daemon's own files and the menu bar item's
+// note leave says nothing; a bindings file, a pool run or joined, or a host
+// run does; what cannot be read counts as held. It creates nothing.
+func TestHolds(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 directory")
+	}
+	fresh := func(t *testing.T) string { // what a first daemon start and the menu leave
+		h := t.TempDir()
+		for _, d := range []string{"projects", "drivers"} {
+			if err := os.MkdirAll(filepath.Join(h, d), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, f := range []string{"config.json", "program", "daemon.log", "daemon.lock", "registry.db", "served.json", "menubar-seen.json", "host_keys.json"} {
+			if err := os.WriteFile(filepath.Join(h, f), []byte("{}"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return h
+	}
+	for _, tc := range []struct {
+		name string
+		add  func(t *testing.T, h string)
+		want bool
+	}{
+		{"a first daemon start's files", func(*testing.T, string) {}, false},
+		{"bindings file", func(t *testing.T, h string) { write(t, filepath.Join(h, "run_targets.toml")) }, true},
+		{"a pool it runs", func(t *testing.T, h string) { mkdir(t, filepath.Join(h, "projects", "01ABC")) }, true},
+		{"a pool it joined", func(t *testing.T, h string) { write(t, filepath.Join(h, "remotes", "01ABC.token")) }, true},
+		{"an empty remotes directory", func(t *testing.T, h string) { mkdir(t, filepath.Join(h, "remotes")) }, false},
+		{"a host run began", func(t *testing.T, h string) { write(t, filepath.Join(h, "host-setup.json")) }, true},
+		{"projects unreadable", func(t *testing.T, h string) {
+			p := filepath.Join(h, "projects")
+			if err := os.Chmod(p, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(p, 0o700) })
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := fresh(t)
+			tc.add(t, h)
+			before := list(t, h)
+			if got := Holds(h); got != tc.want {
+				t.Fatalf("Holds %v, want %v", got, tc.want)
+			}
+			if after := list(t, h); !slices.Equal(before, after) {
+				t.Fatalf("Holds changed the home: %v, then %v", before, after)
+			}
+		})
+	}
+	if Holds(filepath.Join(t.TempDir(), "none")) {
+		t.Fatal("a home that is not there holds something")
+	}
+}
+
+func write(t *testing.T, p string) {
+	t.Helper()
+	mkdir(t, filepath.Dir(p))
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func mkdir(t *testing.T, p string) {
+	t.Helper()
+	if err := os.MkdirAll(p, 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// list is every path under h (what is readable), sorted.
+func list(t *testing.T, h string) []string {
+	t.Helper()
+	var out []string
+	_ = filepath.WalkDir(h, func(p string, d os.DirEntry, err error) error {
+		out = append(out, p)
+		return nil
+	})
+	slices.Sort(out)
+	return out
 }

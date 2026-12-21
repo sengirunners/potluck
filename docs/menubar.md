@@ -43,10 +43,24 @@ Keep lending reads "Resume lending" (it runs the same `host set auto`, as `potlu
 `potluck host --detach` run goes on, the note says so with its last line; `host status --json` carries it as
 `background` (`running`, or `ended` with the last run's last line).
 
+While the daemon is down, a driver's supervisor runs its job on without it, so the menu reads the jobs running now
+from the state directories ("Jobs this Mac ran", below). It says "1 job running; Potluck is off" (or "2 jobs running;
+..."), not that the Mac lends, since no new work starts until the daemon runs again. The detail is the cores they use,
+and the note says the driver runs it (or them) on its own, that no new work starts until Potluck runs again, and the
+command that starts the daemon. A switch a person set keeps its own words: "Paused: lending nothing" after Stop now,
+"Winding down: 1 job running" while winding down; there the switch holds new work, so the note leaves that part out.
+The dot is the same as with no job running, and Stop now still asks first. The setup checklist still names the daemon,
+adding that the job goes on without it. Once no job runs, the menu says "Potluck is not running" again.
+
 A size that lends other images than the daemon's build pins (the daemon moves it after an update,
 [hosts.md](hosts.md#after-an-update-the-daemon-moves-a-host-to-the-new-pins)) adds a note, "1 size lends other images
 than this version pins"; `host status` prints a line per size with why, and `--json` carries them as
 `images_behind`.
+
+A size whose boxes cannot be counted (its driver timed out, could not start or answered with an error, such as an
+image it does not have) is left out of the cores, and the note names it: "not counted (host status says why)". `host
+status` prints a line per such size with the reason, `--json` carries them as `not_counted`, and `lending.unknown`
+names the sizes.
 
 ## Its icon, and the Dock
 
@@ -257,16 +271,23 @@ are. A job counts on the day, and in the 12 hours, it started in.
 
 The window runs `potluck --json host jobs` when it opens and on Refresh (`potluck host jobs` prints the same as
 text). That command reads each box size's state directory, from this Mac's bindings file (`run_targets.toml` in the
-home) and, when the daemon answers, from the pools this Mac runs; it needs no daemon. A driver keeps a job's record
-for a week after it ends; when it forgets the record it writes the job's line (when, how long, size, how it ended,
-never what the job was sent or printed: a start that failed keeps only the path of its redacted report) to
-`jobs.jsonl` in the state directory, which keeps about 8 MiB (some tens of thousands of jobs) and drops the oldest
-half past that. A job whose driver's supervisor is gone (say the Mac restarted) is listed as lost, counted to the
-last its files show of it, even before a daemon's sweep records that. The pool's name comes from the host's handle
-ledger (`host_handles.json`, which forgets a handle 30 days after a call last used it) and the daemon's list of
-pools, which it asks for at most 8 seconds; a job started on this Mac itself says "this Mac", and an older job the
-ledger no longer holds says "not known". The words, counts and estimate are Go package `menubar` (`BuildJobs`, with
-tests).
+home) and, when the daemon answers, from the pools this Mac runs, and the driver's default one
+(`~/.potluck-driver-tart`) whatever names it, where a driver whose binding this home does not hold keeps its jobs; it
+needs no daemon. A driver keeps a job's record for a week after it ends; when it forgets the record it writes the
+job's line (when, how long, size, how it ended, never what the job was sent or printed: a start that failed keeps only
+the path of its redacted report) to `jobs.jsonl` in the state directory, which keeps about 8 MiB (some tens of
+thousands of jobs) and drops the oldest half past that. A job whose driver's supervisor is gone (say the Mac
+restarted) is listed as lost, counted to the last its files show of it, even before a daemon's sweep records that.
+
+The pool column says where a job came from. A job a pool on another Mac asked for is named from the host's handle
+ledger (`host_handles.json`, which forgets a handle 30 days after a call last used it) and the daemon's list of pools;
+a job a pool this Mac runs asked for is named from that pool's own list of its handles (its newest 500 on each size),
+since its ask reaches the driver here and never passes the ledger. The daemon is asked for at most 8 seconds. A job
+the conformance suite ran while setting up says "a setup check". Any other job says "this Mac" (started here, from no
+pool) only when the daemon answered for every pool this Mac runs, its size is one this Mac serves itself now (not only
+a pool's, and not one since removed), and it is newer than what the ledger and those lists keep; otherwise, and
+whenever the daemon does not answer, it says "not known". The words, counts and estimate are Go package `menubar`
+(`BuildJobs`, with tests).
 
 ## Where it gets its facts
 
@@ -282,7 +303,9 @@ starting the daemon:
   stands (until its retry time, or until it grants a lease to the same size's state directory): the menu then says "Refusing new work now" with the
   controller's reason, though the switch says accepting (`refused` in the JSON);
 - the Mac's cores and memory, its memory pressure and swap, and the free and total size of the disk its home is on;
-- the lender's dials (`host-lend.json`, above), as a size's driver reads them.
+- the lender's dials (`host-lend.json`, above), as a size's driver reads them;
+- when the daemon does not answer, the box jobs running now in the state directories the jobs window reads (above),
+  since a driver's supervisor runs its job on without the daemon.
 
 Shared cores are, per driver state directory and OS (which share their slots), the slots times the largest size's
 cores; lent cores are those under the cores dial. Memory is counted the same way. Cores in use are the running boxes' cores; a stopped box with a kept disk holds none. The menu's words,

@@ -94,6 +94,9 @@ type config struct {
 
 var relDir = regexp.MustCompile(`^[A-Za-z0-9._/-]*$`)
 
+// DefaultBootTimeoutS is boot_timeout_s when a binding sets none.
+const DefaultBootTimeoutS = 90
+
 // StateDir is the state directory a binding's config names, as the driver
 // reads it: state_dir, else ~/.potluck-driver-tart (or an existing
 // ~/.zm-run-tart).
@@ -134,7 +137,7 @@ func parseConfig(m map[string]string) (config, error) {
 		into *int
 		def  int
 	}{{"linux_slots", &c.LinuxSlots, 2}, {"macos_slots", &c.MacSlots, macCap}, {"ttl_max_s", &c.TTLMax, 4 * 3600},
-		{"cpu", &c.CPU, 0}, {"memory", &c.Memory, 0}, {"boot_timeout_s", &c.BootTimeout, 90},
+		{"cpu", &c.CPU, 0}, {"memory", &c.Memory, 0}, {"boot_timeout_s", &c.BootTimeout, DefaultBootTimeoutS},
 		{"host_cpu_limit", &c.HostCPULimit, 0}, {"host_memory_limit_mb", &c.HostMemoryLimit, 0},
 		{"reclaim_idle_s", &c.Reclaim.IdleS, 0}, {"persist_max", &c.PersistMax, persistMaxDefault}, {"persist_keep_s", &c.PersistKeepS, persistKeepDefault}, {"persist_min_free_gb", &c.PersistMinFreeGB, persistMinFreeDefault},
 		{"volume_max_gb", &c.VolumeMaxGB, volumeMaxGBDefault}, {"volume_keep_s", &c.VolumeKeepS, volumeKeepDefault}, {"volume_max_mb", &c.VolumeMaxMB, 0}, {"volume_check_s", &c.VolumeCheckS, volumeCheckDefault},

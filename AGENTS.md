@@ -43,7 +43,7 @@ running it with `--push`. A pull request that fixes a security flaw also adds a 
 | `hostsetup/` | a host run's stages (preflight, images, validation, join, usable capacity) as it goes, in the home's `host-setup.json`; `menubar/setup.go` turns them and the menu app's and daily update's state into `host status`'s setup checklist (`docs/hosts.md`) |
 | `roomwait/` | the one wait of a command told "no room now" (`computeapi.RefusedNoRoom`, or a caller's `roomwait.Full`): asks again up to `--wait`, a line per change; `potluck sandbox create`, `run`, `agent-task` and `host` use it (`cli/room.go`) |
 | `placement/` | the one rule for which box binding takes a new box (sandboxes and runner jobs): tier order, refusals with reasons, ranking |
-| `attach/` | the one rule for which daemon a Potluck client uses (`Choose`, `Resolve`): another program's running daemon when potluck has no home of its own; `cli/attach.go` and `internal/e2bgateway` apply it |
+| `attach/` | the one rule for which daemon a Potluck client uses (`Choose`, `Resolve`): another program's running daemon when potluck has no home of its own (none, or one that holds nothing: `Holds`); `cli/attach.go` and `internal/e2bgateway` apply it |
 | `pushbase/` | client-side repository identity and host base fill/retry (`docs/push-base.md`) |
 | `depscli/` | the client side of dependency layers: the `--deps` flags, the acquire's deps, the answer's line, the mismatch warning (`potluck sandbox create`, `potluck run`; zm imports it) |
 | `internal/forkguard`, `internal/workflowlint` | the fork-guarded `runs-on` rule and its edit (`potluck ci pr`, `docs/ci-pr.md`); the fork-safe workflow lint; `potluck ci doctor` reads guarded `runs-on` through forkguard |

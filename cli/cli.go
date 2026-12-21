@@ -155,7 +155,8 @@ the pool can then create sandboxes on the shared machines and run commands
 in them. A local daemon (` + a.cmd("daemon") + `) does the work; every command talks
 to it over a socket in $POTLUCK_HOME (default ~/.potluck). On a machine
 whose daemon is another program's built on Potluck, and with no
-~/.potluck, the commands use that daemon instead (docs/daemon.md).`,
+~/.potluck that holds a pool, a shared size or a setup, the commands use
+that daemon instead (docs/daemon.md).`,
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		Version:       api.Version + " (" + api.Commit + ")",

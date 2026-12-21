@@ -23,14 +23,15 @@ import (
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/config"
+	"github.com/sengirunners/potluck/vmhost"
 )
 
 // NoAdmission is --admission-url none: the binding carries no admission keys.
 const NoAdmission = "none"
 
-// bootTimeoutS is zm-run-tart's default boot_timeout_s, which share never
-// binds: a lease must outlast the boot by 30 s (vmhost's config.go).
-const bootTimeoutS = 90
+// bootTimeoutS is the driver's default boot_timeout_s, which share never
+// binds: a lease must outlast the boot by 30 s.
+const bootTimeoutS = vmhost.DefaultBootTimeoutS
 
 var admissionKeys = []string{"admission_url", "admission_token_file", "admission_ttl_s"}
 

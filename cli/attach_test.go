@@ -255,6 +255,121 @@ func TestPotluckUsesAnotherProgramsDaemon(t *testing.T) {
 	}
 }
 
+// A home of potluck's own that holds nothing (what a daemon start beside
+// another program's daemon leaves, and the menu bar item's note) does not
+// hide that daemon: status, host status and the refusals are as with no own
+// home (uninstall too is the other program's). A potluck daemon still
+// running there is named, and daemon stop stops it. Once the home holds a
+// pool it is potluck's own again.
+func TestEmptyOwnHomeYieldsToAnotherProgramsDaemon(t *testing.T) {
+	user, err := os.MkdirTemp("", "pe") // short: the sockets under it have a limit
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(user) })
+	user, _ = filepath.EvalSymlinks(user)
+	t.Setenv("HOME", user)
+	records := filepath.Join(user, ".local", "state", "potluck", "daemons")
+	t.Setenv(daemonrecord.EnvDir, records)
+	t.Setenv("SUPPER_HOME", "")
+	t.Cleanup(teamlink.SetBeatEvery(time.Hour))
+	supper := startProgram(t, tailnettest.New(), filepath.Join(user, ".supper"))
+
+	own := filepath.Join(user, HomeDir)
+	if err := os.MkdirAll(filepath.Join(own, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ClaimHome(own, config.Program); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{config.FileLog, "menubar-seen.json", "served.json"} {
+		if err := os.WriteFile(filepath.Join(own, f), []byte("{}"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if out := okAs(t, "", "status"); !strings.Contains(out, "using supper's daemon") || strings.Contains(out, "second potluck daemon") {
+		t.Fatalf("status beside an empty own home:\n%s", out)
+	}
+	var hs menubar.Status
+	if err := json.Unmarshal([]byte(okAs(t, "", "--json", "host", "status")), &hs); err != nil || hs.Menu.Title == "Potluck is not running" {
+		t.Fatalf("host status beside an empty own home: %+v %v", hs.Menu, err)
+	}
+	if _, e, code := runAs(t, "", "daemon", "--detach"); code != 1 || !strings.Contains(e, "already has a Potluck daemon: supper's") {
+		t.Fatalf("daemon --detach beside an empty own home: exit %d\n%s", code, e)
+	}
+	if _, e, code := runAs(t, "", "daemon", "stop"); code != 1 || !strings.Contains(e, "supper's") { // none of potluck's runs there
+		t.Fatalf("daemon stop with no potluck daemon on the empty home: exit %d\n%s", code, e)
+	}
+	if _, e, code := runAs(t, "", "uninstall", "--dry-run"); code != 1 || !strings.Contains(e, "belongs to supper") {
+		t.Fatalf("uninstall --dry-run beside an empty own home: exit %d\n%s", code, e)
+	}
+
+	// A potluck daemon left running on the empty home is named, with how to
+	// stop it, and daemon stop stops it.
+	sock := filepath.Join(own, SocketName)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopped := make(chan struct{}, 1)
+	oldGone := processGone // it runs in this test's process
+	t.Cleanup(func() { processGone = oldGone })
+	processGone = func(int) bool { return true }
+	srv := &http.Server{}
+	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.SetHeader(w.Header(), api.HeaderProtocol, api.WireProtocol)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid()})
+		if r.URL.Path == "/v0/daemon/stop" { // it stops: its socket goes
+			stopped <- struct{}{}
+			go srv.Close()
+		}
+	})
+	srv.Handler = handler
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { srv.Close() })
+	if _, err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: config.Program, Home: own, Socket: sock, PID: os.Getpid(), Modules: wiring.ComputeModules}); err != nil {
+		t.Fatal(err)
+	}
+	out := okAs(t, "", "status")
+	stop := "potluck daemon stop"
+	if !strings.Contains(out, "using supper's daemon") || !strings.Contains(out, "second potluck daemon runs on ~/"+HomeDir) || !strings.Contains(out, stop) {
+		t.Fatalf("status with a potluck daemon on the empty home:\n%s", out)
+	}
+	var st struct {
+		Stray *struct {
+			Home string `json:"home"`
+			Stop string `json:"stop"`
+		} `json:"stray"`
+	}
+	if err := json.Unmarshal([]byte(okAs(t, "", "--json", "status")), &st); err != nil || st.Stray == nil || st.Stray.Home != own || st.Stray.Stop != stop {
+		t.Fatalf("status --json: %+v %v", st.Stray, err)
+	}
+	okAs(t, "", "daemon", "stop")
+	select {
+	case <-stopped:
+	default:
+		t.Fatal("daemon stop did not reach the potluck daemon on the empty home")
+	}
+	if _, err := os.Stat(filepath.Join(supper.home, "supper.sock")); err != nil {
+		t.Fatalf("supper's daemon after potluck's daemon stop: %v", err)
+	}
+
+	// Holding a pool, the home is potluck's own again, as today.
+	if err := os.MkdirAll(filepath.Join(own, "projects", "01JPOOL"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if o, e, _ := runAs(t, "", "status"); strings.Contains(o+e, "supper") {
+		t.Fatalf("status with a pool in the own home used supper's daemon:\n%s%s", o, e)
+	}
+
+	// What a first potluck daemon start leaves holds nothing (last: its
+	// machine record is potluck's one).
+	if first := startMachine(t, tailnettest.New(), "first", "judy@example.com"); attach.Holds(first.home) {
+		ents, _ := os.ReadDir(first.home)
+		t.Fatalf("a first daemon start's home holds something: %v", ents)
+	}
+}
+
 // A client never starts another program's daemon, nor a daemon on another
 // program's home; it starts potluck's own when the command may.
 func TestClientStartsOnlyPotlucksDaemon(t *testing.T) {

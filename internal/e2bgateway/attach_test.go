@@ -131,6 +131,18 @@ func TestGatewayUsesAnotherProgramsDaemon(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(user, cli.HomeDir)); err == nil {
 		t.Fatalf("the gateway made ~/%s", cli.HomeDir)
 	}
+
+	// ~/.potluck exists but holds no pool (a daemon start made it): the
+	// gateway still serves from supper's daemon, and its state stays in
+	// potluck's own home, where an earlier run kept its CA and keys.
+	own := filepath.Join(user, cli.HomeDir)
+	if err := os.MkdirAll(filepath.Join(own, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, cfg, err = stateDir("")
+	if err != nil || dir != filepath.Join(own, "e2b") || cfg.Home != supperHome {
+		t.Fatalf("beside an empty ~/%s: state %q, home %q, %v", cli.HomeDir, dir, cfg.Home, err)
+	}
 }
 
 // The other program's daemon is restarting (its record is gone for a moment)

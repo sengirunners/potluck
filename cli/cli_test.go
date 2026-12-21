@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -77,7 +78,18 @@ func TestMain(m *testing.M) {
 	ml := &memLend{}
 	lendNow, lendSet = ml.now, ml.set
 	hostmem.Local = func(context.Context) hostmem.Reading { return hostmem.Reading{Pressure: hostmem.Normal} }
-	os.Exit(m.Run())
+	// Nor this machine's home: what a command reads under ~ (potluck's own
+	// home, the driver's default state directory, ~/.potluck-driver-tart)
+	// is a directory of the test binary's own. A test that needs its own
+	// sets HOME itself.
+	home, err := os.MkdirTemp("", "plhome")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	code := m.Run()
+	_ = os.RemoveAll(home)
+	os.Exit(code)
 }
 
 const refPin = "ref-image@sha256:0000000000000000000000000000000000000000000000000000000000000001"
@@ -529,6 +541,7 @@ func TestHostStatusNoDaemon(t *testing.T) {
 	}
 	defer os.RemoveAll(home)
 	t.Setenv(EnvHome, home)
+	t.Setenv("HOME", home) // the driver's default state directory is read too
 	old := hostNow
 	hostNow = func(owner, deadline int) (protocol.HostStatus, error) {
 		return protocol.HostStatus{Mode: protocol.HostDrain, State: protocol.HostDraining}, nil
@@ -544,6 +557,44 @@ func TestHostStatusNoDaemon(t *testing.T) {
 	}
 	if st.Mode != protocol.HostDrain || st.Menu.Title != "Potluck is not running" || !st.Menu.Items[1].Checked {
 		t.Errorf("host status: %+v", st)
+	}
+	// A job the driver's supervisor (this process) runs on in its default
+	// state directory, beside one that ended: the menu counts the one that
+	// runs and says so instead of "not running" (zm-crjtz); a switch a
+	// person set keeps its own words.
+	runs := filepath.Join(home, ".potluck-driver-tart", "runs")
+	if err := os.MkdirAll(runs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	start := time.Now().Add(-20 * time.Minute).UTC().Format(time.RFC3339)
+	for id, rec := range map[string]string{
+		"live":  `{"ID":"live","Handle":"box:tahoe/live","Target":"tahoe","Kind":"box","State":"ready","Start":"` + start + `","Supervisor":` + strconv.Itoa(os.Getpid()) + `,"Config":{"cpu":"4","memory":"8192"}}`,
+		"ended": `{"ID":"ended","Handle":"box:tahoe/ended","Target":"tahoe","Kind":"box","State":"released","Start":"` + start + `","End":"` + start + `","Config":{"cpu":"4"}}`,
+	} {
+		if err := os.WriteFile(filepath.Join(runs, id+".json"), []byte(rec), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	o.Reset()
+	if code := Run(context.Background(), []string{"--json", "host", "status"}, strings.NewReader(""), &o, &e); code != 0 {
+		t.Fatalf("host status: %d %q %q", code, o.String(), e.String())
+	}
+	st = menubar.Status{} // Note is omitempty: an earlier answer's must not stay
+	if err := json.Unmarshal(o.Bytes(), &st); err != nil || st.Menu.Title != "Winding down: 1 job running" || st.Lending.Jobs != 1 || st.Lending.InUse != 4 ||
+		!strings.Contains(st.Menu.Note, "the driver runs it on its own; start Potluck: ") {
+		t.Errorf("host status, winding down, a job running on: %v %+v", err, st.Menu)
+	}
+	hostNow = func(owner, deadline int) (protocol.HostStatus, error) {
+		return protocol.HostStatus{Mode: protocol.HostAuto, State: protocol.HostAccepting}, nil
+	}
+	o.Reset()
+	if code := Run(context.Background(), []string{"--json", "host", "status"}, strings.NewReader(""), &o, &e); code != 0 {
+		t.Fatalf("host status: %d %q %q", code, o.String(), e.String())
+	}
+	st = menubar.Status{}
+	if err := json.Unmarshal(o.Bytes(), &st); err != nil || st.Menu.Title != "1 job running; Potluck is off" || st.Lending.Jobs != 1 || st.Lending.InUse != 4 ||
+		!strings.Contains(st.Menu.Note, "no new work starts until Potluck runs again; start it: ") {
+		t.Errorf("host status with a job running on: %v %+v", err, st.Menu)
 	}
 	root := programApp(Program{}, nil, io.Discard, io.Discard).root()
 	for _, path := range [][]string{{"host", "status"}, {"host", "set"}} {

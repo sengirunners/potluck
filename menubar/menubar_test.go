@@ -105,6 +105,14 @@ func TestBuild(t *testing.T) {
 			"Not lending", "nothing running", "share this Mac: potluck host", "keep", "····"},
 		{"no daemon", Facts{Cores: 4, Daemon: "not running", Host: host("drain", "draining")},
 			"Potluck is not running", "", "start it: potluck daemon --detach", "wind", "····"},
+		// A driver's supervisor runs its job on with the daemon gone: no new
+		// work starts, so the Mac does not read as lending (zm-crjtz).
+		{"no daemon, a job runs on", Facts{Cores: 4, Daemon: "not running", Start: "potluck daemon --detach", Host: host("open", "accepting"),
+			Running: []vmhost.Job{{Handle: "box:m/a", Kind: "box", CPU: 2, MemoryMB: 4096}}},
+			"1 job running; Potluck is off", "2 cores in use by 1 job", "the driver runs it on its own; no new work starts until Potluck runs again; start it: potluck daemon --detach", "keep", "●●··"},
+		{"no daemon, jobs of the image's own size run on", Facts{Cores: 4, Daemon: "not running", Start: "potluck daemon --detach", Host: host("auto", "accepting"),
+			Running: []vmhost.Job{{Handle: "box:m/a", Kind: "box"}, {Handle: "box:m/b", Kind: "box"}}},
+			"2 jobs running; Potluck is off", "2 jobs running", "the driver runs them on its own; no new work starts until Potluck runs again; start it: potluck daemon --detach", "keep", "····"},
 		{"unreadable switch", Facts{Cores: 4, Targets: lending, Host: host("unreadable", "holding"), HostErr: "bad JSON"},
 			"Held: the host switch cannot be read", "6 cores in use by 2 jobs", "bad JSON", "", "●●●●"},
 		{"a pool not listed", Facts{Cores: 12, Targets: lending, ListErr: "pool acme: timeout", Host: host("auto", "accepting")},
@@ -164,6 +172,72 @@ func TestStopNowAsksFirstWhileJobsRun(t *testing.T) {
 			if want := map[bool]string{true: c.want}[it.ID == "stop"]; it.Confirm != want {
 				t.Errorf("%s with %d jobs, %s: confirm %q", c.mode, s.Lending.Jobs, it.ID, it.Confirm)
 			}
+		}
+	}
+}
+
+// With the daemon gone and a job running on under its driver: Stop now still
+// asks first, the checklist says the job goes on and that this Mac was set up
+// to lend, a switch a person set keeps its own words, and the dot is what it
+// is for a daemon that is down (zm-crjtz).
+func TestDaemonDownWhileAJobRuns(t *testing.T) {
+	run := []vmhost.Job{{Handle: "box:m/a", Kind: "box", CPU: 2}}
+	base := Facts{Cores: 4, Daemon: "connection refused", Start: "potluck daemon --detach", Share: "potluck host", Running: run,
+		Setup: statusFixtures()["status-lending.json"].Setup}
+	const ( // under a person's switch it is the switch that holds new work
+		waits = "the driver runs it on its own; no new work starts until Potluck runs again; start it: potluck daemon --detach"
+		held  = "the driver runs it on its own; start Potluck: potluck daemon --detach"
+	)
+	for _, c := range []struct {
+		name  string
+		host  *protocol.HostStatus
+		hostE string
+		title string
+		dot   bool
+		note  string
+	}{
+		{"open", &protocol.HostStatus{Mode: "open", State: "accepting"}, "", "1 job running; Potluck is off", true, waits},
+		{"auto", &protocol.HostStatus{Mode: "auto", State: "accepting"}, "", "1 job running; Potluck is off", true, waits},
+		{"unreadable", nil, "bad JSON", "1 job running; Potluck is off", true, waits},
+		{"closed", &protocol.HostStatus{Mode: "closed", State: "closed"}, "", "Paused: lending nothing", false, held},
+		{"drain", &protocol.HostStatus{Mode: "drain", State: "draining"}, "", "Winding down: 1 job running", false, held},
+	} {
+		f := base
+		f.Host, f.HostErr = c.host, c.hostE
+		st := Build(f)
+		if st.Menu.Title != c.title || st.Menu.Attention != c.dot || st.Menu.Detail != "2 cores in use by 1 job" ||
+			st.Menu.Note != c.note {
+			t.Errorf("%s: %q, dot %t, detail %q, note %q", c.name, st.Menu.Title, st.Menu.Attention, st.Menu.Detail, st.Menu.Note)
+		}
+		if st.Lending.Jobs != 1 || st.Lending.InUse != 2 {
+			t.Errorf("%s: lending %+v", c.name, st.Lending)
+		}
+		if ask := st.Menu.Items[2].Confirm; c.name != "closed" && ask != "End 1 running job now? Their work is lost." { // already stopped: nothing to ask
+			t.Errorf("%s: stop now asks %q", c.name, ask)
+		}
+	}
+	f := base
+	f.Host = &protocol.HostStatus{Mode: "open", State: "accepting"}
+	checks := map[string]Check{}
+	for _, c := range Build(f).Setup.Checks {
+		checks[c.ID] = c
+	}
+	if d := checks["daemon"]; d.State != Todo || !strings.Contains(d.Detail, "1 job running on this Mac goes on without it") {
+		t.Errorf("daemon check %+v", d)
+	}
+	f.Setup.Run = nil // no record of a setup
+	checks = map[string]Check{}
+	for _, c := range Build(f).Setup.Checks {
+		checks[c.ID] = c
+	}
+	if s := checks["setup"]; s.State != Unknown || strings.Contains(s.Detail, "not been set up") || !strings.Contains(s.Detail, "runs 1 job now, so it was set up to lend") {
+		t.Errorf("setup check %+v", s)
+	}
+	f.Running = nil // the job ended: the daemon is what to see to again
+	for _, h := range []*protocol.HostStatus{{Mode: "open", State: "accepting"}, {Mode: "closed", State: "closed"}, {Mode: "drain", State: "draining"}} {
+		f.Host = h
+		if st := Build(f); st.Menu.Title != "Potluck is not running" || st.Menu.Note != "start it: potluck daemon --detach" {
+			t.Errorf("%s, no job: %q %q", h.Mode, st.Menu.Title, st.Menu.Note)
 		}
 	}
 }
@@ -253,5 +327,34 @@ func TestLendDialsIgnored(t *testing.T) {
 	}
 	if l := Lend([]computeapi.RunTargetView{box("new", "", "linux", 2, 1, nil, nil)}, vmhost.HostLend{}); DialsIgnored(l) != "" {
 		t.Errorf("every driver obeys: %q", DialsIgnored(l))
+	}
+}
+
+// A size whose boxes are not counted is named in the note, and host status
+// gets a line with why; a counted size of the same name (a pool's, beside a
+// machine-level one) does not take the other's error (zm-crjtz).
+func TestNotCountedSaysWhy(t *testing.T) {
+	erred := box("c4m16", "", "macos", 4, 1, nil, nil)
+	erred.Describe, erred.Error = nil, "image tahoe is not pulled here: run potluck host"
+	silent := box("c2m4", "", "macos", 2, 1, nil, nil)
+	silent.Describe = nil
+	f := Facts{Cores: 12, Host: &protocol.HostStatus{Mode: "open", State: "accepting"},
+		Targets: []computeapi.RunTargetView{box("c4m16", "", "macos", 4, 1, nil, nil), erred, silent}}
+	st := Build(f)
+	if !strings.Contains(st.Menu.Note, "not counted (host status says why): c4m16, c2m4") {
+		t.Errorf("note %q", st.Menu.Note)
+	}
+	if want := []string{"c4m16 is not counted: image tahoe is not pulled here: run potluck host", "c2m4 is not counted: its driver did not describe its size"}; !slices.Equal(st.NotCounted, want) {
+		t.Errorf("not counted %q, want %q", st.NotCounted, want)
+	}
+	if !slices.Equal(st.Lending.Unknown, []string{"c4m16", "c2m4"}) || st.Lending.Lent != 4 {
+		t.Errorf("lending %+v", st.Lending)
+	}
+	// Nothing counted: the checklist names each size with its own error.
+	f.Targets = []computeapi.RunTargetView{erred, silent}
+	for _, c := range Build(f).Setup.Checks {
+		if c.ID == "lending" && !strings.Contains(c.Detail, "(c4m16: image tahoe is not pulled here: run potluck host, c2m4)") {
+			t.Errorf("lending check %+v", c)
+		}
 	}
 }

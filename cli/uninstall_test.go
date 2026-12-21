@@ -172,13 +172,17 @@ func TestUninstallDryRunJSON(t *testing.T) {
 	if k := run("--keep-home"); k.Warning != "" || k.Remove == nil || !slices.Contains(k.Remove.Args, "--keep-home") {
 		t.Fatalf("--keep-home: %+v", k)
 	}
-	// A daemon that does not run cannot name the pools: the warning says so.
+	// A daemon that does not run cannot name the pools of a home that runs
+	// one: the warning says so.
 	home, err := os.MkdirTemp("", "pl")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(home)
 	if err := os.WriteFile(filepath.Join(home, "registry.db"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "projects", "01JPOOL"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(EnvHome, home)
@@ -506,8 +510,9 @@ func TestUninstallLeavesJoinedPools(t *testing.T) {
 	}
 }
 
-// With no daemon running it starts none: it says what it could not do, and
-// still removes the files.
+// With no daemon running it starts none: for a home that joined a pool it
+// says what it could not do, and still removes the files. A home that holds
+// nothing joined no pool, so there is nothing to say.
 func TestUninstallWithNoDaemonStartsNone(t *testing.T) {
 	l := newLender(t)
 	home, err := os.MkdirTemp("", "pl")
@@ -516,6 +521,16 @@ func TestUninstallWithNoDaemonStartsNone(t *testing.T) {
 	}
 	defer os.RemoveAll(home)
 	if err := os.WriteFile(filepath.Join(home, "registry.db"), []byte("{}"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvHome, home)
+	if out, _ := l.uninstall("", "--dry-run"); strings.Contains(out, "daemon is not running") || strings.Contains(out, "none can be named") {
+		t.Fatalf("a home that holds nothing:\n%s", out)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "remotes"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "remotes", "01JPOOL.token"), []byte("t\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv(EnvHome, home)

@@ -20,6 +20,12 @@ const (
 	DriverPrefixOld = "zm-run-"
 )
 
+// ConformanceTarget is the binding name the conformance suite sends a driver
+// when its caller names none (potluck-conformance --target), as the host
+// setup's checks of each size run it: a job a driver keeps under it is one
+// of those checks, from no pool.
+const ConformanceTarget = "potluck-conformance"
+
 // DriverProgram is the driver name of a program name ("zm-run-tart" and
 // "potluck-driver-tart" are "tart"), or "" if it names no driver.
 func DriverProgram(program string) string {

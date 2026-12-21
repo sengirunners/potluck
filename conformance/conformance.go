@@ -212,7 +212,7 @@ type run struct {
 
 func newRun(ctx context.Context, path string, opt Options) *run {
 	if opt.Target == "" {
-		opt.Target = "potluck-conformance"
+		opt.Target = protocol.ConformanceTarget
 	}
 	if opt.ShortTTL <= 0 {
 		opt.ShortTTL = 5

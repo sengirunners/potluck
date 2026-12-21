@@ -200,6 +200,8 @@ func viewHeading(f Facts, st Status, s Setup, next *Check) (heading, lead string
 		heading = "Sign in to finish setting up"
 	case next.State == Running:
 		heading, lead = "Setting up this Mac", "Setup can take an hour or more. You can close this window and keep using your Mac."
+	case next.ID == "daemon" && st.Lending.Jobs > 0:
+		heading = plural(st.Lending.Jobs, "job") + " running, but Potluck isn't"
 	case next.ID == "daemon":
 		heading = "Potluck isn't running"
 	case next.ID == "setup" && next.State == Blocked && shares:

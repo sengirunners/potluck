@@ -73,6 +73,11 @@ func (a *app) daemonCmd() *cobra.Command {
 		Short: "Stop this machine's daemon and wait until it has stopped",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if a.stray(cmd.Context()) != nil { // potluck's own, beside the machine's daemon: this stops it
+				if err := a.asOwnHome(); err != nil {
+					return err
+				}
+			}
 			if err := a.notWhileAttached(a.cmd("daemon stop")); err != nil {
 				return err
 			}
@@ -261,14 +266,24 @@ func (a *app) statusCmd() *cobra.Command {
 			if o := a.attachedTo(); o != nil {
 				other = &daemonView{Program: o.Program, Exe: o.Exe}
 			}
+			type strayView struct {
+				Home string `json:"home"`
+				PID  int    `json:"pid"`
+				Stop string `json:"stop"`
+			}
+			var stray *strayView // potluck's own daemon beside it, on a home that holds nothing
+			if d := a.stray(ctx); d != nil {
+				stray = &strayView{Home: d.Home, PID: d.PID, Stop: a.cmd("daemon stop")}
+			}
 			if a.asJSON() {
 				if err := a.printJSON(struct {
 					Health api.Health         `json:"health"`
 					Home   string             `json:"home"`
 					Daemon *daemonView        `json:"daemon_of,omitempty"`
+					Stray  *strayView         `json:"stray,omitempty"`
 					Parked *api.AuthorityTerm `json:"parked,omitempty"`
 					Pools  []poolView         `json:"pools"`
-				}{h, cfg.Home, other, parked, pools}); err != nil {
+				}{h, cfg.Home, other, stray, parked, pools}); err != nil {
 					return err
 				}
 			} else {
@@ -279,6 +294,10 @@ func (a *app) statusCmd() *cobra.Command {
 				}
 				if h.Machine != "" {
 					s += fmt.Sprintf("\nmachine %s, pid %d, up %s", h.Machine, h.PID, time.Since(h.Started).Round(time.Second))
+				}
+				if stray != nil {
+					s += fmt.Sprintf("\nnote: a second %s daemon runs on %s (pid %d), which holds nothing, so %s's commands do not use it; stop it: %s",
+						programName, attach.Tilde(stray.Home), stray.PID, programName, stray.Stop)
 				}
 				if other == nil && (h.Version != api.Version || h.Commit != api.Commit) {
 					s += fmt.Sprintf("\nnote: this command is %s (%s); restart the daemon to match (%s, then %s)", api.Version, api.Commit, a.cmd("daemon stop"), a.cmd("daemon --detach"))

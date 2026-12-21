@@ -10,10 +10,10 @@ ones (with the exceptions at the end):
   for the new name first, then the old one, and the source still builds the old names (`cmd/zm-run-tart` and the like)
   for build lists that name them. A release ships only the new names.
 - Home and state: Potluck's home is `$POTLUCK_HOME` (default `~/.potluck`). On a machine whose running daemon is
-  another program's built on Potluck, and with no `~/.potluck`, potluck's commands use that daemon over its socket
-  ([daemon.md](daemon.md#one-daemon-per-machine)). Potluck never opens that program's home's database and never
-  starts a daemon on it; with a home of its own, potluck runs its own daemon, and nothing of the other home is
-  carried over. A driver's state directory `~/.zm-run-<driver>` is kept where it exists.
+  another program's built on Potluck, and with no `~/.potluck` (or one that holds no pool, binding or host run),
+  potluck's commands use that daemon over its socket ([daemon.md](daemon.md#one-daemon-per-machine)). Potluck never
+  opens that program's home's database and never starts a daemon on it; with a home of its own that holds something,
+  potluck runs its own daemon, and nothing of the other home is carried over. A driver's state directory `~/.zm-run-<driver>` is kept where it exists.
 - Networks and units on a Linux host: `zm-box`, `br-zmbox` and `zm-box-net.service` are read and capped until you
   move to `potluck-box` ([network.md](network.md)).
 - Box images and labels: VM names `zmrt-<hash>-`, and labels `dev.zm.*`, are still swept and counted.

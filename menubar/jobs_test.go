@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sengirunners/potluck/protocol"
 	"github.com/sengirunners/potluck/vmhost"
 )
 
@@ -28,7 +29,7 @@ func TestBuildJobs(t *testing.T) {
 			Start: nowT.Add(-13 * time.Hour), UpS: 7200, State: "stopped"},
 	}
 	v := BuildJobs(JobFacts{Jobs: jobs, Pools: map[string]string{"box:t/run": "acme"},
-		PoolsFrom: nowT.Add(-25*time.Hour - time.Minute), Loc: loc, Now: nowT})
+		PoolsFrom: nowT.Add(-25*time.Hour - time.Minute), Here: map[string]bool{"t": true}, Loc: loc, Now: nowT})
 	if v.Running != 1 || v.Last12h != 3 || v.Total != 5 {
 		t.Fatalf("counts: running %d, 12 h %d, total %d", v.Running, v.Last12h, v.Total)
 	}
@@ -73,6 +74,33 @@ func TestBuildJobs(t *testing.T) {
 		}
 		if j.Running != w.Running {
 			t.Errorf("%s running %v", j.Handle, j.Running)
+		}
+	}
+}
+
+// "this Mac" is said only of a job of a size this machine serves itself,
+// newer than what the ledger and the pools' lists keep; a conformance
+// check is one of the setup's at any age (zm-crjtz).
+func TestJobPoolWords(t *testing.T) {
+	now := time.Now()
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	f := JobFacts{PoolsFrom: ago(29 * 24 * time.Hour), ListedFrom: ago(48 * time.Hour), Here: map[string]bool{"mine": true}}
+	for _, c := range []struct {
+		name string
+		job  vmhost.Job
+		want string
+	}{
+		{"its own size, recent", vmhost.Job{Binding: "mine", Start: ago(time.Hour), End: ago(time.Hour)}, "this Mac"},
+		{"its own size, still up", vmhost.Job{Binding: "mine", Start: ago(time.Hour)}, "this Mac"},
+		{"a size it no longer serves", vmhost.Job{Binding: "gone", Start: ago(time.Hour), End: ago(time.Hour)}, "not known"},
+		{"before a pool's list begins", vmhost.Job{Binding: "mine", Start: ago(72 * time.Hour)}, "not known"},
+		{"older than the ledger", vmhost.Job{Binding: "mine", Start: ago(40 * 24 * time.Hour), End: ago(40 * 24 * time.Hour)}, "not known"},
+		{"a setup check", vmhost.Job{Binding: protocol.ConformanceTarget, Start: ago(90 * 24 * time.Hour), End: ago(90 * 24 * time.Hour)}, "a setup check"},
+	} {
+		c.job.Handle, c.job.Kind = "box:"+c.job.Binding+"/x", "box"
+		f.Jobs = []vmhost.Job{c.job}
+		if p := BuildJobs(f).Jobs[0].Pool; p != c.want {
+			t.Errorf("%s: %q, want %q", c.name, p, c.want)
 		}
 	}
 }

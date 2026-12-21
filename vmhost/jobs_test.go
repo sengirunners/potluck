@@ -3,6 +3,7 @@ package vmhost
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -149,5 +150,102 @@ func TestJobsKeepNoFailureWordsAndNoDeadJobs(t *testing.T) {
 	b, _ := os.ReadFile(filepath.Join(dir, jobsFile))
 	if strings.Contains(string(b), "SECRET") {
 		t.Errorf("the archive holds a failure's words")
+	}
+}
+
+// A record whose supervisor never started (the driver died between saving
+// it and spawning one) is a lost job once the sweep's window has passed,
+// though no sweep ran: the lender's list and RunningJobs say so, as the
+// sweep will. Inside the window, or once answered or started, it runs.
+func TestJobsNeverStartedSupervisor(t *testing.T) {
+	dir := t.TempDir()
+	st := store{dir}
+	if err := st.create(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	old := now.Add(-time.Duration(DefaultBootTimeoutS+15)*time.Second - time.Minute)
+	for _, r := range []record{
+		{ID: "r1", Handle: "box:t/never", Target: "t", Kind: "box", State: stStarting, Start: old},
+		{ID: "r2", Handle: "box:t/new", Target: "t", Kind: "box", State: stStarting, Start: now.Add(-5 * time.Second)},
+		{ID: "r3", Handle: "box:t/answered", Target: "t", Kind: "box", State: stStarting, Start: old, Answered: true},
+		{ID: "r4", Handle: "box:t/again", Target: "t", Kind: "box", State: stStarting, Start: old, Starts: 1},
+		{ID: "r5", Handle: "box:t/slow", Target: "t", Kind: "box", State: stStarting, Start: old, Config: map[string]string{"boot_timeout_s": "1000"}},
+	} {
+		if err := st.save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	js, err := Jobs(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	by := map[string]Job{}
+	for _, j := range js {
+		by[j.Handle] = j
+	}
+	if j := by["box:t/never"]; j.Running() || j.State != stLost || j.End.IsZero() || !strings.Contains(j.Why, "never started") {
+		t.Errorf("a supervisor that never started: %+v", j)
+	}
+	for _, h := range []string{"box:t/new", "box:t/answered", "box:t/again", "box:t/slow"} {
+		if !by[h].Running() {
+			t.Errorf("%s is not running: %+v", h, by[h])
+		}
+	}
+	run, err := RunningJobs(dir, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, j := range run {
+		got = append(got, j.Handle)
+	}
+	slices.Sort(got)
+	if want := []string{"box:t/again", "box:t/answered", "box:t/new", "box:t/slow"}; !slices.Equal(got, want) {
+		t.Errorf("running %v, want %v", got, want)
+	}
+}
+
+// RunningJobs reads the records and never the archive of ended jobs, and
+// counts a job only while a supervisor holds it: a lost record (its
+// supervisor gone) and a stopped persistent box (its disk kept) hold no
+// cores.
+func TestRunningJobsReadRecordsOnly(t *testing.T) {
+	dir := t.TempDir()
+	st := store{dir}
+	if err := st.create(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "runs"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Now().Add(-time.Hour).UTC()
+	for _, r := range []record{
+		{ID: "r1", Handle: "box:t/up", Target: "t", Kind: "box", State: stReady, Start: t0, Supervisor: os.Getpid()},
+		{ID: "r2", Handle: "box:t/lost", Target: "t", Kind: "box", State: stReady, Start: t0, Supervisor: deadPID(t)},
+		{ID: "r3", Handle: "box:t/kept", Target: "t", Kind: "box", State: stStopped, Persist: true, Start: t0, Supervisor: deadPID(t)},
+		{ID: "r4", Handle: "box:t/napped", Target: "t", Kind: "box", State: stReady, Persist: true, Start: t0, Supervisor: deadPID(t)},
+	} {
+		if err := st.save(r); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// An archive that cannot be read fails the whole list but not the
+	// running jobs: they never open it.
+	if err := os.Mkdir(filepath.Join(dir, jobsFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Jobs(dir, time.Now()); err == nil {
+		t.Fatal("the list read an archive that is a directory")
+	}
+	run, err := RunningJobs(dir, time.Now())
+	if err != nil || len(run) != 1 || run[0].Handle != "box:t/up" {
+		t.Fatalf("running: %+v %v", run, err)
+	}
+	if js, err := RunningJobs(filepath.Join(dir, "none"), time.Now()); err != nil || len(js) != 0 {
+		t.Errorf("a state directory that does not exist: %v %v", js, err)
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -173,6 +174,14 @@ func (s store) trimJobs(p string) {
 	}
 }
 
+// endNeverStarted ends r, a record no supervisor got going for
+// (supervisorNeverStarted): lost, at the last its files show of it, so a
+// sweep days later counts it up for none of that time. The sweep and Jobs
+// both end it here.
+func (s store) endNeverStarted(r *record) {
+	r.State, r.Why, r.End = stLost, "its supervisor never started", s.lastSeen(*r)
+}
+
 // gone: no process has pid (one of another user's still counts as there).
 func gone(pid int) bool { return errors.Is(syscall.Kill(pid, 0), syscall.ESRCH) }
 
@@ -194,12 +203,21 @@ func (s store) lastSeen(r record) time.Time {
 	return t.UTC()
 }
 
-// Jobs is every job a state directory has run, newest start first: its
-// records, then the archive's lines for jobs whose records are gone. A
-// state directory that does not exist has run none. A line that does not
-// parse is skipped; only a directory or archive that cannot be read is an
-// error.
-func Jobs(dir string, now time.Time) ([]Job, error) {
+// bootTimeoutS is the boot timeout r's driver ran with (its config, kept in
+// the record), the default when it holds none.
+func (r record) bootTimeoutS() int {
+	if n, err := strconv.Atoi(r.Config["boot_timeout_s"]); err == nil && n > 0 {
+		return n
+	}
+	return DefaultBootTimeoutS
+}
+
+// recordJobs is the jobs a state directory's records show, newest start
+// first, as the next sweep would leave them: no daemon may run to sweep, and
+// a job whose supervisor is gone, or never got going, is not running. It
+// never reads the archive. A state directory that does not exist has run
+// none.
+func recordJobs(dir string, now time.Time) ([]Job, error) {
 	s := store{dir: dir}
 	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -216,9 +234,8 @@ func Jobs(dir string, now time.Time) ([]Job, error) {
 			if r.asOf.Before(at) { // its last beat, or the last its files show of it (stamp)
 				at = r.asOf
 			}
-			if r.live() && r.Supervisor > 0 && gone(r.Supervisor) {
-				// What the next sweep records (sweep): no daemon may run to
-				// call one, and a job nothing supervises is not running.
+			switch {
+			case r.live() && r.Supervisor > 0 && gone(r.Supervisor):
 				// Its time up counts to the last its files show of it.
 				if r.Persist { // the sweep stops it, its disk kept (persist.go)
 					r.State, r.Why = stStopped, "its supervisor died"
@@ -226,9 +243,38 @@ func Jobs(dir string, now time.Time) ([]Job, error) {
 					r.State, r.Why, r.End = stLost, "its supervisor died", s.lastSeen(r)
 					at = r.End
 				}
+			case r.supervisorNeverStarted(r.bootTimeoutS(), now): // as the sweep ends it (driver.go)
+				s.endNeverStarted(&r)
+				at = r.End
 			}
 			out = append(out, r.job(at, false))
 		}
+	}
+	sort.SliceStable(out, func(a, b int) bool { return out[a].Start.After(out[b].Start) })
+	return out, nil
+}
+
+// RunningJobs is the jobs a state directory's records show running now,
+// newest start first: what a driver's supervisors run on while no daemon
+// answers. It reads the records only, never the archive of ended jobs.
+func RunningJobs(dir string, now time.Time) ([]Job, error) {
+	js, err := recordJobs(dir, now)
+	return slices.DeleteFunc(js, func(j Job) bool { return !j.Running() }), err
+}
+
+// Jobs is every job a state directory has run, newest start first: its
+// records (recordJobs), then the archive's lines for jobs whose records are
+// gone. A state directory that does not exist has run none. A line that does
+// not parse is skipped; only a directory or archive that cannot be read is an
+// error.
+func Jobs(dir string, now time.Time) ([]Job, error) {
+	out, err := recordJobs(dir, now)
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	for _, j := range out {
+		seen[j.Handle] = true
 	}
 	f, err := os.Open(filepath.Join(dir, jobsFile))
 	switch {

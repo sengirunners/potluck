@@ -55,6 +55,7 @@ import (
 	"time"
 
 	"github.com/sengirunners/potluck/conformance"
+	"github.com/sengirunners/potluck/protocol"
 )
 
 type kv map[string]string
@@ -104,7 +105,7 @@ func run(argv []string) int {
 	var asJSON, printProbe bool
 	var dbProbe, only, jsonOut, boxCred, boxClient, boxWant string
 	fs.StringVar(&opt.Kind, "kind", "", "db, run or box (default: what describe answers; a driver serving more than one needs this)")
-	fs.StringVar(&opt.Target, "target", "", "the binding name sent in config (default potluck-conformance)")
+	fs.StringVar(&opt.Target, "target", "", "the binding name sent in config (default "+protocol.ConformanceTarget+")")
 	fs.Var(kv(opt.Config), "config", "driver config key=value, sent with every request (repeatable)")
 	fs.StringVar(&opt.Ref, "ref", "", "the ref to send (required for a run)")
 	fs.StringVar(&opt.Commit, "commit", "", "the pushed commit to send: it holds the probe script (required for a run)")

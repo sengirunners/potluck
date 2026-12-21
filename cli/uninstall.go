@@ -537,12 +537,15 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 				},
 			})
 		}
-	} else if homeExists {
+	} else if homeExists && attach.Holds(home) { // a home that holds nothing joined no pool and shares nothing
 		stays = append(stays, "Any group this Mac is still in can't be told that it left, because Potluck isn't running: ask whoever runs that group to remove this Mac")
 		left = append(left, a.cmd("daemon")+" is not running, so uninstall could not tell the pools this machine joined that it is leaving, or stop sharing through the daemon: start it ("+a.cmd("daemon --detach")+") and run "+a.cmd("uninstall")+" again to do that, or ask each pool's owner to revoke this machine's token")
 	}
 
 	runs, known := poolsRun(ctx, c, running)
+	if !running && homeExists && !attach.Holds(home) { // no projects/ entry: it runs no pool
+		runs, known = nil, true
+	}
 	p.poolsRun, p.poolsKnown = runs, known
 	dropping := homeLeftover(home) // a removal cut off part way through the home
 	if f.keepHome {
