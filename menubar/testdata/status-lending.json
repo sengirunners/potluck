@@ -227,6 +227,7 @@
       "heading": "This Mac is lending",
       "lead": "Setup is complete.",
       "invite_later": false,
+      "first_run": false,
       "sections": [
         {
           "title": "This Mac",

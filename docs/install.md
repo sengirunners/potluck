@@ -58,7 +58,8 @@ Which keys are trusted, and how the signing key is replaced: [release-keys.md](r
   `curl -fsSL -H "Authorization: Bearer $GH_TOKEN" …`). A token GitHub refuses fails the download; it is not ignored.
 - `--join '<invite link or code>'` joins the pool of that link or code once potluck is installed (`potluck join`), so a friend with
   an invite needs one line: `curl -fsSL https://raw.githubusercontent.com/sengirunners/potluck/main/install.sh | sh -s -- --join '<invite code>'`.
-  If the join fails, potluck stays installed and the script says to run `potluck join` again.
+  If the join fails, potluck stays installed and the script says to run `potluck join` again. A host invite's link
+  (`#h1.`) is refused there, as `potluck join` refuses it, with words that say to run `potluck host` with it.
 - When the install directory is not on PATH, the script adds `export PATH="$HOME/.local/bin:$PATH"` (fish:
   `fish_add_path`) once to the startup file of your shell (`$SHELL`): `~/.zshrc`, `~/.bashrc` on Linux,
   `~/.bash_profile` on a Mac, else `~/.profile`, or fish's `conf.d/potluck.fish`. A new terminal then finds

@@ -109,11 +109,15 @@ func Stream(port int, sock *os.File, command Command) error {
 // then carries each direction in a process of its own, so one that stands
 // still does not hold the other. When the stream's input ends, what it carried
 // is the port's, the port is told no more comes, and the port's peer has 10 s
-// to end its side. When the peer ends, the relay does. The process that
-// carries the input ends too once the other is gone. A peer that stopped
-// reading while the caller's bytes wait for it holds the relay until it reads
-// again, ends its side or the box ends: the end of the input is behind those
-// bytes.
+// to end its side. Perl runs a signal's handler only between its own steps,
+// so the signal of that end (the carrying process's exit) can come just as
+// the relay starts a wait on the port and stay unhandled for as long as the
+// wait lasts: the relay waits on the port at most a second at a time, so the
+// 10 s start within a second of the end. When the peer ends, the relay does.
+// The process that carries the input ends too once the other is gone. A peer
+// that stopped reading while the caller's bytes wait for it holds the relay
+// until it reads again, ends its side or the box ends: the end of the input
+// is behind those bytes.
 const streamScript = `
 use strict; use warnings; use IO::Socket::INET; use IO::Select;
 my $s = IO::Socket::INET->new(PeerAddr=>'127.0.0.1', PeerPort=>$ARGV[0], Proto=>'tcp', Timeout=>20) or exit 1;
@@ -135,6 +139,7 @@ if (!$pid) {
   }
   shutdown($s,1); exit 0;
 }
-while (1) { my $n = sysread($s, my $b, 65536); if(!defined $n){ next if $!{EINTR}; last } last unless $n; put(\*STDOUT,$b) or last }
+my $port = IO::Select->new($s);
+while (1) { next unless $port->can_read(1); my $n = sysread($s, my $b, 65536); if(!defined $n){ next if $!{EINTR}; last } last unless $n; put(\*STDOUT,$b) or last }
 kill 'KILL', $pid; waitpid($pid,0); exit 0;
 `

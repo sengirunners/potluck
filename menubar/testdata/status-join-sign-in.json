@@ -212,6 +212,7 @@
         "url": "https://login.example/a/1"
       },
       "invite_later": false,
+      "first_run": false,
       "sections": [
         {
           "title": "This Mac",

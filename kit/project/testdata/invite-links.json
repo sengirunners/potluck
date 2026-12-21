@@ -1,0 +1,53 @@
+{
+  "about": "Invite links as every reader takes them: kit/project (LinkOf), the join page (site/public/join.js) and the Mac app (macos/PotluckMenu/InviteLink.swift). A row with kind and code is taken by all three as that kind (the page and the app judge only the shape: potluck reads the code); a row with refused is refused by all three. kit/project/joinlink_test.go fails if a kind has no row.",
+  "links": [
+    {
+      "link": "https://potluck.sh/join#v1.cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA",
+      "kind": "v1",
+      "code": "potluck-mini.tail1234.ts.net:abcdefabcdefabcd:ABCD-EFGH"
+    },
+    {
+      "link": "https://potluck.sh/join#v1.aHR0cHM6Ly9wb29sLmV4YW1wbGUuY29tI2FiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6OkFCQ0RFRkdISktNTlBRUlNUVldYWVoyMzQ",
+      "kind": "v1",
+      "code": "https://pool.example.com#abcdefghijklmnopqrstuvwxyz:ABCDEFGHJKMNPQRSTVWXYZ234"
+    },
+    {
+      "link": "https://potluck.sh/join#h1.cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA",
+      "kind": "h1",
+      "code": "potluck-mini.tail1234.ts.net:abcdefabcdefabcd:ABCD-EFGH"
+    },
+    {
+      "link": "https://potluck.sh/join#h1.aHR0cHM6Ly9wb29sLmV4YW1wbGUuY29tI2FiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6OkFCQ0RFRkdISktNTlBRUlNUVldYWVoyMzQ",
+      "kind": "h1",
+      "code": "https://pool.example.com#abcdefghijklmnopqrstuvwxyz:ABCDEFGHJKMNPQRSTVWXYZ234"
+    },
+    {
+      "link": "https://potluck.sh/join#v2.cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA",
+      "refused": true
+    },
+    {
+      "link": "https://potluck.sh/join#h2.cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA",
+      "refused": true
+    },
+    {
+      "link": "https://potluck.sh/join#cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA",
+      "refused": true
+    },
+    {
+      "link": "https://potluck.sh/join#h1.",
+      "refused": true
+    },
+    {
+      "link": "https://potluck.sh/join#v1.",
+      "refused": true
+    },
+    {
+      "link": "https://potluck.sh/join#h1.cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA*",
+      "refused": true
+    },
+    {
+      "link": "https://potluck.sh/join#H1.cG90bHVjay1taW5pLnRhaWwxMjM0LnRzLm5ldDphYmNkZWZhYmNkZWZhYmNkOkFCQ0QtRUZHSA",
+      "refused": true
+    }
+  ]
+}

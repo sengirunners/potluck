@@ -38,6 +38,8 @@ type supper struct {
 	socket string // its daemon's
 	home   string
 	lent   *int // how many times its AfterLend ran
+	// hostLink is its Host.HostLink ("": it names no page for host links).
+	hostLink string
 }
 
 // run runs one supper command line and returns its streams and exit code,
@@ -85,7 +87,7 @@ func (s supper) root(stdout, stderr *bytes.Buffer, pool, top prefix) (*cobra.Com
 				}
 				return client.NewUnix(s.socket), cfg, nil // supper's: no autostart here
 			},
-			Stdout: stdout, Stderr: stderr,
+			Stdout: stdout, Stderr: stderr, HostLink: s.hostLink,
 			AfterLend: &AfterLend{Skip: "no-auto-update", SkipUsage: "share without turning on supper's daily update",
 				Run: func(w io.Writer) { *s.lent++; fmt.Fprintln(w, "supper: daily update on") }}}
 	}
@@ -183,6 +185,22 @@ func TestAProgramMountsPotlucksCommands(t *testing.T) {
 			t.Fatalf("invite %s: no whole line in supper's words:\n%s", inv.args, out)
 		}
 	}
+	// A host invite's link is under the program's page for it, and with
+	// none it prints no link.
+	if out := s.ok(t, "pool", "invite", "lee", "--host"); strings.Contains(out, "#h1.") || strings.Contains(out, "potluck.sh/join") {
+		t.Fatalf("invite --host with no HostLink printed a link:\n%s", out)
+	}
+	s.hostLink = "https://supper.example/join"
+	out = s.ok(t, "pool", "invite", "lee", "--host")
+	if l := regexp.MustCompile(`\n  (https://supper\.example/join#h1\.[A-Za-z0-9_-]+)\n`).FindStringSubmatch(out); l == nil {
+		t.Fatalf("invite --host under supper's page:\n%s", out)
+	} else if kind, _, _, err := project.LinkOf(l[1]); err != nil || kind != project.LinkHost {
+		t.Fatalf("supper's host link reads as %q %v", kind, err)
+	}
+	if !strings.Contains(out, "where they run supper instead, the same as one line: supper pool host '") {
+		t.Fatalf("invite --host with a link: no line in supper's words:\n%s", out)
+	}
+	s.hostLink = ""
 	// host share, the old spelling a program runs, through the mount: the
 	// host's AfterLend runs once the machine is lent, and its skip flag is
 	// the host's.

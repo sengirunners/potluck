@@ -166,14 +166,28 @@ func (a *app) checkInvite(arg, newCode string) error {
 	if _, err := project.ParseJoinCode(s); err == nil {
 		return nil
 	}
+	if kind, _, isLink, err := project.LinkOf(s); isLink && err != nil && kind != "" && !project.ReadsLinkKind(kind) {
+		return exitWith{2, api.Plainly(api.Errorf(api.CodeBadRequest, "this invite link is from a newer version of Potluck than this one. Nothing was downloaded or changed, "+
+			"and the invite is not spent %s", notShown).WithHint("update it, then use the same link again: "+a.cmd("upgrade")),
+			"This invite needs a newer Potluck than the one on this Mac. Update Potluck, then use the same invite again. Nothing was changed.")}
+	}
+	if heldInvite(s) {
+		return exitWith{2, api.Plainly(api.Errorf(api.CodeBadRequest, "this is a whole command, not an invite: give only the invite, the part between the quotes, or the invite link. "+
+			"Nothing was downloaded or changed, and the invite is not spent %s", notShown),
+			"That's the whole Terminal command. Paste only the invite: the part between the quotes, or your invite link. Nothing was changed.")}
+	}
 	const whole = "a whole invite looks like potluck-<machine>:<fingerprint>:XXXX-XXXX (zm-<machine>:... from an older pool), " +
 		"or https://<host>#<fingerprint>:<secret> through a tunnel"
+	page := "an invite link"
+	if a.host.JoinLink != "" {
+		page += " " + a.host.JoinLink + "#..."
+	}
 	var why string
 	switch {
 	case !strings.Contains(s, ":") && project.NormalizeJoinSecret(s) != "":
 		why = "this is only the last part of an invite, its secret; " + whole
 	case strings.HasPrefix(s, "https://") || strings.HasPrefix(s, "http://"):
-		why = "this invite link is incomplete or damaged; " + whole + ", and a link https://potluck.sh/join#..."
+		why = "this invite link is incomplete or damaged; " + whole + ", and " + page
 	case !strings.Contains(s, ":"):
 		why = "this is not a whole invite: it has none of the ':' that join a whole one's 3 parts (nor is it a pool's name, " +
 			"lowercase letters, digits and dashes); " + whole
@@ -187,4 +201,31 @@ func (a *app) checkInvite(arg, newCode string) error {
 	return exitWith{2, api.Plainly(api.Errorf(api.CodeBadRequest, "%s. Nothing was downloaded or changed, and the invite is not spent %s", why, notShown).
 		WithHint("copy the whole invite again, quotes included, as one line; or ask the owner for a new one: "+newCode),
 		"That isn't a whole invite. Copy all of it again and paste it here, or ask the person who invited you for a new one. Nothing was changed.")}
+}
+
+// heldInvite is that s holds a whole invite or link and more: the line
+// invite printed (potluck host '<code>'), or the invite with its quotes.
+func heldInvite(s string) bool {
+	if !strings.ContainsAny(s, " \t'\"") {
+		return false
+	}
+	for _, w := range strings.Fields(s) {
+		if _, err := project.ParseJoinCode(strings.Trim(w, `'"`)); err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+// checkNotHostLink refuses a host invite's link (project.LinkHost) given to
+// join, before the daemon: it shares this machine, which join does not do.
+// A bare code carries no kind, and joins as it always has.
+func (a *app) checkNotHostLink(arg string) error {
+	if kind, _, _, err := project.LinkOf(arg); err != nil || kind != project.LinkHost {
+		return nil // checkInvite or the join says what is wrong with it
+	}
+	return exitWith{2, api.Plainly(api.Errorf(api.CodeBadRequest, "this link invites this machine to share itself with a pool, which join does not do. "+
+		"Nothing was joined or changed, and the invite is not spent %s", notShown).
+		WithHint("on the machine to share, run "+a.cmd("host '<the same link>'")),
+		"This invite is for lending a machine to a group, not for joining one. Open it on the Mac to lend and press Open in Potluck, or paste it in the Potluck app's setup window. Nothing was changed.")}
 }

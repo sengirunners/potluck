@@ -188,6 +188,7 @@
       "heading": "Setting up this Mac",
       "lead": "Setup can take an hour or more. You can close this window and keep using your Mac.",
       "invite_later": false,
+      "first_run": false,
       "sections": [
         {
           "title": "This Mac",

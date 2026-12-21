@@ -138,10 +138,10 @@ extension App {
     /// What a good status lets the app do by itself, once a start each.
     func settle(_ st: Status) {
         guard !held, let s = st.setup else { return }
-        // On a Mac never set up, the setup window, the first time the app runs.
-        if !UserDefaults.standard.bool(forKey: "setupShown") {
+        // On a Mac that lends nothing yet, the setup window, the first time the app runs.
+        if !UserDefaults.standard.bool(forKey: "setupShown"), let opens = opensAtFirstRun(s) {
             UserDefaults.standard.set(true, forKey: "setupShown")
-            if s.state == "none", s.view?.do != nil { setupWindow(setupArgs).show() }
+            if opens { setupWindow(setupArgs).show() }
         }
         if !launch.autoStarted {
             launch.autoStarted = true

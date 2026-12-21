@@ -37,6 +37,17 @@ func noPotluckScreen(refused: String?, moved: Bool, records: [DaemonRecord]) -> 
     return ("Potluck isn't on this Mac", "Get Potluck, or ask the person who invited you. This window follows by itself.", getPotluck)
 }
 
+/// Whether the app opens the setup window by itself the first time it runs
+/// (nil: not known yet, as the app is about to start Potluck by itself and
+/// the answer after says what this Mac lends): potluck says so (no setup
+/// goes on and this Mac lends nothing); a Potluck from before it says so of
+/// a Mac never set up that has a step to press.
+func opensAtFirstRun(_ s: Setup) -> Bool? {
+    if s.checks.contains(where: { $0.id == "daemon" && $0.do?.auto == true }) { return nil }
+    if let first = s.view?.first_run { return first }
+    return s.state == "none" && s.view?.do != nil
+}
+
 /// Whether the field's invite is spent: a run was given it (as it went to
 /// stdin), and setup went through and asks for none, or it was refused where
 /// it is from. Until then the field keeps it, so a setup that stops needs no

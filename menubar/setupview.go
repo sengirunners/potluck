@@ -30,6 +30,9 @@ type SetupView struct {
 	// InviteLater is that a step still to come takes an invite: one from a
 	// link is kept for it, though the field shows only beside that step.
 	InviteLater bool `json:"invite_later"`
+	// FirstRun is that the app opens this window by itself the first time
+	// it runs on this Mac (firstRun).
+	FirstRun bool `json:"first_run"`
 	// Sections are the lines under it. Progress is the setup going on or
 	// the one that stopped ("" title: none).
 	Sections []ViewSection `json:"sections"`
@@ -110,6 +113,7 @@ func setupView(f Facts, st Status, s Setup) SetupView {
 	v := SetupView{Progress: progress(f, s)}
 	shares := st.Lending.Sizes > 0
 	v.Heading, v.Lead = viewHeading(f, st, s, next)
+	v.FirstRun = firstRun(f, st, s)
 	if next != nil {
 		v.Do = next.Do
 	}
@@ -148,6 +152,22 @@ func setupView(f Facts, st Status, s Setup) SetupView {
 		}
 	}
 	return v
+}
+
+// firstRun is that no setup goes on and this Mac lends nothing, as far as
+// can be read: the app opens the window by itself on its first run. With
+// no record of a setup, it is so. With one (stopped, done or unreadable,
+// and a stopped one may be a later run on a Mac that lends), only an
+// answer from the daemon that lists every size says so: the app starts a
+// daemon that did not answer by itself and decides on the answer after.
+func firstRun(f Facts, st Status, s Setup) bool {
+	switch {
+	case s.State == SetupRunning, st.Lending.Sizes > 0, st.Lending.Jobs > 0:
+		return false
+	case s.State == SetupNone:
+		return true
+	}
+	return f.Daemon == "" && f.ListErr == ""
 }
 
 // optionalState draws an optional step that is open as a fact, not as

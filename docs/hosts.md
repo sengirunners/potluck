@@ -325,7 +325,7 @@ machine whose setup was begun, however it ended, unless a person stopped it). Th
 check's `args` are the record's `again_args`, as the pools this machine is in now change them (below), with `--json` before them and `--yes --no-sudo --detach` after (a press asks for
 the run, so one where this machine already shares sizes goes on, and a root step is handed back, below), or
 `--json host --yes --no-sudo --detach` when there is no record to go by; `invite_args`, there with no record or while running it again needs the invite, are the same with `--invite-stdin`. While the daemon answers, a pool the record names that was renamed goes by its name now, and one this machine has left, or whose owner ended it, asks for an invite. A run cut off after it spent its invite and before it noted the pool (`joining` in the record: the machine the invite names, and when the join began) names the pool this machine joined there then, and asks for none. While an invite is needed, `args` carry `--instead-of-invite=<pool>`, the pool a press with no invite goes on with, which the window's words name: the pool the refused invite was for, or the only one it joined at the machine that invite names, when this machine is in it (`else_pool`), else the only one this machine joined to lend, else the only one it is in. With none of these, or a pool it has left, it is empty and the run refuses, naming the pools this machine is in. `view.invite_refused` is that the last setup's invite was refused where it is from: given again it is refused again. A size shared only with pools this machine is in no more is not counted as lent; a job still on it is counted as running. One check has an `action` but no `do`: a setup blocked on a refused setting an
-earlier share kept and no flag turns off, where running it again fails the same way. `next_id` is the `id` of the check `next` is the action of, or, with no `next`, of a blocked check nothing Potluck runs fixes (an Intel Mac, a full disk): the walk stops there, and `next:` points at that line. `view` is the menu bar app's setup window, in words for someone who has never used a terminal ([menubar.md](menubar.md#set-up-and-check)). The checklist covers:
+earlier share kept and no flag turns off, where running it again fails the same way. `next_id` is the `id` of the check `next` is the action of, or, with no `next`, of a blocked check nothing Potluck runs fixes (an Intel Mac, a full disk): the walk stops there, and `next:` points at that line. `view` is the menu bar app's setup window, in words for someone who has never used a terminal ([menubar.md](menubar.md#set-up-and-check)); `view.first_run` is that the app opens it by itself the first time it runs: no setup is going on and this Mac lends nothing as far as can be read ([menubar.md](menubar.md#first-run-from-an-app-that-carries-a-release)). The checklist covers:
 
 - with `--probe`, on a Mac, what the Mac needs before a host run can work (below);
 - Potluck's version and whether its daemon runs;
@@ -609,18 +609,30 @@ that stop, run `sudo fdesetup authrestart`.
 
 #### Pasting the invite, and what is safe to share
 
-`potluck invite <name> --host` prints the command for the friend's machine as one line, the whole invite in single
-quotes (`potluck host '<invite>'`); from a program that mounts the commands it also prints that program's whole line
-(`where they run zm instead, the same as one line: zm potluck host '<invite>'`). Copy the line as it is. Host and
-join check their arguments before anything else (the daemon, the host lock, any download), and refuse, exit 2, saying
-what is wrong and repeating nothing typed:
+`potluck invite <name> --host` prints a host invite link first, `https://potluck.sh/join#h1.<base64url of the
+code>`, then the command for the friend's machine as one line, the whole invite in single quotes
+(`potluck host '<invite>'`); from a program that mounts the commands it also prints that program's whole line
+(`where they run zm instead, the same as one line: zm potluck host '<invite>'`). Send the link: on a Mac its page gets
+the friend to the menu bar app with the invite in its field ([menubar.md](menubar.md#an-invite-link)); on Linux it
+shows the install line and `potluck host '<link>'`; elsewhere (a phone) it says to open the link on the machine to
+lend. `host` takes the link as it takes the code. With `--image` there is no link (a link cannot carry it): send the
+line. A program that mounts the commands prints the link only when it names a page for it (`Host.HostLink`,
+[mounting.md](mounting.md)). Copy the line as it is. Host and join check their arguments before anything else (the
+daemon, the host lock, any download), and refuse, exit 2, saying what is wrong and repeating nothing typed:
 
 - only the invite's last part (`XXXX-XXXX`, its secret), or an invite missing a part or cut short;
 - a word a copy changed: a no-break or other typeset space, a curly quote, a long dash, an invisible character. A
   command pasted over several lines whose indentation is no-break spaces arrives as extra words such as
   `<no-break space>--image`; the refusal names the flag it looks like. Nothing is corrected and used: a secret is
   used as typed or not at all;
-- more than one argument (an invite without its quotes, or split by a paste).
+- more than one argument (an invite without its quotes, or split by a paste);
+- the whole line pasted where only the invite goes, as into the app's field (`host --invite-stdin` reads a space or a
+  quote): the refusal says to give only the part between the quotes, or the link;
+- a link of a kind this build does not read (a tag other than `v1` and `h1`): it is from a newer version, and the
+  refusal says to update;
+- a host link (`#h1.`) given to `join`: it shares a machine, which join does not do; the refusal says to run `host`
+  with it. A member's link (`#v1.`) given to `host` is not refused: the machine joins the team area as a member and
+  shares as host does with that pool. A bare code says nothing of its kind and works with either command, as before.
 
 The invite is a secret until it is used: send it to the one friend, never to a group chat or support thread. What
 `potluck host`, `potluck host status` and `potluck doctor` print holds no invite, and the refusals above repeat

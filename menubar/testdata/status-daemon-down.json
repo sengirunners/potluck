@@ -211,6 +211,7 @@
         ]
       },
       "invite_later": false,
+      "first_run": false,
       "sections": [
         {
           "title": "This Mac",

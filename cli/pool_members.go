@@ -106,10 +106,7 @@ a group chat or a support thread.`,
 			if err != nil {
 				return err
 			}
-			link := "" // a link only joins: a host invite has none
-			if a.host.JoinLink != "" && !host {
-				link = project.JoinLink(a.host.JoinLink, r.Code)
-			}
+			link := a.inviteLink(host, r.Code, images)
 			if a.asJSON() {
 				return a.printJSON(inviteAnswer{InviteResponse: r, Link: link})
 			}
@@ -118,14 +115,7 @@ a group chat or a support thread.`,
 				a.say("%s", strings.TrimSuffix(d, "\n"))
 			}
 			if host {
-				img := ""
-				for _, im := range images {
-					img += " --image " + shellQuote(im)
-				}
-				run := "host " + singleQuoted(r.Code) + img
-				a.say("host %s (one use, until %s), on the machine they share, as one line (all of it, quotes included):\n  %s\n  (or %s, then %s)\n%s  their machine will be %s\n%s",
-					args[0], until, friendCmd(run), friendCmd("join "+singleQuoted(r.Code)), friendCmd("host"+img), a.friendNote(r.Code, run, "host"+img),
-					classMeans[req.Class], tailnetStep(args[0], r.Code))
+				a.say("%s", a.hostInviteWords(args[0], until, r.Code, link, images, req.Class))
 			} else if link != "" {
 				a.say("member %s (one use, until %s). Send them this link; it shows the one line that installs %s and joins:\n  %s\n"+
 					"If %s is already on their machine, this does the same:\n  %s\n%s%s%s",
@@ -172,8 +162,8 @@ func (a *app) isPool(ctx context.Context, c *client.Client, name string) error {
 		WithHint("invite a machine into it as an identity: " + a.cmd("invite "+p.Slug+" --as "+shellQuote(name)))}
 }
 
-// inviteAnswer is invite's --json: the pool's answer and, for a host with a
-// join page, the invite link.
+// inviteAnswer is invite's --json: the pool's answer and its invite link,
+// when the host program has a page for its kind (inviteLink).
 type inviteAnswer struct {
 	api.InviteResponse
 	Link string `json:"link,omitempty"`
@@ -341,6 +331,11 @@ func (a *app) join(ctx context.Context, c *client.Client, req api.JoinRequest, o
 func (a *app) poolJoin(ctx context.Context, c *client.Client, code, authKey string, onLogin func(url string)) (api.Remote, error) {
 	if !project.LooksLikeJoinCode(code) {
 		return api.Remote{}, fmt.Errorf("%q is not an invite code: the pool's owner prints one with %s", code, a.cmd("invite <you>"))
+	}
+	// The code, not its link: a daemon from before a link's kind reads the
+	// code itself (the caller keeps the argument as given for its record).
+	if c, err := project.JoinCodeOf(code); err == nil {
+		code = c
 	}
 	req := api.JoinRequest{Code: strings.TrimSpace(code), AuthKey: authKey, WaitMS: 10000}
 	req.Cwd, _ = os.Getwd()

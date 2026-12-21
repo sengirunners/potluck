@@ -29,6 +29,7 @@ var (
 	leakToken  = "potluck_" + strings.Repeat("q7", 26)
 	leakGitHub = "ghs_" + strings.Repeat("Ab9", 12)
 	leakInvite = "v1." + strings.Repeat("aW52aXRl", 6)
+	leakHost   = "h1." + strings.Repeat("aG9zdGlu", 6) // a host invite's link
 	leakJIT    = strings.Repeat("eyJydW5uZXIiOiJBYkM5", 8)
 )
 
@@ -41,7 +42,7 @@ func TestABootSoftnetRefusesSaysWhyAndKeepsAReport(t *testing.T) {
 	for i := 0; out.Len() < 3*reportTailMax; i++ { // the start of the output does not fit the report
 		fmt.Fprintf(&out, "boot noise %d\n", i)
 	}
-	fmt.Fprintf(&out, "joining with https://example.com/join#%s and token %s\nGITHUB_TOKEN=%s\nconfig %s\n", leakInvite, leakToken, leakGitHub, leakJIT)
+	fmt.Fprintf(&out, "joining with https://example.com/join#%s and token %s\nGITHUB_TOKEN=%s\nconfig %s\nhosting with https://example.com/join#%s\n", leakInvite, leakToken, leakGitHub, leakJIT, leakHost)
 	out.WriteString("Error: invalid value 'out proto udp @host port 53' for '--allow <ALLOW>': unknown rule syntax\n")
 	out.WriteString("Softnet process terminated prematurely\n")
 	m := failingBox(t, out.String())
@@ -83,7 +84,7 @@ func TestABootSoftnetRefusesSaysWhyAndKeepsAReport(t *testing.T) {
 	if !strings.Contains(rep, tailCut) || strings.Contains(rep, "boot noise 0\n") || len(rep) > 2*reportTailMax+4<<10 {
 		t.Errorf("the report is not the bounded end of the output: %d bytes, cut %v", len(rep), strings.Contains(rep, tailCut))
 	}
-	for _, leak := range []string{leakToken, leakGitHub, leakInvite, leakJIT} {
+	for _, leak := range []string{leakToken, leakGitHub, leakInvite, leakJIT, leakHost} {
 		if strings.Contains(rep, leak) || strings.Contains(words, leak) {
 			t.Errorf("a secret reached the report or the refusal: %s", leak)
 		}

@@ -69,6 +69,15 @@ func viewCases(t *testing.T) map[string]Facts {
 		f.Setup.Run = &hostsetup.Run{Started: "x", Ended: "y", AgainArgs: []string{"host"}, NeedsInvite: true, Stages: []hostsetup.Stage{{Name: hostsetup.Preflight, Result: hostsetup.Blocked, Detail: "x", Flag: "--docker=true", Fix: "without it"}}}
 	})
 	add("a run that kept no record", never, func(f *Facts) { f.Background = &Background{State: "ended", Last: "x /y"} })
+	add("set up, stopped", lending, func(f *Facts) { f.Targets, f.Daemon = nil, "refused" })
+	add("blocked, stopped", never, func(f *Facts) {
+		f.Daemon = "refused"
+		f.Setup.Run = &hostsetup.Run{Started: "x", Ended: "y", AgainArgs: []string{"host"}, Stages: []hostsetup.Stage{{Name: hostsetup.Images, Result: hostsetup.Blocked, Detail: "x"}}}
+	})
+	add("blocked, unlisted", never, func(f *Facts) {
+		f.ListErr = "timed out"
+		f.Setup.Run = &hostsetup.Run{Started: "x", Ended: "y", AgainArgs: []string{"host"}, Stages: []hostsetup.Stage{{Name: hostsetup.Images, Result: hostsetup.Blocked, Detail: "x"}}}
+	})
 	add("unlisted", lending, func(f *Facts) { f.Targets, f.ListErr = nil, "timed out" })
 	add("unreadable record", never, func(f *Facts) { f.Setup.RunErr = "not JSON" })
 	add("nothing shared", lending, func(f *Facts) { f.Targets = nil })
@@ -292,6 +301,43 @@ func TestSetupViewInviteLater(t *testing.T) {
 		}
 		if got := Build(f).Setup.View.InviteLater; got != want {
 			t.Errorf("%s: invite_later %t, want %t", name, got, want)
+		}
+	}
+}
+
+// The app opens the window by itself on its first run on a Mac that lends
+// nothing, as far as can be read, while no setup goes on: one whose setup
+// stopped too, not only one never set up.
+func TestSetupViewFirstRun(t *testing.T) {
+	cases := viewCases(t)
+	for name, want := range map[string]bool{
+		"status-never-set-up.json":          true,
+		"ready":                             true,
+		"intel":                             true, // it says this Mac can't lend
+		"status-blocked-validation.json":    true,
+		"blocked at preflight":              true,
+		"cut off at images":                 true,
+		"a refused setting":                 true,
+		"unlisted, no record":               true, // nothing was set up, so nothing unlisted lends
+		"nothing shared":                    true, // set up, and the daemon listed every size: none
+		"unreadable record":                 true,
+		"status-setup-running.json":         false,
+		"status-join-sign-in.json":          false,
+		"status-lending.json":               false,
+		"lending, last setup blocked":       false,
+		"set up, stopped":                   false, // the daemon did not answer: it may lend
+		"blocked, stopped":                  false, // a stopped run may be a later one on a Mac that lends
+		"blocked, unlisted":                 false,
+		"stopped, no record":                true, // nothing set up here: as before
+		"unlisted":                          false,
+		"stopped, no record, a job runs on": false,
+	} {
+		f, ok := cases[name]
+		if !ok {
+			t.Fatalf("no case %s", name)
+		}
+		if got := Build(f).Setup.View.FirstRun; got != want {
+			t.Errorf("%s: first_run %t, want %t", name, got, want)
 		}
 	}
 }

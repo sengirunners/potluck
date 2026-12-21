@@ -498,7 +498,7 @@ final class SetupWindow: NSObject, NSTextFieldDelegate {
             if d == updatePotluck, case .done = r { self.updated = true }
             switch r {
             case .done:
-                if let i = run.stdin { (self.given, self.givenOver) = (i, over) } // else no run began with it
+                if let i = run.invite { (self.given, self.givenOver) = (i, over) } // else no run began with it
                 self.say("", error: false)
             case .failed(let why, let p):
                 self.failed(pressed, why, failText(label, why.words, p))

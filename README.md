@@ -143,10 +143,12 @@ make `friends`: add `--pool friends` to the commands that pick a pool (`invite`,
 ```sh
 potluck create friends       # the first time, prints a Tailscale login link and waits for you to sign in
 potluck invite ana           # a link for a friend who runs sandboxes (add --pool friends if you made `trial`)
-potluck invite carl --host   # a code for a friend who shares a machine (--trust public for a stranger; same --pool note)
+potluck invite carl --host   # a link for a friend who shares a machine (--trust public for a stranger; same --pool note)
 ```
 
-`potluck invite ana` prints a link, `https://potluck.sh/join#v1.<code>`, and then the code. Send the link: the page
+`potluck invite ana` prints a link, `https://potluck.sh/join#v1.<code>`, and then the code. `potluck invite carl
+--host` prints a host link, `https://potluck.sh/join#h1.<code>`: on a Mac its page gets carl to the menu bar app with the
+invite filled in, and on Linux it shows the line that shares the machine. Send the link: the page
 shows the friend one line that installs Potluck and joins (`curl -fsSL https://potluck.sh/install.sh | sh -s -- --join
 '<link>'`). The code is in the part after `#`, which a browser never sends to the site. A friend who has Potluck
 already runs `potluck join '<link or code>'`. Adding `--github` (on either line; the page offers it too) also signs

@@ -60,20 +60,23 @@ struct SetupDo: Decodable, Equatable {
     /// Does the same thing, whatever the label.
     func sameAct(as d: SetupDo) -> Bool { args == d.args && url == d.url && app == d.app }
 
-    /// What a press runs (nil: nothing to run), with the invite field's text.
+    /// What a press runs (nil: nothing to run), with the invite field's text:
+    /// on stdin, the code inside a join page link (inviteCode).
     func run(pasted: String) -> PotluckRun? {
         guard let args = args else { return nil }
         let invite = pasted.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let with = invite_args, !invite.isEmpty else { return PotluckRun(args: args, stdin: nil) }
-        return PotluckRun(args: with, stdin: invite + "\n")
+        guard let with = invite_args, !invite.isEmpty else { return PotluckRun(args: args, stdin: nil, invite: nil) }
+        return PotluckRun(args: with, stdin: inviteCode(invite) + "\n", invite: invite)
     }
 }
 
 /// One run of potluck: its arguments, and what is written to its stdin (nil:
-/// nothing). An invite is only ever in stdin.
+/// nothing). An invite is only ever in stdin; invite is the field's text it
+/// came from, which inviteSpent compares with the field.
 struct PotluckRun {
     let args: [String]
     let stdin: String?
+    let invite: String?
 }
 
 /// One line of the setup checklist (menubar.Check). `state` is done, todo,
@@ -129,6 +132,7 @@ struct SetupView: Decodable {
     let `do`: SetupDo?
     let invite_refused: Bool?
     let invite_later: Bool? // a step still to come takes an invite (nil: a Potluck from before it)
+    let first_run: Bool? // the app opens this window by itself on its first run (nil: a Potluck from before it)
     let sections: [SetupSection]
     let progress: SetupSection
     let details: String?

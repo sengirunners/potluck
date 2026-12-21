@@ -168,8 +168,13 @@ restart. It is not set after `potluck daemon stop` or an uninstall until the dae
 
 ### An invite link
 
-`potluck://open?invite=<invite>`, the invite (`https://potluck.sh/join#v1.…`) percent-encoded, opens the app and this
-window with the invite in the invite field, or keeps it until a step asks for one. Any
+`potluck://open?invite=<invite>`, the invite (`https://potluck.sh/join#v1.…` or, for a host invite,
+`https://potluck.sh/join#h1.…`) percent-encoded, opens the app and this window with the invite in the invite field,
+or keeps it until a step asks for one. The join page's "Open in Potluck" button on a Mac, for a host link, is such a
+link; the app checks only its shape (and unwraps its code, below), potluck the invite. An app from before `h1` does nothing with a host
+link, so the page says what to do when nothing happens. The app gives potluck the code inside a link of that shape (on stdin), not the
+link: the app runs whatever potluck is installed, and every potluck that reads an invite from stdin takes a code, so
+one from before `h1` takes a host link too. potluck judges the code. Any
 web page can open such a link, so it only fills the field: the person presses the button, and Return does not press
 it while a link's invite is anywhere in the field. A field that holds other text is replaced only after a question, whose answer on
 Return keeps the text. A link that does not hold exactly one invite of that shape does nothing. While a step runs, the
@@ -370,8 +375,15 @@ Once a potluck is installed the app runs that one, never has it install the carr
 not pass, or cannot be unpacked, is not used: the window says to press "Check again", which checks it once more, or to download it again, and "Copy details" copies the installer's words.
 An app moved or deleted while it was open says so. Where there is no potluck to run at all, the window's button is "Get Potluck", which opens potluck.sh.
 
-Whether or not it carries a release, the app opens the setup window by itself once, the first time it runs on a Mac
-that was never set up.
+Whether or not it carries a release, the app opens the setup window by itself once, the first time it runs, when
+`view.first_run` says so: no setup is going on and this Mac lends nothing, as far as potluck can read. That is a Mac
+never set up, and one whose last setup stopped (blocked or cut off), or went through, where the daemon answered and
+listed every size and none is shared. It does not open while a setup runs, or on a Mac that lends or runs a job. A Mac
+with a setup record whose daemon did not answer, or that could not list some size, may lend (a stopped run may be a
+later one on a Mac that lends), so `first_run` is false there. When the app is about to start the daemon by itself
+(the `daemon` check's `do` has `auto`), it decides on the answer after that instead. The window may open with
+nothing to press, where it says why this Mac can't lend. A Potluck from before `first_run` opens it only on a Mac
+never set up with a step to press.
 
 ### What host status knows of the app
 

@@ -51,10 +51,14 @@ test("a phone or Windows machine is told to open the link on the computer to joi
 test("the page has no form, no inline script, no third party, and loads only its own files", () => {
   assert.doesNotMatch(HTML, /<form/i);
   assert.doesNotMatch(HTML, /<style|<script>|\son[a-z]+=|javascript:/i);
-  assert.doesNotMatch(HTML, /https?:\/\/(?!potluck\.sh\/install\.sh|sengi\.run|mezze\.sh)/);
+  // The one link away is the Mac app's download, the exact release address (worker.test.js checks it with the page's).
+  assert.doesNotMatch(HTML, /https?:\/\/(?!potluck\.sh\/install\.sh|sengi\.run|mezze\.sh|github\.com\/sengirunners\/potluck\/releases\/latest\/download\/Potluck-unsigned\.zip")/);
   assert.match(HTML, /<script type="module" src="\/join\.js"><\/script>/);
   assert.match(HTML, /<link rel="stylesheet" href="\/site\.css">/);
   assert.match(HTML, /<meta name="robots" content="noindex">/);
+  // A chat app's preview fetches this HTML (never the fragment): one title for both kinds, and nothing more to show.
+  assert.doesNotMatch(HTML, /<meta (property|name)="(og:|twitter:|description)/);
+  assert.equal(HTML.match(/<title>([^<]*)<\/title>/)?.[1], "Potluck: your invite");
   assert.doesNotMatch(HTML, /canonical/);
   assert.doesNotMatch(read("join.js"), /fetch\(|XMLHttpRequest|sendBeacon|innerHTML|outerHTML|insertAdjacentHTML|document\.write|eval\(|new Function/);
 });
@@ -63,7 +67,7 @@ test("with scripts off the page holds the manual line, and script-only blocks st
   const noscript = HTML.match(/<noscript>([\s\S]*?)<\/noscript>/)?.[1] ?? "";
   assert.match(noscript, /On the Mac or Linux machine you want to use, paste this in a terminal\./);
   assert.ok(noscript.includes("curl -fsSL https://potluck.sh/install.sh | sh -s -- --join '&lt;paste this page's full address here&gt;'"));
-  for (const id of ["ok", "phone", "bad", "mac-hint"]) assert.match(HTML, new RegExp(`id="${id}"[^>]*\\shidden`), id);
+  for (const id of ["ok", "phone", "bad", "mac-hint", "host-mac", "host-linux", "host-phone"]) assert.match(HTML, new RegExp(`id="${id}"[^>]*\\shidden`), id);
   assert.doesNotMatch(HTML.replace(/<noscript>[\s\S]*?<\/noscript>/, ""), /<code>curl/, "the command is built by the script");
 });
 
@@ -110,4 +114,52 @@ test("GET /join goes to the static assets", async () => {
 
 test("/join is in no sitemap, llms or robots file", () => {
   for (const f of ["sitemap.xml", "llms.txt", "llms-full.txt", "robots.txt"]) assert.doesNotMatch(read(f), /\/join/, f);
+});
+
+const HOST = "h1.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-";
+
+test("a host link gets a Mac to the app, Linux to the host line, and anything else to open it there", () => {
+  const link = `${ORIGIN}/join#${HOST}`;
+  const lines = { install: "curl -fsSL https://potluck.sh/install.sh | sh", command: `potluck host '${link}'`, link };
+  assert.deepEqual(joinView(`#${HOST}`, ORIGIN, "mac"), { kind: "host-mac", open: `potluck://open?invite=${encodeURIComponent(link)}`, ...lines });
+  assert.equal(joinView(`#${HOST}`, ORIGIN, "mac").open, "potluck://open?invite=https%3A%2F%2Fpotluck.sh%2Fjoin%23h1.AbCdEfGhIjKlMnOpQrStUvWxYz0123456789_-");
+  assert.deepEqual(joinView(`#${HOST}`, ORIGIN, "linux"), { kind: "host-linux", ...lines });
+  assert.deepEqual(joinView(`#${HOST}`, ORIGIN, "other"), { kind: "host-link", link });
+  // The app takes only potluck.sh's page: served from elsewhere, the app's link still names it, the lines this origin.
+  const v = joinView(`#${HOST}`, "http://localhost:8787", "mac");
+  assert.equal(v.open, `potluck://open?invite=${encodeURIComponent(`https://potluck.sh/join#${HOST}`)}`);
+  assert.equal(v.command, `potluck host 'http://localhost:8787/join#${HOST}'`);
+  for (const bad of [`#h1.short`, `#h1.${HOST.slice(3)}'`, `#h2.${HOST.slice(3)}`, `#H1.${HOST.slice(3)}`, `#h1.${HOST.slice(3)} x`]) {
+    assert.deepEqual(joinView(bad, ORIGIN, "mac"), { kind: "incomplete" }, bad);
+  }
+});
+
+test("every invite link in kit/project's fixture is taken as its kind or refused, as potluck and the app do", () => {
+  const { links } = JSON.parse(readFileSync(new URL("../../kit/project/testdata/invite-links.json", import.meta.url), "utf8"));
+  const kinds = new Set();
+  for (const row of links) {
+    const u = new URL(row.link);
+    const v = joinView(u.hash, u.origin, "mac");
+    if (row.refused) {
+      assert.equal(v.kind, "incomplete", row.link);
+      continue;
+    }
+    kinds.add(row.kind);
+    assert.equal(v.kind, row.kind === "h1" ? "host-mac" : "command", row.link);
+    assert.equal(v.link, row.link);
+  }
+  assert.deepEqual([...kinds].sort(), ["h1", "v1"]);
+});
+
+test("the host blocks say what they should", () => {
+  for (const s of [
+    "You're invited to lend this Mac to a Potluck pool.", "Download the Mac app", "Open Anyway", "Privacy &amp; Security",
+    ">Open in Potluck</a> then press <b>Set up this Mac</b>.",
+    "Nothing happened? The app isn't on this Mac yet or is an older one: download it again, open it, then press Open in Potluck again. Or copy this link and paste it in the app.",
+    "If setup asks you to sign in to Tailscale, do it: some pools connect that way.", "Prefer Terminal?", "Then, in a new Terminal window:",
+    "If potluck says the invite is damaged, update it first: <code>potluck upgrade</code>",
+    "You're invited to lend this machine to a Potluck pool.", "Then, in a new terminal, paste this to lend this machine.",
+    "This invite is for a Mac or Linux machine. Open this link there.",
+  ]) assert.ok(HTML.includes(s), s);
+  assert.match(HTML, /<a class="btn solid" id="open-app" href="#">/, "the app's link is set by the script");
 });

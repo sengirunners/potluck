@@ -5,7 +5,8 @@
 // against a fake potluck; and checks that an
 // admin step's argv survives the shell and AppleScript quoting word for word.
 // Run by macos/PotluckMenu/test.sh: argument 1 is the testdata directory,
-// argument 2 the answers directory.
+// argument 2 the answers directory, argument 3 kit/project/testdata (the
+// invite links every reader of them is tested against).
 
 import Foundation
 
@@ -166,6 +167,24 @@ let noSetup = try! JSONDecoder().decode(Status.self, from: Data(#"{"menu":{"titl
 expect(shown(noSetup).act == updatePotluck, "older, with no setup at all")
 expect(!needsUpdating(all["status-probe-ready.json"]!) && shown(all["status-probe-ready.json"]!).act?.label == "Set up this Mac", "this one is not older")
 expect(withoutProbe(["host", "--probe"], after: 2) == ["host"] && withoutProbe(["host", "--probe"], after: 1) == nil && withoutProbe(["host"], after: 2) == nil, "older than --probe: asked without it")
+
+// The setup window opens by itself on the app's first run where potluck says
+// so: a Mac whose setup stopped too, not only one never set up.
+for (n, want) in ["status-never-set-up.json": true, "status-probe-ready.json": true, "status-blocked-validation.json": true,
+                  "status-setup-running.json": false, "status-join-sign-in.json": false, "status-lending.json": false,
+                  "status-lending-run-again.json": false, "status-daemon-down.json": false] {
+    expect(all[n]?.setup.flatMap(opensAtFirstRun) == want, "first run: \(n) opens the window: \(want)")
+}
+func firstRunOf(_ setup: String) -> Bool? { (try? JSONDecoder().decode(Status.self, from: Data(#"{"menu":{"title":"t","detail":"","cores":"","items":[]},"setup":\#(setup)}"#.utf8)))?.setup.flatMap(opensAtFirstRun) }
+let press = #"{"label":"Set up this Mac","args":["host"]}"#
+let viewOf = { (d: String) in #""view":{"heading":"h","sections":[],"progress":{"title":""},"key":"k"\#(d)}"# }
+expect(firstRunOf(#"{"state":"none","checks":[],\#(viewOf(",\"do\":" + press))}"#) == true, "first run, older potluck: never set up, a step to press")
+expect(firstRunOf(#"{"state":"none","checks":[],\#(viewOf(""))}"#) == false, "first run, older potluck: nothing to press")
+expect(firstRunOf(#"{"state":"blocked","checks":[],\#(viewOf(",\"do\":" + press))}"#) == false, "first run, older potluck: a stopped setup, as before")
+expect(firstRunOf(#"{"state":"none","checks":[],\#(viewOf(",\"do\":" + press + ",\"first_run\":false"))}"#) == false, "first run: potluck's word wins")
+let startsItself = #"{"id":"daemon","state":"todo","detail":"x","do":{"label":"Start Potluck","args":["daemon"],"auto":true}}"#
+expect(firstRunOf(#"{"state":"blocked","checks":[\#(startsItself)],\#(viewOf(",\"first_run\":false"))}"#) == nil, "first run: decided on the answer after the app starts Potluck")
+expect(firstRunOf(#"{"state":"blocked","checks":[\#(check("daemon", "todo", press))],\#(viewOf(",\"first_run\":true"))}"#) == true, "first run: a daemon the app does not start by itself waits for no answer")
 
 func stages(_ n: String) -> [String] { (all[n]?.setup?.stages ?? []).map { $0.name + ":" + $0.result } }
 
@@ -367,6 +386,37 @@ for bad in ["potluck://open", "potluck://open?invite=", "potluck://run?invite=" 
             "potluck://open?invite=--yes", "potluck://u:p@open?invite=" + enc(good), "potluck://open?invite=" + enc(good) + "#x",
             "potluck://open?invite=" + enc("https://potluck.sh/join#v1." + String(repeating: "a", count: 601))] {
     expect(inviteIn(URL(string: bad)!) == nil, "link: refuses \(bad)")
+}
+let host = "https://potluck.sh/join#h1." + String(repeating: "aZ_-", count: 8)
+expect(inviteIn(URL(string: "potluck://open?invite=" + enc(host))!) == host, "link: a host invite's")
+for bad in ["https://potluck.sh/join#v2." + String(repeating: "a", count: 20), "https://potluck.sh/join#H1." + String(repeating: "a", count: 20),
+            "https://evil.example/join#h1." + String(repeating: "a", count: 20), "https://potluck.sh/join#h1.short"] {
+    expect(inviteIn(URL(string: "potluck://open?invite=" + enc(bad))!) == nil, "link: refuses \(bad)")
+}
+struct LinkRow: Decodable { let link: String; let kind: String?; let code: String?; let refused: Bool? }
+struct LinkRows: Decodable { let links: [LinkRow] }
+if let rows = (try? Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[3]).appendingPathComponent("invite-links.json"))).flatMap({ try? JSONDecoder().decode(LinkRows.self, from: $0) }) {
+    for r in rows.links {
+        let got = inviteIn(URL(string: "potluck://open?invite=" + enc(r.link))!)
+        expect(r.refused == true ? got == nil : got == r.link, "link: invite-links.json row \(r.link)")
+        // potluck is given the code inside, so one from before the link's kind takes it; anything else goes as it is.
+        expect(inviteCode(r.link) == (r.code ?? r.link), "link: the code given for \(r.link): \(inviteCode(r.link))")
+        if let c = r.code, let run = SetupDo(label: "x", args: ["host"], invite_args: ["host", "--invite-stdin"], invite: nil, url: nil, app: nil, auto: nil).run(pasted: " " + r.link + "\n") {
+            expect(run.stdin == c + "\n" && run.invite == r.link, "link: the run's stdin is the code, its invite the field's: \(run.stdin.debugDescription)")
+        }
+    }
+    expect(Set(rows.links.compactMap(\.kind)) == ["v1", "h1"], "link: invite-links.json has both kinds")
+    let wrapped = "https://potluck.sh/join#h1." + Data(rows.links[0].link.utf8).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    func linkOf(_ bytes: [UInt8]) -> String { "https://potluck.sh/join#h1." + Data(bytes).base64EncodedString().replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "") }
+    for (what, bytes) in [("a space", Array("potluck-a:b c:ABCD-EFGH".utf8)), ("a control byte", Array("potluck-a:b:ABCD-EFGH\u{1}".utf8)),
+                          ("not UTF-8", [0xff, 0xfe] + Array("potluck-a:b:ABCD-EFGH".utf8))] {
+        expect(inviteCode(linkOf(bytes)) == linkOf(bytes), "link: a code with \(what) goes as the link")
+    }
+    let oneOver = "https://potluck.sh/join#h1." + String(repeating: "A", count: 17) // 17 characters: no base64 of any bytes
+    expect(inviteCode(oneOver) == oneOver, "link: what is not base64 goes as it is")
+    expect(inviteCode(wrapped) == wrapped && inviteCode("potluck-a:b:ABCD-EFGH") == "potluck-a:b:ABCD-EFGH" && inviteCode("https://pool.example.com#fp:secret") == "https://pool.example.com#fp:secret", "link: a link inside a link, a code, a tunnel code go as they are")
+} else {
+    expect(false, "link: read kit/project/testdata/invite-links.json")
 }
 expect(inviteFill(field: " ", invite: good) == .fill && inviteFill(field: good + "\n", invite: good) == .fill && inviteFill(field: "mine", invite: good) == .ask, "link: never over other text without a question")
 

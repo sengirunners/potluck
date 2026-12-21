@@ -200,6 +200,9 @@ func (a *app) joinRequest(arg string, f joinFlags) (api.JoinRequest, error) {
 		if err := a.checkInvite(arg, a.newCode()); err != nil {
 			return req, err
 		}
+		if err := a.checkNotHostLink(arg); err != nil {
+			return req, err
+		}
 		req.Code = arg
 	default:
 		req.Project = arg

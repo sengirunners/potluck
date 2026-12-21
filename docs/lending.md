@@ -20,6 +20,18 @@ sleep); with none running it does not, and `potluck doctor` warns when the Mac g
 On a Mac, a sandbox ends within about a second of you touching the keyboard or the pointer, and none starts until the
 Mac has been idle for five minutes (`--when away`, the default; `--when any` lends all the time).
 
+## Starting from an invite link
+
+The pool's owner runs `potluck invite <your name> --host` and sends you the link it prints first
+(`https://potluck.sh/join#h1.…`). Open it on the Mac you lend. The page has two steps: download the Mac app (macOS
+asks once, with "Open Anyway", while Apple has not signed it), then press **Open in Potluck**, which opens the app with
+the invite in its setup window's field; press **Set up this Mac**. If nothing happens, the app is not on this Mac yet or
+is an older one: download it again, open it, and press Open in Potluck again, or copy the link and paste it in the
+app's field. Paste only
+the link or the invite, never the whole `potluck host '…'` line: the app refuses that and says what to paste. Opened on
+a phone, the page says to open the link on the Mac; it uses up nothing. Under "Prefer Terminal?" the page has the two
+lines that do the same in Terminal. The invite works once.
+
 ## What setup puts on your Mac
 
 This is the whole list, in the order things appear.

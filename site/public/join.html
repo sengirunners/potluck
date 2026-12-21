@@ -41,6 +41,54 @@
     </div>
     <p class="hint">The invite works once and expires. If it is refused, ask whoever sent it for a new one. Only use a link from someone you know.</p>
   </div>
+  <div id="host-mac" hidden>
+    <h1>You're invited to lend this Mac to a Potluck pool.</h1>
+    <p><b>1.</b> <a class="btn line" href="https://github.com/sengirunners/potluck/releases/latest/download/Potluck-unsigned.zip">Download the Mac app</a></p>
+    <p class="hint">Apple hasn't signed it yet, so macOS asks once. Unzip it and double-click Potluck. When macOS says it can't verify the app, open System Settings, Privacy &amp; Security, scroll down to the message about Potluck, press <b>Open Anyway</b> and enter your password.</p>
+    <p><b>2.</b> <a class="btn solid" id="open-app" href="#">Open in Potluck</a> then press <b>Set up this Mac</b>.</p>
+    <p class="hint">Nothing happened? The app isn't on this Mac yet or is an older one: download it again, open it, then press Open in Potluck again. Or copy this link and paste it in the app.</p>
+    <div class="install">
+      <div class="row">
+        <div class="line" tabindex="0" role="region" aria-label="The link"><code id="host-mac-link"></code></div>
+        <button class="copy" type="button" data-copy="host-mac-link">Copy link</button>
+      </div>
+    </div>
+    <p class="hint">If setup asks you to sign in to Tailscale, do it: some pools connect that way.</p>
+    <p class="hint">Prefer Terminal? Terminal is in Applications, then Utilities. Paste this to install Potluck: <code id="host-mac-install"></code> <button class="copy" type="button" data-copy="host-mac-install">Copy</button> Then, in a new Terminal window: <code id="host-mac-cmd"></code> <button class="copy" type="button" data-copy="host-mac-cmd">Copy</button></p>
+    <p class="hint">If potluck says the invite is damaged, update it first: <code>potluck upgrade</code></p>
+    <p class="hint">The invite works once and expires. If it is refused, ask whoever sent it for a new one. Only use a link from someone you know.</p>
+  </div>
+  <div id="host-linux" hidden>
+    <h1>You're invited to lend this machine to a Potluck pool.</h1>
+    <p>Paste this in a terminal to install Potluck.</p>
+    <div class="install">
+      <div class="row">
+        <div class="line" tabindex="0" role="region" aria-label="The install command"><code id="host-install"></code></div>
+        <button class="copy" type="button" data-copy="host-install">Copy</button>
+      </div>
+    </div>
+    <p>Then, in a new terminal, paste this to lend this machine.</p>
+    <div class="install">
+      <div class="row">
+        <div class="line" tabindex="0" role="region" aria-label="The host command"><code id="host-cmd"></code></div>
+        <button class="copy" type="button" data-copy="host-cmd">Copy</button>
+      </div>
+    </div>
+    <p class="hint">Already have Potluck? Run only the second line. If potluck says the invite is damaged, update it first: <code>potluck upgrade</code></p>
+    <p class="hint">If setup asks you to sign in to Tailscale, do it: some pools connect that way.</p>
+    <p class="hint">The invite works once and expires. If it is refused, ask whoever sent it for a new one. Only use a link from someone you know.</p>
+  </div>
+  <div id="host-phone" hidden>
+    <h1>You're invited to lend a machine to a Potluck pool.</h1>
+    <p>This invite is for a Mac or Linux machine. Open this link there.</p>
+    <div class="install">
+      <div class="row">
+        <div class="line" tabindex="0" role="region" aria-label="The link"><code id="host-link-text"></code></div>
+        <button class="copy" type="button" data-copy="host-link-text">Copy link</button>
+      </div>
+    </div>
+    <p class="hint">The invite works once and expires. Only use a link from someone you know.</p>
+  </div>
   <div id="bad" hidden>
     <h1>This link is incomplete.</h1>
     <p>Ask for it again.</p>

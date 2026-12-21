@@ -1137,8 +1137,12 @@ commands wrap the steps above and keep no state of their own.
   which shows the one line that installs Potluck and joins, then `potluck join '<code>'` for a friend who has Potluck.
   `--json` adds `link`. Without `--via` the code is the tunnel's (the friend needs no Tailscale) while this machine's
   tunnel URL answers from outside, signed by this home's key; otherwise the tailnet's, with a line saying why the tunnel
-  was not used. `--via tunnel` or `--via tailnet` asks for one route and is refused while it does not work. `potluck invite NAME --host [--trust public]` prints one for a host (a guest of `hosts`; they run
-  `potluck host '<code>'`).
+  was not used. `--via tunnel` or `--via tailnet` asks for one route and is refused while it does not work. `potluck invite NAME --host [--trust public]` prints one for a host (a guest of `hosts`): first a link of
+  the host kind (`https://potluck.sh/join#h1.<base64url of the code>`, no link with `--image`), then
+  `potluck host '<code>'`; `--json` has `link`. The tag says the kind: `v1` joins, `h1` hosts; a tag a build does not
+  know is refused as "from a newer version" by the CLI and the daemon (a CLI from before `h1` calls an `h1` link
+  damaged). `join` refuses an `h1` link before the daemon; `host` sends the daemon the code inside a link, so a daemon
+  from before `h1` (another program's) takes it.
 - Each host invite carries its machine's class: `trusted` by default, `public` with `--trust public`. The machine has
   it the moment it joins.
 - A friend who comes later gets an invite from `potluck invite` run again.

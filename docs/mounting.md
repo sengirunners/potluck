@@ -15,6 +15,8 @@ type Host struct {
 	RunnersRoute func(ctx context.Context, home string, st runners.Setup) (string, error) // optional
 	Stdin  io.Reader
 	Stdout, Stderr io.Writer
+	JoinLink string                                 // optional: the page for a member invite's link
+	HostLink string                                 // optional: the page for a host invite's link
 	AfterLend *AfterLend                            // optional
 	AfterJoin func(w io.Writer, r api.JoinResponse) // optional
 }
@@ -53,6 +55,12 @@ var ProgramCommands = []string{"daemon", "mcp", "status", "upgrade", "uninstall"
   up: `runners setup` calls it once the broker listens, to point that proxy at the listener (`st.Listening`). What
   it returns is printed after setup's line and is `route` in setup's `--json`; its error fails the command (the
   setup is saved and the listener open by then, so running setup again once it is fixed is safe).
+- **JoinLink** and **HostLink** (optional) are the pages `invite` prints a link to, first, carrying the code in the
+  link's fragment (`project.InviteLink`): JoinLink for a member's invite (`#v1.`), HostLink for a host invite (`#h1.`,
+  none with `--image`). "" prints the command lines alone. A page must read the link's kind: one that knows only `v1`
+  calls an `h1` link incomplete, so a program sets HostLink only to a page that reads it. A friend's machine needs only
+  Potluck, so a program with no such page of its own can name Potluck's, `cli.JoinPage` (`https://potluck.sh/join`),
+  whose host link opens the Potluck Mac app.
 - **AfterLend**, when set, is the host program's own step once a `host` run lent this machine (at least one size
   shared; never in a dry run), such as turning on its daily update. It runs once per run, its words on stdout (stderr
   under `--json`). `Skip` adds that flag to `host` (and its old spelling `host share`); given, the step does not run.

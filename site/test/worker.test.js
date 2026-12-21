@@ -130,12 +130,13 @@ test("the page makes no third-party requests and loads its fonts from /fonts", (
 // One address and one step, in the page, content/home.md (the llms text) and the README. While Apple signing is off the
 // release's asset is Potluck-unsigned.zip; docs/release-keys.md ("Setting them up", step 6) says what to change when
 // signing is on.
-test("the Mac app download is the unsigned zip, with the one step macOS needs, on the page, in home.md and in the README", () => {
+test("the Mac app download is the unsigned zip, with the one step macOS needs, on the page, in home.md, in the README and on the join page", () => {
   const url = "https://github.com/sengirunners/potluck/releases/latest/download/Potluck-unsigned.zip";
   const home = readFileSync(new URL("../content/home.md", import.meta.url), "utf8");
   const readme = readFileSync(new URL("../../README.md", import.meta.url), "utf8");
+  const join = readFileSync(new URL("join.html", PUBLIC), "utf8");
   assert.ok(INDEX.includes(`<a class="btn line" href="${url}" id="mac-app">Download the Mac app</a>`));
-  for (const [name, text] of [["the page", INDEX], ["home.md", home], ["the README", readme]]) {
+  for (const [name, text] of [["the page", INDEX], ["home.md", home], ["the README", readme], ["the join page", join]]) {
     assert.ok(text.includes(url), `${name} links the unsigned zip`);
     assert.match(text, /Privacy (&amp;|&) Security/, `${name} names where Open Anyway is`);
     assert.match(text, /Open Anyway/, `${name} says the step`);

@@ -61,6 +61,12 @@ type Host struct {
 	// prints a link to it carrying the code (project.JoinLink), first, so a
 	// friend opens one link. "" prints the code alone.
 	JoinLink string
+	// HostLink is the page for a host invite's link (project.LinkHost):
+	// invite --host prints a link to it first, which on a Mac opens the
+	// Potluck app with the invite filled in. "" prints the host line alone.
+	// A friend's machine needs only Potluck, so a program with no page of
+	// its own that reads host links names Potluck's (JoinPage).
+	HostLink string
 	// AfterLend, when set, is the host program's own step once this
 	// machine is lent: host runs it once a run shared at least one size
 	// (never in a dry run), such as installing the program's daily update.
