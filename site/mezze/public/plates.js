@@ -4,3 +4,4 @@
 export const SPIN = 0.9; // radians a second
 export const TURNS = 36; // turns in a plate's sheet, 10 degrees apart
 export const COLS = 6; // turns to a row of the sheet
+export const SPECK = 0.04; // world units: the props' speckle cell (robot.js's shader), the same in a still and live

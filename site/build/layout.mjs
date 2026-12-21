@@ -2,6 +2,7 @@
 // markers), the article (a blog post or a page from content/pages/), the blog index, and the JSON-LD.
 import { BLOG, HOME, INSTALL, MEZZE_FOOTER_TEXT, MEZZE_NAV_TEXT, MEZZE_URL, ORIGIN, REPO, SENGI } from "./pages.mjs";
 import { escapeHtml as esc } from "./markdown.mjs";
+import { cut, cutDefs, tiffinMark } from "./marks.mjs";
 
 export const url = (path) => `${ORIGIN}${path}`;
 
@@ -187,7 +188,9 @@ export const MEZZE_NAV_LINK = `<a class="sec mezze" href="${MEZZE_URL}">${MEZZE_
 export const MEZZE_FOOTER_LINK = `<a href="${MEZZE_URL}">${MEZZE_FOOTER_TEXT}</a>`;
 
 function footer(hasPosts) {
-  return `<footer class="wrap">
+  return `${cut("paper", "ink")}
+<footer class="wrap">
+  ${tiffinMark("ft", "foot-mark")}
   <span>Potluck is open source under Apache-2.0, made by <a href="${SENGI}">Sengi</a>. This site has no tracking.</span>
   <nav aria-label="Footer">
     <a href="${REPO}">GitHub</a>
@@ -200,11 +203,11 @@ function footer(hasPosts) {
 }
 
 const LOGO = `<a class="logo" href="/" aria-label="Potluck home">
-    <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M4 14h24a12 10 0 0 1-24 0z" fill="#C8402F"/><rect x="13" y="9" width="6" height="3" rx="1.5" fill="#2F6B34"/></svg>
+    ${tiffinMark("lg")}
     Potluck
   </a>`;
 
-/** A whole built page (a post, a page or the blog index). `icon` is the favicon <link> line, taken from the home page so there is one copy. */
+/** A whole built page (a post, a page or the blog index). `icon` is the favicon <link> line (build/marks.mjs), the same one the home page carries. */
 function shell({ head, main, icon }) {
   return `<!doctype html>
 <html lang="en">
@@ -214,11 +217,13 @@ function shell({ head, main, icon }) {
 ${head}
 <meta name="color-scheme" content="light">
 ${icon}
-<link rel="preload" href="/fonts/newsreader-roman.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/geist.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/site.css">
 <link rel="stylesheet" href="/blog.css">
+<link rel="stylesheet" href="/family.css">
 </head>
 <body class="blog">
+${cutDefs(["paper", "ink"])}
 <header class="masthead wrap">
   ${LOGO}
   <nav aria-label="Main">

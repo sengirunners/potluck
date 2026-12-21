@@ -31,10 +31,10 @@ import (
 func (a *app) runnersCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "runners",
-		Short: "Run a GitHub org's Actions jobs in the pool's sandboxes: setup, set, link, unlink, allow, disallow, repos, ls, jobs, capacity",
+		Short: "Run a GitHub org's Actions jobs in the pool's sandboxes: setup, set, link, unlink, allow, disallow, grant, repos, ls, jobs, capacity",
 	}
 	cmd.AddCommand(a.runnersSetupCmd(), a.runnersSetCmd(), a.runnersLinkCmd(), a.runnersUnlinkCmd(),
-		a.runnersAllowCmd(), a.runnersDisallowCmd(), a.runnersReposCmd(), a.runnersLsCmd(), a.runnersJobsCmd(), a.runnersCapacityCmd())
+		a.runnersAllowCmd(), a.runnersDisallowCmd(), a.runnersReposCmd(), a.runnersLsCmd(), a.runnersJobsCmd(), a.runnersCapacityCmd(), a.runnersGrantCmd())
 	return cmd
 }
 

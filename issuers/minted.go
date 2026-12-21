@@ -225,6 +225,10 @@ type Minted struct {
 	held    map[string]*held // box key \x00 name
 	old     []*retired       // renewed-away credentials and revocations to retry
 	reissue []*pendingIssue  // assignments Start could not issue yet
+	// rechecks counts recheck calls: an issue whose checks began before
+	// one lands marked to be checked again (its check may have read the
+	// rules the recheck was for).
+	rechecks uint64
 }
 
 // held is a box's current credential under one name. A pending one is
@@ -245,6 +249,12 @@ type held struct {
 	// renewed at the first Tick from nextTry whatever its age, so every
 	// check is asked again before it is kept a moment longer than needed.
 	recheck bool
+	// again counts the config ceiling rules removed that may have served
+	// it (Minted.recheck): while it is above zero it is renewed at the next
+	// Tick from nextTry whatever its age, so the kind's check is asked again
+	// now. A renewal that succeeds takes off the count it started with
+	// (seen): a removal during it is asked again after.
+	again, seen int
 }
 
 // retired is a credential to revoke at at.
@@ -502,6 +512,9 @@ func (g *Minted) issue(ctx context.Context, req Request, again bool) (Issued, er
 		req.Kind = g.b.kind()
 	}
 	e := g.base(req)
+	g.mu.Lock()
+	gen := g.rechecks
+	g.mu.Unlock()
 	p, why, err := g.admit(ctx, &req, &e)
 	if err != nil {
 		g.record(ctx, e, EventFailed, err.Error())
@@ -618,6 +631,9 @@ func (g *Minted) issue(ctx context.Context, req Request, again bool) (Issued, er
 		return Issued{}, api.Errorf(api.CodeConflict, "%s: the box ended while the credential was being issued; it was revoked", g.b.kind())
 	}
 	me.e, me.tok, me.minted, me.pending = e, tok, g.o.Now(), false
+	if g.rechecks != gen { // a recheck came while it was checked and minted
+		me.again, me.nextTry = me.again+1, time.Time{}
+	}
 	out := g.issued(me)
 	g.mu.Unlock()
 	if err := g.o.Ledger.Assign(context.WithoutCancel(ctx), g.name, req); err != nil {
@@ -741,6 +757,22 @@ func renewAt(h *held) time.Time {
 	return h.minted.Add(life * 2 / 3)
 }
 
+// recheck has every held credential whose request which answers true for
+// renewed at the next Tick, so every check (the kind's config ceiling
+// among them) is asked again now: one no rule serves any more is ended.
+// Every issue under way when it is called is renewed at the next Tick
+// once it lands, whatever which answers (issue).
+func (g *Minted) recheck(which func(Request) bool) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.rechecks++
+	for _, h := range g.held {
+		if !h.pending && which(h.req) {
+			h.again, h.nextTry = h.again+1, time.Time{}
+		}
+	}
+}
+
 // Tick renews every credential at two thirds of its life (through the
 // Deliverer, replacing the old value), revokes renewed-away credentials
 // after the grace, retries failed revocations and re-issues, and revokes a
@@ -768,8 +800,8 @@ func (g *Minted) Tick(ctx context.Context) time.Time {
 			lapsed = append(lapsed, h)
 			continue
 		}
-		if (h.recheck || !now.Before(renewAt(h))) && !now.Before(h.nextTry) {
-			h.renewing = true
+		if (h.recheck || h.again > 0 || !now.Before(renewAt(h))) && !now.Before(h.nextTry) {
+			h.renewing, h.seen = true, h.again
 			renew = append(renew, h)
 		}
 	}
@@ -844,7 +876,7 @@ func (g *Minted) next() time.Time {
 			continue
 		}
 		at := renewAt(h)
-		if h.recheck {
+		if h.recheck || h.again > 0 {
 			at = h.nextTry
 		}
 		if h.nextTry.After(at) {
@@ -1001,6 +1033,7 @@ func (g *Minted) renew(ctx context.Context, h *held) {
 	// settle (it is no longer the box's newest).
 	old := &retired{e: h.e, tok: h.tok, at: g.o.Now().Add(g.o.Grace), why: "renewed"}
 	h.e, h.req, h.plan, h.tok, h.minted, h.renewing, h.nextTry, h.recheck = e, req, p, tok, g.o.Now(), false, time.Time{}, false
+	h.again -= h.seen
 	g.old = append(g.old, old)
 	g.mu.Unlock()
 }

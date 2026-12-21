@@ -284,7 +284,13 @@ func (a *app) ownClient() (*client.Client, *config.Config, error) {
 		if err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", EnvBoxCredential, err)
 		}
-		if c, err = tunnel.BoxClient(cred); err != nil {
+		// A job keeps working across a restart of its authority (about a
+		// minute): no quiet window is needed before one.
+		stderr := a.host.Stderr
+		ride := []tunnel.BoxOption{tunnel.RideOutRestarts(0), tunnel.BoxLog(func(line string) {
+			fmt.Fprintln(stderr, a.name()+":", textclean.Clean(line))
+		})}
+		if c, err = tunnel.BoxClient(cred, ride...); err != nil {
 			return nil, nil, fmt.Errorf("%s: %w", EnvBoxCredential, err)
 		}
 	} else {

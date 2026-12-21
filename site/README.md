@@ -1,14 +1,14 @@
 # potluck.sh
 
-One static home page (`public/index.html`, with its stylesheet `public/site.css` and script `public/site.js`), Markdown pages (`content/pages/`, built into `public/<slug>.html`) and a Markdown blog (`content/blog/`, built into `public/blog/`; see "The blog and indexing") served by a Cloudflare Worker (`src/worker.js`) with static assets. The Worker
+One static home page (`public/index.html`, with its stylesheet `public/site.css` and script `public/site.js`, and the family layer it shares with mezze.sh, `public/family.css` and `public/family.js`; see "The family look"), Markdown pages (`content/pages/`, built into `public/<slug>.html`) and a Markdown blog (`content/blog/`, built into `public/blog/`; see "The blog and indexing") served by a Cloudflare Worker (`src/worker.js`) with static assets. The Worker
 answers the founders form (`src/contact.js`), the two routes of the closed waitlist (`src/waitlist.js`) and
 `/install.sh`, a 302 to the installer in the repository (`src/install.js`; the site never serves a copy of it), kept
 apart from `src/worker.js` because a Worker's entry module may export only handlers; every other path is a static
 file. No framework, no dependencies, no tracking scripts, and no
-third-party requests: the font (Newsreader, OFL, latin subset, variable, one file each for roman and italic) is
-self-hosted in `public/fonts` with its licence. The picnic scene at the top is built in CSS 3D: the machines are boxes
+third-party requests: the fonts (Geist and Geist Mono, OFL, variable; and Newsreader, OFL, latin subset, variable, one
+file each for roman and italic, which the pages no longer set text in) are self-hosted in `public/fonts` with their licences. The picnic scene at the top is built in CSS 3D: the machines are boxes
 whose sides darken as they turn away from a fixed sun (CSS `cos()`, with fixed shading where that is missing), and the
-food and cloud are inline SVG cut-outs that keep facing the reader; there are no people. The page's only script,
+food and cloud are inline SVG cut-outs that keep facing the reader; there are no people. The page's own script,
 `site.js`, runs the scene (pick a machine, drag the lawn or press the arrows to turn it, all the way round), places the machines' labels in a flat layer
 from where each machine lands on screen (front to back, each at the cheapest spot: never over another label, the card
 or the arrows, and, where there is room, off every machine and with a leader line that runs over no other machine,
@@ -18,6 +18,29 @@ and the form. Without JavaScript the page still reads in full; the labels, turn 
 the figures show their finished state, and the form posts as a plain form. With `prefers-reduced-motion`, nothing
 moves on its own. The card's numbers are half of each machine's cores and memory,
 because `potluck host` shares half unless told otherwise (`--share`).
+
+## The family look
+
+potluck.sh and mezze.sh share one look around their own art (the picnic, the step pictures, the robot and its 3D
+scenes, which stay as they are): Geist for words and Geist Mono for commands, calm paper with the tiffin's red, the
+lawn's green and the olive's green as one smooth gradient each, sections cut apart by curved negative-space edges, and
+the marks in every masthead and footer. `public/family.css` and `public/family.js` hold what the two sites share; the
+build copies both to `mezze/public/`, so there is one copy to change. Each site's own part is at the end of its
+`site.css` (loaded before `family.css`) and in its `site.js` (`window.FamilyPage`, which `family.js` runs).
+
+- The marks are `build/marks/`: `tiffin.svg` (the squat speckled tiffin) and `tiffin-flat.svg` for Potluck, `olive.svg`
+  (the Press olive) and `olive-small.svg` (its toolbar version, clear at 16 px) for Mezze. `build/marks.mjs` writes
+  the inline copies into each home page between its `<!-- mark:<name>:start -->` markers (the header and footer marks,
+  the tab icon, the cut gradients, Potluck's recipe card olive and Mezze's pick rail), the built pages' headers and
+  footers, and `mark.svg` (the hand-written pages' headers). The share images and icons come from the same files.
+- Motion (`family.js`): text rises in as it reaches the screen; each cut (`.fcut`, `tier` or `swoosh`) is redrawn for
+  the real width and opens as it passes; the tiffin's lid lifts on hover and at the foot of the page; the olive slides
+  on its pick. On potluck.sh the picnic drifts, the card's words ease in and Sengi's swoosh draws on. On mezze.sh the
+  olive's pick is the page's progress line, the olives and cheese plates are carried from the pass to the next scenes
+  (one copy ever shows), and the 3D scenes settle in from the side their words are not on.
+- The light page: reduced motion, Save-Data, `deviceMemory` of 2 or less, a 2G connection or a screen 760 px or
+  narrower get no scroll-linked motion, carried plates or rail; cuts are drawn at rest and text only fades in. Reduced
+  motion shows everything at once. Without JavaScript nothing is hidden and every cut shows as drawn.
 
 ## The blog and indexing
 
@@ -85,10 +108,11 @@ The share images are drawn by the build itself (`build/share.mjs`, standard libr
 for the home page `HOME.headline`, which must match `index.html`'s h1, and a test checks it) in the site's font on
 `build/og/template.png`, at the largest of three sizes it fits, with the page's address under it. A title with a
 character the font set lacks fails the build, naming it. What the build cannot make without a font renderer is drawn
-once by hand: `npm run og-assets` (`build/og-assets.mjs`; it needs Chrome) writes the blank template, the glyphs and
-kerning of each size (`build/og/glyphs.json`), `public/favicon.ico` (16, 32 and 48 px),
-`public/apple-touch-icon.png` (180 px), and `public/icon-192.png` and `icon-512.png` for `public/site.webmanifest`
-(hand-written). Run it after the font, the logo or the quilt changes, or when `CHARS` in `build/share.mjs` gains a
+once by hand: `npm run og-assets` (`build/og-assets.mjs`; it needs Chrome) writes the blank template (paper, the
+tiffin and the name, a red tier along the foot), the glyphs and kerning of each size in Geist (`build/og/glyphs.json`),
+mezze.sh's share image, and each site's icons: `favicon.ico` (16, 32 and 48 px, from the flat tiffin or the toolbar
+olive), `apple-touch-icon.png` (180 px), and `icon-192.png` and `icon-512.png` for `site.webmanifest` (hand-written),
+the full mark on the apps' cream tile (`#FBF4E8`). Run it after the font, a mark or the template changes, or when `CHARS` in `build/share.mjs` gains a
 character, then `npm run build`, and commit both. The drift check compares share images by their pixels, so a
 different zlib does not count as a change.
 
@@ -126,13 +150,13 @@ answers a 301 to https://mezze.sh/ (`src/mezze-redirect.js`; `wrangler.jsonc` ru
 | --- | --- |
 | `mezze/public/index.html` | the page, hand-written; the build writes its `<head>` tags between the seo markers from `HOME` in `build/mezze.mjs` |
 | `mezze/content/home.md`, `mezze/content/llms-intro.md` | the page as Markdown for `llms-full.txt` (keep it in step with `index.html`), and the llms files' intro |
-| `mezze/public/site.css`, `thanks.html`, `site.webmanifest` | hand-written |
-| `mezze/public/og/home.png`, `mezze/public/img/robot.webp` | the original social preview and a separate 880 × 960 poster of the current WebGL robot at rest. Keep the poster in step with the model when its silhouette or colors change |
+| `mezze/public/site.css`, `site.js`, `thanks.html`, `site.webmanifest` | hand-written (`site.js` is the page's part of the family look) |
+| `mezze/public/og/home.png`, `mezze/public/img/robot.webp` | the share image (drawn by `npm run og-assets`: the olive, the headline and the robot at rest) and a separate 880 × 960 poster of the current WebGL robot at rest. Keep the poster in step with the model when its silhouette or colors change (`node build/mezze-robot-still.mjs` draws it from the live robot's first frame) |
 | `mezze/public/motion.js` | The hero and lower scenes share one play/pause control. Small screens, coarse pointers, data saver, slower connections and limited hardware start with still illustrations. Play opts in for the current page. OS reduced motion always keeps the still view. The seven hero links work without JavaScript. |
 | `mezze/public/robot.js`, `mezze/public/3d/robot.bin` | the live robot: the picture's robot as a model (`robot.bin`, written by `blender -b --python build/mezze-robot.py` from the same construction as the design source's scene script, fewer segments) drawn with plain WebGL by `robot.js` (no library). It sways at rest; the pointer pushes whatever part it touches (an arm, a plate, the head) the way it moves, harder the faster, and every joint springs back. Angles and plate slides are clamped, so a plate never comes off its stick (`npm test` checks the limits). It starts in view after the load event when the browser is idle, draws over the picture in the same pose, and does nothing for reduced motion or without WebGL, where the picture stays |
-| `mezze/public/scenes.js`, `mezze/public/img/props/` | the lower page's scenes, one per beat: props built from the robot's own shapes (`build/mezze_shapes.py`, shared with `build/mezze-robot.py`, including the triangle walk and colour encoding both files use) by `build/mezze-props.py`, drawn with the props shader in `robot.js` by `node build/mezze-props.mjs` (needs Blender 5.2, cwebp and Google Chrome; run by hand and commit what it writes). Each plate has a small still picture, which the page shows first, and a sheet of turns (`plate-<food>-turns.webp`; `TURNS`, `COLS` and `SPIN` in `mezze/public/plates.js`, shared with `robot.js`) that `scenes.js` loads when its scene comes near and steps through at the robot's spin. The plates sway, the pointer pushes them, and each beat plays one short loop while it is on screen; with no scene on screen nothing runs. `index.html` loads `scenes.js` with `robot.js`, only when motion is welcome; if the reader turns reduced motion on, the scenes go back to as drawn |
-| `mezze/public/favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png` | drawn by `npm run og-assets` from the olive (`OLIVE_SVG` in `build/mezze.mjs`) |
-| `mezze/public/robots.txt`, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `fonts/` | generated (the font is copied from `public/fonts`, so there is one copy to change) |
+| `mezze/public/scenes.js`, `mezze/public/img/props/` | the lower page's scenes, one per beat: props built from the robot's own shapes (`build/mezze_shapes.py`, shared with `build/mezze-robot.py`, including the triangle walk and colour encoding both files use) by `build/mezze-props.py`, drawn with the props shader in `robot.js` by `node build/mezze-props.mjs` (needs Blender 5.2, cwebp and Google Chrome; run by hand and commit what it writes). Each plate has a small still picture, which the page shows first. When its scene comes near, `scenes.js` draws it live every frame where WebGL works, from the robot's own model (`3d/robot.bin` carries each plate's food and frame) with the props' camera and shader, starting at the still's angle and easing up to the robot's spin (`SPIN` in `mezze/public/plates.js`); without WebGL it draws the plate's sheet of turns (`plate-<food>-turns.webp`; `TURNS`, `COLS`) as a dissolve between the two turns either side of the angle. When motion stops, a live plate fades back to its still. The plates sway, the pointer pushes them, and each beat plays one short loop while it is on screen; with no scene on screen nothing runs. `index.html` loads `scenes.js` with `robot.js`, only when motion is welcome; if the reader turns reduced motion on, the scenes go back to as drawn |
+| `mezze/public/favicon.ico`, `apple-touch-icon.png`, `icon-192.png`, `icon-512.png` | drawn by `npm run og-assets` from the olive (`build/marks/olive-small.svg` and `olive.svg`) |
+| `mezze/public/robots.txt`, `sitemap.xml`, `llms.txt`, `llms-full.txt`, `mark.svg`, `fonts/`, `family.css`, `family.js` | generated (the fonts and the family layer are copied from `public/`, so there is one copy to change) |
 
 Every claim on the page comes from Mezze's own README and code, as for potluck.sh. The page says the source is not
 public yet and promises no date. The founders form posts to mezze.sh's own `/api/contact`, the same handler and the

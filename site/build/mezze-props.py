@@ -44,8 +44,9 @@ def holder(name):
     E = bpy.data.objects.new(name, None); sc.collection.objects.link(E); return E
 
 # The robot's pairings of rim and food: Ana's agents, Leo's agents, sessions, work items, events, mail.
-RIMS = {"bravas": SAPH, "toast": EMER, "grapes": SAFF, "cheese": AMET, "prawns": TEAL, "olives": RUBY}
-steel = mat("steel", "#C7D2D8", .1, spec=1.0)
+RIMS = {"bravas": SAPH, "toast": EMER, "grapes": SAFF, "cheese": AMET, "prawns": TEAL, "olives": RUBY,
+        "hummus": CORAL, "dolmas": "#A8552E"}  # the two the robot does not carry: a pimento rim and a cinnamon rim
+steel = mat("steel", "#D3CBBB", .6)  # matte warm pewter
 
 PROPS = {}  # name -> (objects, anchors)
 def prop(name, build):
@@ -121,7 +122,7 @@ def kitchen_pass():
         limb_local(None, (x, 0.15, 2.0), (x, 0.0, 1.75), 0.02, ink)
         spun("shade", [(0.0, 0.32), (0.08, 0.31), (0.2, 0.2), (0.3, 0.02), (0.32, 0.0), (0.3, -0.01), (0.0, 0.18)], terra, 24, (x, 0.0, 1.45))
         uvsphere((x, 0.0, 1.47), 0.11, bulb, (1, 1, .8), None, 12)
-    rbox((0, -0.05, -0.75), (W / 2 - 0.25, 0.42, 0.7), mat("counter", "#F2D9AE", .3, spec=.8), 0.06)
+    rbox((0, -0.05, -0.75), (W / 2 - 0.25, 0.42, 0.7), mat("counter", "#F2D9AE", .7), 0.06)
     box((0, -0.05, -1.48), (W / 2 - 0.2, 0.44, 0.05), terra, bevel=0.03)
     anchors = {"plate%d" % i: Vector((-2.35 + i * 0.94, -0.05, 0.06)) for i in range(6)}
     anchors["labels"] = Vector((0, -0.5, -0.75))
@@ -129,18 +130,18 @@ def kitchen_pass():
 
 def cazuela():
     """The robot's cazuela of olives, from its ground."""
-    terracotta = mat("cazuela", "#D8582E", .35, spec=.6)
+    terracotta = mat("cazuela", "#C9542C", .7)
     R, H = 0.62, 0.2
     cz = spun("bowl", [(0.0, 0.02), (R * .8, 0.02), (R, H), (R * 1.04, H + .02), (R * .94, H + .02), (R * .78, H * .5), (0.0, H * .45)], terracotta, 24)
-    cyl((0, 0, 0.12), 0.5, 0.03, mat("oil", "#E8541E", .1, spec=1.0), 24, False, parent=cz)
+    cyl((0, 0, 0.12), 0.5, 0.03, mat("oil", "#B8431F", .6), 24, False, parent=cz)
     for (x, y) in ((-0.2, 0.1), (0.15, 0.2), (0.2, -0.12), (-0.1, -0.2), (0.0, 0.0)):
         uvsphere((x, y, 0.18), 0.1, olive_g, (1.2, .9, .9), cz, 12)
         sphere((x + .08, y, 0.2), 0.04, red, 1, parent=cz)
 
 def blanket():
     """Potluck's gingham blanket on a round of grass."""
-    cyl((0, 0, -0.03), 2.6, 0.06, mat("grass", "#7DBB45", .6), 48, False)
-    g_r, g_c, g_m = mat("gr", "#E8735F", .7), mat("gc", "#FFF6E3", .75), mat("gm", "#F2A79A", .7)
+    cyl((0, 0, -0.03), 2.6, 0.06, mat("grass", EMER, .7), 48, False)
+    g_r, g_c, g_m = mat("gr", RUBY, .7), mat("gc", "#FFF6E3", .75), mat("gm", "#EBA08A", .7)
     N, S = 10, 0.24
     B = holder("blanket")
     for i in range(N):

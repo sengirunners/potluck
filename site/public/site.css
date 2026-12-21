@@ -352,8 +352,6 @@ pre.cmd .p{color:var(--green);font-weight:700}
 .sengi b{color:var(--ink);font-weight:600}
 .sengi .btn{flex:none}
 
-.cloth{height:28px;margin-top:48px;
-  background:linear-gradient(90deg,rgba(200,64,47,.55) 50%,transparent 50%) 0 0/28px 28px,linear-gradient(rgba(200,64,47,.55) 50%,transparent 50%) 0 0/28px 28px,#FFF3E2}
 footer{padding-top:26px;padding-bottom:40px;display:flex;flex-wrap:wrap;gap:12px 32px;justify-content:space-between;font-size:16px;color:var(--soft)}
 footer nav{display:flex;flex-wrap:wrap;gap:8px 22px}
 
@@ -671,3 +669,139 @@ pre.cmd .ln.mb-cmd-on{background:#E1EDD2}
 .join .hint code{word-break:break-all}
 .invite-note{max-width:560px;margin-top:14px;font-size:16px;color:var(--soft)}
 .invite-note code{word-break:break-all}
+
+/* The family look (Flow), over the picnic, the step pictures and the layout above, which stay as they are. The
+   shared parts (Geist, the palette, buttons, masthead, section cuts, reveals) are in family.css, loaded after this
+   file; these are potluck.sh's own: the tiffin's red, the lawn's green, and the cream and ink tiers. */
+:root{--cream:var(--paper);--card:#FFFDF8}
+body{background:var(--paper)}
+
+/* Hero: bigger, calmer type; "to work" in the tiffin's red gradient. */
+.hero{padding-top:36px;padding-bottom:56px;column-gap:40px}
+.hero h1{font-size:clamp(44px,4.7vw,74px);margin-bottom:26px}
+.hero h1 em{font-style:normal;font-weight:680;background:linear-gradient(100deg,var(--red1),var(--red2) 55%,var(--red3));-webkit-background-clip:text;background-clip:text;color:transparent;padding-right:.04em}
+.lede{font-size:20px;line-height:1.5;max-width:30em}
+.lede strong{font-weight:600}
+.install{background:var(--ink);border:0;border-radius:16px;padding:14px 14px 14px 18px;color:#EDE4D6;box-shadow:0 24px 40px -30px rgba(31,26,20,.9)}
+.install .label{color:#A99D8E;font-size:13px;font-family:var(--mono);letter-spacing:.02em}
+.install code{color:#F4ECDF;font-size:14px}
+.install .line::before{color:#F26A3F;font-family:var(--mono)}
+.install .line.more{-webkit-mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent);mask-image:linear-gradient(90deg,#000 calc(100% - 44px),transparent)}
+.copy{background:#F4ECDF;border:0;color:var(--ink);border-radius:9px;font-family:var(--sans);transition:background-color .3s,transform .5s var(--ease)}
+.copy:hover{background:#fff;transform:translateY(-1px)}
+.fine{font-size:15.5px;line-height:1.55}
+.fine code,.lede code{font-size:13.5px}
+.ctas{gap:10px}
+
+/* The picnic's labels and card, in Geist. */
+.tag{font-family:var(--sans);font-style:normal;font-weight:560;letter-spacing:-.01em;border-radius:9px;border-color:#DCCFB9;transition:transform .5s var(--ease),border-color .3s,background-color .3s,color .3s}
+.tag:hover{transform:translateY(-2px)}
+.tag[aria-pressed="true"],.tag.soon{font-style:normal;border-radius:9px}
+.dish{border-radius:18px;box-shadow:0 30px 50px -34px rgba(31,26,20,.75),0 0 0 1.5px var(--ink);border:0;padding:16px 18px}
+.dish::before{border-color:var(--ink)}
+.dish .kicker{font-family:var(--mono);font-size:12px;letter-spacing:.02em}
+.dish h2{font-size:25px!important;letter-spacing:-.035em!important}
+.dish .sub{font-style:normal}
+.dish .now{background:#F4ECDF;border-radius:10px}
+.dish.swap > *{transition:opacity .35s var(--ease),transform .5s var(--ease)}
+.dish.swap.out > *:not(.pool){opacity:0;transform:translateY(6px)}
+.turn button{background:var(--paper);transition:transform .5s var(--ease),background-color .3s}
+.turn button:hover{transform:translateY(-2px);background:#fff}
+
+/* The coding-agent prompt, as the first red tier under the tiffin's cut. */
+.prompt{padding-top:28px;padding-bottom:40px}
+.prompt>h2{font-size:clamp(34px,4vw,60px)!important;line-height:1!important;margin-bottom:14px;color:var(--paper)}
+.prompt>p{color:var(--paper);font-size:19px}
+.prompt .btn.solid{background:var(--paper);color:var(--ink);border-color:var(--paper)}
+.prompt .btn.solid:hover{background:#fff;color:var(--ink)}
+.prompt summary{color:var(--paper);font-weight:550}
+.prompt pre{background:rgba(31,26,20,.86);color:#F4ECDF;border:0;border-radius:14px}
+.prompt .more{color:var(--paper)}
+.prompt .more a,.prompt .more a:hover{color:var(--paper)}
+
+/* Blocks: big headings, generous space. */
+section.block{padding-top:72px;padding-bottom:56px}
+.block h2.big{font-size:clamp(40px,5vw,76px)!important;line-height:.98!important;margin-bottom:18px}
+.block .intro{font-size:20px;line-height:1.5}
+.step{font-family:var(--mono);font-size:12.5px;letter-spacing:.08em;color:var(--red2)}
+.beat{gap:64px;padding:24px 0}
+.beat h3{font-size:clamp(26px,2.4vw,36px);letter-spacing:-.035em;margin-bottom:10px}
+.beat p{font-size:17.5px}
+pre.cmd{background:var(--ink);color:#EDE4D6;border-radius:12px;padding:14px 16px;font-size:13.5px}
+pre.cmd .p{color:#F26A3F}
+pre.cmd .c{color:#9A8D7E}
+pre.cmd .ln.mb-cmd-on{background:rgba(242,106,63,.22)}
+
+/* Uses: the two gingham blankets stay; they sit on the cream tier. */
+#uses{padding-top:40px;padding-bottom:64px}
+.use .kind{font-family:var(--mono);font-size:12.5px;letter-spacing:.08em;color:var(--red2)}
+.use h3{font-size:clamp(23px,2vw,30px);letter-spacing:-.03em}
+.use{transition:transform .9s var(--ease),box-shadow .9s var(--ease)}
+.use:hover{box-shadow:0 0 0 5px #FFF3E2,0 0 0 6px rgba(var(--gc),.35),0 34px 50px -26px rgba(40,60,20,.6),0 3px 6px rgba(40,60,20,.12)}
+.guides{font-size:16px;margin-top:28px}
+
+/* The savings band: the lawn's green as one gradient, between two cuts. */
+.band{margin-top:0;background:var(--lawn);border:0;color:var(--paper);padding-top:40px;padding-bottom:48px}
+.band h2{font-size:clamp(36px,4.2vw,64px)!important;line-height:1!important;color:var(--paper)}
+.band label,.band .src{color:var(--paper)}
+.band .src a,.band .src a:hover{color:var(--paper)}
+.band input[type=range]{accent-color:#F26A3F}
+.totals li{background:var(--paper);border:0;border-radius:16px;color:var(--ink);transition:transform .7s var(--ease)}
+.totals li:hover{transform:translateY(-3px)}
+.totals li span{font-size:17px}
+.totals b{font-size:clamp(36px,4vw,60px);letter-spacing:-.05em;font-weight:660}
+.totals li.you{background:var(--ink);color:var(--paper)}
+.totals li.you b{color:#B6E08C}
+
+/* Sengi's note, with Sengi's tail swoosh drawn across it. */
+.sengi{margin-top:0;padding-top:96px;padding-bottom:24px;position:relative}
+.sengi .swoosh{position:absolute;left:var(--gutter);right:var(--gutter);top:0;width:calc(100% - 2 * var(--gutter));height:80px;pointer-events:none;z-index:0}
+.sengi .swoosh path{fill:none;stroke:url(#sg-blue);stroke-width:7;stroke-linecap:round;stroke-dasharray:1;stroke-dashoffset:var(--draw,0);vector-effect:non-scaling-stroke}
+.sengi p,.sengi .btn{position:relative;z-index:1}
+.sengi b{font-weight:640}
+
+/* House rules: the quilt border gives way to calm space and the tiffin's red. */
+#rules{padding-top:72px}
+.quilt{border:0;background:transparent;box-shadow:none;max-width:1100px;padding:0}
+.quilt::before{display:none}
+.quilt h2{font-style:normal;font-size:clamp(40px,5vw,76px)!important;line-height:1!important}
+.quilt .intro{font-size:18px}
+.rules{gap:40px 64px;margin-top:40px}
+.rules li{padding-left:76px;transition:transform .8s var(--ease)}
+.rules li::before{font-style:normal;font-size:64px;font-weight:660;letter-spacing:-.06em;top:-10px;background:linear-gradient(120deg,var(--red1),var(--red2) 55%,var(--red3));-webkit-background-clip:text;background-clip:text;color:transparent}
+.rules li:hover{transform:translateX(4px)}
+.rules h3{font-size:22px}
+.quilt .note{border-top:1px solid var(--line)}
+
+/* Talk to us and Mezze's recipe card, on the cream tier. */
+#founders{padding-top:40px;padding-bottom:56px}
+.founders{background:var(--paper);background-image:none;border-radius:24px;padding:32px 34px}
+.founders h2{font-size:clamp(30px,3vw,44px)!important;line-height:1.02!important}
+.talk input,.talk select,.talk textarea{font-family:var(--sans);border-radius:12px}
+.recipe{background:var(--paper);border:0;border-radius:24px;box-shadow:none;background-image:none;padding:28px 30px;transition:transform .9s var(--ease)}
+.recipe:hover{transform:translateY(-4px)}
+.recipe h2{font-size:34px!important}
+.stamp{font-family:var(--mono);letter-spacing:.04em;border-radius:8px;color:#4d6a24;border-color:#4d6a24}
+.recipe .body{grid-template-columns:minmax(0,1fr) 110px}
+.recipe p{line-height:1.55}
+.recipe svg.recipe-olive{width:110px;height:110px;transform:rotate(-8deg);transition:transform 1s var(--ease)}
+.recipe:hover svg.recipe-olive{transform:rotate(4deg) translateY(-4px)}
+.recipe .o-body{transition:transform 1s var(--ease)}
+.recipe:hover .o-body{transform:translate(-8px,9px)}
+
+/* Footer: ink, under the last cut, with the tiffin, whose lid lifts as you reach the end of the page. */
+footer.wrap{background:var(--ink);color:#BDB1A2;padding:20px var(--gutter) 56px;align-items:center;max-width:none;margin:0}
+footer a{color:#F4ECDF}
+footer .foot-mark{width:52px;height:52px;flex:none;margin-right:-12px}
+
+@media (max-width:1020px){.hero{padding-bottom:32px}}
+@media (max-width:760px){
+  .hero h1{font-size:46px}
+  .rules li{padding-left:58px}.rules li::before{font-size:48px}
+  .prompt>h2,.block h2.big,.quilt h2,.band h2{font-size:38px!important}
+}
+footer:has(.foot-mark){display:grid;grid-template-columns:auto minmax(0,1fr);column-gap:20px;row-gap:6px;justify-content:start}
+/* The short pages (thanks, join): the footer sits at the foot of the window. */
+body:has(> main.sent){min-height:100vh;display:flex;flex-direction:column}
+body:has(> main.sent) > main{flex:1}
+footer .foot-mark{grid-row:1 / span 2;margin:0}

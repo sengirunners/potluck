@@ -1391,6 +1391,7 @@ func (s *Service) Sweep(ctx context.Context) {
 	s.sweepOrphans(ctx, cl, held)
 	s.forgetBusy()
 	s.checkRepos(ctx, cl)
+	s.finishJobGrants(ctx)
 	if !s.conf().AllowForkPRs { // a retire dropped after its tries is queued again
 		s.retireOpen(ctx, "", retireOff)
 	}

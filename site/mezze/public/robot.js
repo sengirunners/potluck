@@ -217,53 +217,66 @@ function program(gl, vs, fs) {
   return p;
 }
 
-// Lit like the picture: a warm sun, a cool fill, a cream sky; flat facets on the robot, gloss on the jewel colours.
+// Lit like the family's marks (the Mezze olive, the Potluck tiffin): matte, one smooth warm gradient per form, dark on
+// the side away from the sun and bright towards it, and a fine dark speckle on the shade side that thins out by the
+// middle. The speckle is fixed to the model (vo, its rest position) so it turns with a plate instead of swimming over
+// it; SPK is a dot's cell in world units and PX a device pixel in world units, for the dots' soft edge.
 const VS = `attribute vec3 p; attribute vec3 n; attribute vec4 c;
 uniform mat4 M, VP; uniform vec3 C; uniform float S;
-varying vec3 vn; varying vec4 vc; varying float vz;
-void main(){ vec4 w = M * vec4(C + p * S, 1.0); vn = mat3(M) * n; vc = c; vz = w.z; gl_Position = VP * w; }`;
-// The robot's light, also used to draw the lower page's props (build/mezze-props.mjs), so they light the same.
-export const FS = `precision mediump float;
-varying vec3 vn; varying vec4 vc;
-uniform vec3 L, F, V, LC, FC, SKY;
+varying vec3 vn; varying vec4 vc; varying float vz; varying vec3 vo;
+void main(){ vec3 r = C + p * S; vec4 w = M * vec4(r, 1.0); vn = mat3(M) * n; vc = c; vz = w.z; vo = r; gl_Position = VP * w; }`;
+const MATTE = `#ifdef GL_FRAGMENT_PRECISION_HIGH
+precision highp float;
+#else
+precision mediump float;
+#endif
+varying vec3 vn; varying vec4 vc; varying vec3 vo;
+uniform vec3 L, F, V; uniform float SPK, PX;
 vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
+float hash(vec3 p){ p = fract(p * vec3(0.1031, 0.1030, 0.0973)); p += dot(p, p.yxz + 33.33); return fract((p.x + p.y) * p.z); }
+float speck(float dens){
+  vec3 q = vo / SPK, c = floor(q), f = q - c;
+  float h = hash(c);
+  if (hash(c + 71.0) > dens) return 0.0;
+  vec3 at = 0.3 + 0.4 * vec3(h, hash(c + 17.0), hash(c + 41.0));
+  float r = mix(0.16, 0.3, fract(h * 7.31)), aa = PX / SPK * 0.75;
+  return 1.0 - smoothstep(r - aa, r + aa, length(f - at));
+}
+// t: 0 in full shade, 1 full in the sun.
+float side(vec3 N){ return smoothstep(-0.4, 0.95, dot(N, L) * 0.82 + dot(N, F) * 0.18); }
+vec3 matte(vec3 base, vec3 N, float t, float rough){
+  vec3 dark = base * vec3(0.36, 0.3, 0.3) + vec3(0.012, 0.006, 0.004);
+  vec3 lite = min(base * vec3(1.3, 1.24, 1.1) + sqrt(base) * vec3(0.05, 0.035, 0.012), vec3(1.0));
+  vec3 col = t < 0.5 ? mix(dark, base, smoothstep(0.0, 0.5, t)) : mix(base, lite, smoothstep(0.5, 1.0, t));
+  // The olive's crescent: one crisp, lighter shape towards the sun on the small round forms, never a white gloss.
+  float hl = rough < 0.3 ? smoothstep(0.86, 0.885, dot(N, normalize(L + V * 0.6))) : 0.0;
+  col = mix(col, min(lite * 1.12 + 0.03, vec3(1.0)), hl * 0.75);
+  float s = speck(1.0 - smoothstep(0.08, 0.5, t));
+  return mix(col, dark * 0.55, s * 0.6);
+}`;
+// The props' light (build/mezze-props.mjs draws the lower page's props with it, and scenes.js its turning plates).
+export const FS = MATTE + `
 void main(){
   vec3 base = lin(vc.rgb);
   if (vc.a > 0.995) { gl_FragColor = vec4(pow(min(base * 0.55 + 0.55, 1.0), vec3(1.0 / 2.2)), 1.0); return; }
-  float rough = clamp(vc.a * 255.0 / 200.0, 0.05, 1.0);
+  float rough = vc.a * 255.0 / 200.0;
   vec3 N = normalize(vn);
-  float d = max(dot(N, L), 0.0);
-  vec3 amb = mix(vec3(0.62, 0.52, 0.42), SKY, N.z * 0.5 + 0.5) * 0.55;
-  vec3 col = base * (amb + d * LC * 1.05 + max(dot(N, F), 0.0) * FC * 0.35);
-  vec3 H = normalize(L + V);
-  float sp = pow(max(dot(N, H), 0.0), mix(90.0, 6.0, rough)) * (1.0 - rough) * 0.75;
-  col += sp * LC + pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.08;
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  gl_FragColor = vec4(pow(clamp(matte(base, N, side(N), rough), 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;
-// The robot's own finish on the same light: a softer terminator (light wraps a little round its shells, as round
-// glazed ceramic), a warm rim from behind that picks out its edges, a gentle tone curve so the cream keeps its shape
-// instead of clipping to white, a touch of shade near the ground, and G, a glow each part can turn up (the chest
-// light's slow pulse, the eyes when startled). The props keep FS.
-const RFS = `precision mediump float;
-varying vec3 vn; varying vec4 vc; varying float vz;
-uniform vec3 L, F, V, LC, FC, SKY, RL, RC; uniform float G;
-vec3 lin(vec3 c){ return pow(c, vec3(2.2)); }
+// The robot's own finish on the same light: a touch of shade near the ground, and G, a glow each part can turn up
+// (the chest light's slow pulse, the eyes when startled). The props keep FS.
+const RFS = MATTE + `
+varying float vz; uniform float G;
 void main(){
   vec3 base = lin(vc.rgb);
   if (vc.a > 0.995) { gl_FragColor = vec4(pow(min(base * (1.25 + G * 2.0) + 0.06 + G * 0.2, 1.0), vec3(1.0 / 2.2)), 1.0); return; }
-  float rough = clamp(vc.a * 255.0 / 200.0, 0.05, 1.0);
+  float rough = vc.a * 255.0 / 200.0;
   vec3 N = normalize(vn);
-  float d = max((dot(N, L) + 0.3) / 1.3, 0.0);
-  vec3 amb = mix(vec3(0.6, 0.47, 0.38), SKY, N.z * 0.5 + 0.5) * 0.5;
-  float ao = mix(0.78, 1.0, smoothstep(0.0, 0.9, vz));
-  vec3 col = base * (amb * ao + d * d * LC * 1.1 + max(dot(N, F), 0.0) * FC * 0.32);
-  vec3 H = normalize(L + V);
-  float sp = pow(max(dot(N, H), 0.0), mix(110.0, 8.0, rough)) * (1.0 - rough) * 0.85;
-  float fr = pow(1.0 - max(dot(N, V), 0.0), 3.0);
-  col += sp * LC + fr * (0.05 + 0.5 * max(dot(N, RL), 0.0)) * RC * (0.6 + 0.4 * (1.0 - rough));
-  col = col * 1.08 / (1.0 + max(col - 0.75, 0.0) * 0.7);
-  gl_FragColor = vec4(pow(clamp(col, 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
+  float t = side(N) * mix(0.8, 1.0, smoothstep(0.0, 0.9, vz));
+  gl_FragColor = vec4(pow(clamp(matte(base, N, t, rough), 0.0, 1.0), vec3(1.0 / 2.2)), 1.0);
 }`;
+// The robot's speckle cell in world units: its dots about as big on screen as the lower page's (SPECK in plates.js).
+export const ROBOT_SPECK = 0.05;
 // Soft shadows on the ground: an ellipse each, under the foot, the cazuela and the napkin.
 const SVS = `attribute vec2 q; uniform mat4 VP; uniform vec4 E; varying vec2 u;
 void main(){ u = q; gl_Position = VP * vec4(E.xy + q * E.zw, 0.0, 1.0); }`;
@@ -458,7 +471,7 @@ function run(gl, canvas, model) {
   }
 
   // ---------- drawing ----------
-  const U = Object.fromEntries(["M", "VP", "C", "S", "L", "F", "V", "LC", "FC", "SKY", "RL", "RC", "G"].map((n) => [n, loc(prog, n)]));
+  const U = Object.fromEntries(["M", "VP", "C", "S", "L", "F", "V", "SPK", "PX", "G"].map((n) => [n, loc(prog, n)]));
   const SU = { VP: loc(sprog, "VP"), E: loc(sprog, "E"), A: loc(sprog, "A") };
   const sq = gl.getAttribLocation(sprog, "q");
   // The canvas's window and size, measured only when the figure changes size (a ResizeObserver), never in a frame.
@@ -514,11 +527,8 @@ function run(gl, canvas, model) {
     gl.uniform3fv(U.L, lights.sun);
     gl.uniform3fv(U.F, lights.fill);
     gl.uniform3fv(U.V, toCam);
-    gl.uniform3fv(U.LC, lights.sunColor);
-    gl.uniform3fv(U.FC, lights.fillColor);
-    gl.uniform3fv(U.SKY, lights.sky);
-    gl.uniform3fv(U.RL, lights.rim || lights.fill);
-    gl.uniform3fv(U.RC, lights.rimColor || [0, 0, 0]);
+    gl.uniform1f(U.SPK, ROBOT_SPECK);
+    gl.uniform1f(U.PX, (win[3] - win[2]) / canvas.height);
     for (const k of Object.values(attr)) gl.enableVertexAttribArray(k);
     for (const p of parts) {
       gl.uniformMatrix4fv(U.M, false, p.m);
@@ -658,7 +668,9 @@ function run(gl, canvas, model) {
   const seen = new IntersectionObserver((es) => { visible = es[0].isIntersecting; go(); });
   seen.observe(stage);
   document.addEventListener("visibilitychange", go, on);
-  // Take it all down: the picture comes back, and nothing of the robot is left running or held.
+  // Take it all down: the picture comes back, and nothing of the robot is left running or held. The picture is back at
+  // once under the last frame, which fades out over it (site.css), so a plate that had turned dissolves to the
+  // picture's pose instead of jumping to it.
   function teardown() {
     if (gone) return;
     gone = true;
@@ -668,15 +680,18 @@ function run(gl, canvas, model) {
     sizes.disconnect();
     stage.classList.remove("live");
     stage.removeAttribute("title");
-    for (const tag of tags) tag.style.transform = "";
-    if (!gl.isContextLost()) {
-      for (const p of parts) for (const b of Object.values(p.gl)) gl.deleteBuffer(b);
-      gl.deleteBuffer(quad);
-      gl.deleteProgram(prog);
-      gl.deleteProgram(sprog);
-    }
-    canvas.remove();
+    for (const tag of tags) { tag.style.transition = `transform ${POSTER_FADE}s`; tag.style.transform = ""; }
     stop = null;
+    setTimeout(() => {
+      for (const tag of tags) tag.style.transition = "";
+      if (!gl.isContextLost()) {
+        for (const p of parts) for (const b of Object.values(p.gl)) gl.deleteBuffer(b);
+        gl.deleteBuffer(quad);
+        gl.deleteProgram(prog);
+        gl.deleteProgram(sprog);
+      }
+      canvas.remove();
+    }, (POSTER_FADE + 0.05) * 1000);
   }
   canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); teardown(); }, on);
   go();

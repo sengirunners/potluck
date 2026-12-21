@@ -27,33 +27,28 @@ import (
 
 // updateConf applies fn to config.json as it is on disk now (other modules
 // write it, and a person may have edited it since the daemon started) and
-// saves it; the daemon then serves the runners block that was saved. Nothing
-// changes in memory when the save fails.
+// saves it (config.Update: the read, fn and save are one step under the
+// process's config write lock); the daemon then serves the runners block
+// that was saved. Nothing changes in memory when the save fails.
 //
-// saveMu makes the read, fn and save one step; cfgMu is held only to swap the
-// saved block in. fn and the retire below write registry.db, and a removal
-// hook (refuseRemove) reads conf inside its registry.db transaction: holding
-// cfgMu across those writes would make each wait for the other until
-// SQLite's busy limit fails one.
+// saveMu keeps one updateConf at a time, so the blocks are swapped in in the
+// order they were saved. cfgMu is held only to swap the saved block in. fn and the retire below
+// write registry.db, and a removal hook (refuseRemove) reads conf inside its
+// registry.db transaction: holding cfgMu across those writes would make each
+// wait for the other until SQLite's busy limit fails one.
 func (s *Service) updateConf(fn func(*config.File) error) error {
 	s.saveMu.Lock()
 	defer s.saveMu.Unlock()
-	fresh, err := config.LoadFrom(s.d.Config.Home)
+	fresh, err := config.Update(s.d.Config.Home, fn)
 	if err != nil {
-		return err
-	}
-	if err := fn(&fresh.File); err != nil {
-		return err
-	}
-	if err := fresh.Save(); err != nil {
 		return err
 	}
 	// The cached App client is keyed by its config: a new App rebuilds it.
 	s.cfgMu.Lock()
 	was := s.d.Config.File.Runners.AllowForkPRs
-	s.d.Config.File.Runners = fresh.File.Runners
+	s.d.Config.File.Runners = fresh.Runners
 	s.cfgMu.Unlock()
-	if was && !fresh.File.Runners.AllowForkPRs { // switched off by hand, served from this save on
+	if was && !fresh.Runners.AllowForkPRs { // switched off by hand, served from this save on
 		s.retireOpen(context.Background(), "", retireOff)
 	}
 	return nil

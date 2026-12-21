@@ -743,9 +743,25 @@ Who edits them:
 - `GET /v0/secret_grants` lists the defaults and the rows in the areas the caller may operate in (a guest gets
   `403`); `POST /v0/secret_grants`, `DELETE /v0/secret_grants/{id}`, `POST /v0/secret_grants/default {"on"}`. A
   member's machine forwards them to the pool's machine.
-- CLI: `potluck secrets grant add --name NAME (--identity NAME | --role member|owner) [--area] [--target]
-  [--max-bytes] [--scope]`, `potluck secrets grant ls`, `potluck secrets grant rm <id>`, `potluck secrets grant
-  default on|off`.
+- A job grant is ensured, not added twice. Adding one when a row of the same area, kind, name and job exists (the
+  job's `repo` compared in any case, `workflow` and `ref` exactly) answers that row, with `"existing": true`, and
+  adds nothing and writes no event, when the rest is the same: `events` and `scopes` as sets, `ceiling` as the same
+  JSON value (key order aside), `host_class`, and `targets` as a set, each compared after the add's defaults are
+  filled in. Every row of that job must be the same: when any of them differs (an older duplicate too, or a row
+  that names a role or identity besides the job, which counts as corrupt) the add is refused (`409`, `conflict`)
+  naming that row and what differs; an admin removes it first, or asks for it as it is. Ceilings compare as
+  written: numbers exactly (no float rounding), and a ceiling with a key twice is the same as nothing. The look and the insert are one transaction. Any
+  other grant (to an identity or a role) is added every time, as before: two identical adds are two rows. The
+  route stays sent once from a member's machine (`teamlink.Once`): a repeat of a job grant would be harmless, a
+  repeat of any other add would not, and the hedge is per route. Other modules on the pool's machine add grants
+  through the same code (`grants.From(d).Add`, and `Plan`, which answers `already`, `would add` or the same
+  refusal without writing), under the same admin rule.
+- CLI: `potluck secrets grant add --name NAME (--identity NAME | --role member|owner | --job-repo owner/name
+  --job-workflow .github/workflows/F.yml --job-ref refs/heads/BRANCH [--job-event E]...) [--area] [--target]
+  [--max-bytes] [--ceiling JSON] [--scope] [--kind]`, `potluck secrets grant ls`, `potluck secrets grant rm <id>`,
+  `potluck secrets grant default on|off`. A job grant needs all three of `--job-repo`, `--job-workflow` and
+  `--job-ref` (no ref is assumed) and no `--identity` or `--role`; `--job-event` repeats (default push and
+  schedule). An add prints `added <grant>`, or `already <grant>` for a job grant that was there.
 
 The ledger and the grant table live on the pool's machine and stay there. `secret.*` and `secret_grant.*` events
 are never copied to a member's replica nor put in a project's export, whatever an older row's stored audience says
@@ -2206,7 +2222,8 @@ Their callers are the runner broker's job grants (below) and identities asking t
   loopback address), or `"use": "runners.github"` for the runner broker's App, with those three left unset.
 - `private_key` is a secret reference (`file:`, `keychain:`, `env:`), never the key: an inline key, or anything
   that is not a reference, is refused. The key is read when the issuer starts: rotating it takes a daemon restart.
-- `ceiling` is the most the issuer ever mints (the operator's bound); with no rule it mints nothing. Who may ask
+- `ceiling` is the most the issuer ever mints (the operator's bound); with no rule it mints nothing. It is read
+  when the daemon starts, except a potluck issuer's job rules edited through the daemon ("Job rules, edited live"). Who may ask
   for what is a grant's ceiling, checked by the grants check; both must allow a token.
 - A rule is a repository (`owner/name`, or `owner/*` for every repository of the owner) and the most each
   permission may be (`read` or `write`). A request must fit inside one rule: permissions are never added up across
@@ -2349,7 +2366,8 @@ and its token acts on `oncall` area `ci`, as `ci`, which must hold `member` ther
 - A job's token is not revoked when the authority stops (an upgrade, a restart, a crash): it authenticates only
   against this authority's tokens table, so while the authority is down it serves nothing. The next start holds the
   box's newest one again if its assignment stands (same box, name and job), its box still lives and it has more than
-  a minute left; the box keeps that working token across the restart, and the first tick renews it, asking every
+  a minute left; the box keeps that working token across the restart (and `potluck` in the box waits for the
+  authority meanwhile: "Calling the authority from a box"), and the first tick renews it, asking every
   check again (class, swap, the job still holding its box, the rule and identity, the grant). A refusal ends it,
   revoked by its hash, as does every way a box ends (a box or grant that ends before the start has held it again
   revokes it by its hash then); a check that cannot answer is tried again each minute, the old
@@ -2368,6 +2386,43 @@ and its token acts on `oncall` area `ci`, as `ci`, which must hold `member` ther
 - With no tunnel URL (`tunnel.url`) a box could not reach the authority, so nothing is minted: the request is
   refused naming it.
 
+### Job rules, edited live
+
+A potluck issuer's job-only rules (rules naming `repo` and `workflows`) can be added and removed while the daemon
+runs; the change is saved to `config.json` and served from the next check on, with no restart. Everything else of
+the section (`kind`, `as`, rules without `workflows`, a `github-app` issuer) is read when the daemon starts. Go code
+uses `issuers.JobRules(d)` (nil when no potluck issuer runs here): `Plan`, `Ensure`, `Remove`; the routes are its
+door.
+
+- `GET /v0/secret_issuers/potluck/rules` (local): `{"issuer": "pool", "rules": [...]}`, the job rules served now.
+- `POST /v0/secret_issuers/potluck/rules` (local): `{"rule": {"project": "oncall", "area": "", "role": "member",
+  "repo": "acme/app", "workflows": [".github/workflows/lander.yml"], "events": ["push"]}, "dry_run": false}` answers
+  `{"state": "added", "rule": {...}}`; `already` when the same rule is there (the file is not rewritten); with
+  `dry_run`, `already` or `would add` and nothing changes.
+- `DELETE /v0/secret_issuers/potluck/rules` (local): `{"repo": "acme/app", "workflows": [...]}` takes those workflows
+  out of the repository's job rules (a rule left with none goes) and answers `removed`, or `absent` when no job rule
+  of the repository names any of them. Every token held for a job of that repository is then renewed at the next
+  tick (within a minute), asking its whole check again: one no rule serves any more is revoked.
+- Who: this machine's owner on its socket (never a token, the tailnet or a tunnel), and an owner of the rule's
+  project (a session capped to another project is refused). A removal needs an owner of each changed rule's project.
+- What may be added: a job-only rule (a `repo` as `owner/name` and at least one workflow file), role `guest` or
+  `member` (never `owner`), a project that exists here (slug or ULID, kept as given), an area of it or none, events
+  as for any rule. The issuer's `as` identity must already hold that role in that project and area, as a mint checks.
+- Refused: another job rule of the same repository naming one of its workflows (the refusal names that rule:
+  remove it first), and a rule that would let one job match rules of more than one project or area (a rule of the
+  pool project, `runners.pool.project`, without `workflows`, say), which would make that job's token refuse.
+- Each edit reads `config.json` as it is on disk, checks the whole `secrets.issuers` section as the daemon does at
+  start, and saves it (0600, every other key kept; a temp file of its own, synced, then renamed) under the config
+  write lock: a lock in the process that every module writing `config.json` takes, and an flock on
+  `config.json.lock` in the home that a CLI writing it takes too, so a concurrent save never loses it. An edit is
+  refused when the issuer in `config.json` differs from what runs (a hand edit since the daemon started, of `as`, a
+  rule without `workflows` or a job rule; restart it first): an edit serves only what runs plus or minus its own
+  change, never a hand edit early. A refusal changes neither the file nor what is served. Each check of a request
+  reads the rules once, so it sees wholly the old rules or wholly the new; a token whose issue was being checked when
+  a rule was removed is checked again at the next tick, like those already held.
+- Each edit publishes `dev.zm.secret_ceiling.added` or `dev.zm.secret_ceiling.removed` on the rule's project
+  (admin to read): `by`, `issuer` and the `rule`.
+
 ### Calling the authority from a box
 
 A program in a box reaches the pool's machine with the credential file alone: no daemon in the box, no other file,
@@ -2382,11 +2437,22 @@ nothing long-lived. The file (`kit/tunnel` `BoxCredential`) is one JSON object:
   command then talks to that authority, as the token's identity, capped to the token's project, area and role (the
   box's, or a job-only rule's: above). It
   starts no daemon.
+- A job rides out a restart of its authority of up to 90 seconds, so restarting the authority needs no quiet window
+  for the jobs holding a credential. While the authority is down, `potluck` waits for it, with backoff from half a
+  second to 8 seconds and never past the command's own deadline, writing one line to stderr per outage. It sends a
+  request again only when the earlier attempt cannot have run: the connection was never made (refused, reset or
+  timed out while connecting, or a temporary DNS failure; any method); the tunnel answered 502, 503, 504 or
+  520 to 530 itself, unsigned (GET and HEAD only, which change nothing); or the authority's door refused a write
+  before running it (its signed recovery refusal after a start, answered with its challenge each time within the
+  window). A write that may have reached the authority is never sent again. Every attempt is signed and verified
+  anew: an unsigned answer is still refused. Past the window the command fails with the last error, naming the
+  wait. Other clients (a member's daemon, a person's commands) fail at once, as before.
 - Each request is signed with the box's key for the pinned authority, as a member's daemon signs its own (the
   tunnel's signed exchange); only answers the authority's key signed are read. A box has no seal key, so a call
   carrying a secret is refused before it leaves.
 - Code that is not `potluck` uses `tunnel.ReadBoxCredential` and `tunnel.BoxClient`, which answers a
-  `kit/client` client.
+  `kit/client` client. It fails at once while the authority is down unless given `tunnel.RideOutRestarts(window)`
+  (0: `tunnel.DefaultRideOut`, 90 seconds), as `potluck` does; `tunnel.BoxLog` takes the one line per outage.
 - The conformance suite's group `box-authority` checks it from inside a real box (`docs/conformance.md`).
 
 ### Renewal and revocation
@@ -2565,6 +2631,47 @@ box, and nothing is minted before GitHub says the right job holds it.
   `workflow_dispatch` or `repository_dispatch` runs with inputs chosen by whoever dispatches.
 - The broker's App needs `contents: read` for the compare, the tag lookup and the workflow files, and `metadata:
   read` (every App has it) for the rulesets.
+
+### Job grants for a repository
+
+`runners/jobgrant.go`, `potluck runners grant`. One command gives a repository's workflow files their per-run
+Potluck token, the steps above in one place:
+
+```sh
+potluck runners grant acme/app --workflow sync.yml --workflow leads.yml --event schedule --event workflow_dispatch \
+  --project ops [--dry-run]
+```
+
+1. **app**: GitHub says the App's installation is given the repository (`GET /repos/{o}/{r}/installation`). When it
+   is not, the answer is `needs_owner` with the one page that changes it: the installation's settings
+   (`https://github.com/organizations/<owner>/settings/installations/<id>`, a personal account's
+   `https://github.com/settings/installations/<id>`), Repository access. No API call can add a repository to an
+   installation (the user-installations endpoint takes only a GitHub App's user token, never `gh`'s), so a person
+   opens that page; nothing else is asked of them.
+2. **link**: the installation is linked to the pool (else `runners link`).
+3. **connect**: as `runners allow` (a public repository needs `--public`).
+4. **rule**: the potluck issuer's job rule for those files ("Job rules, edited live": saved, served at once, no
+   restart). The token acts in `--project` (default the pool project, in the link's area) with at most `--role`
+   (default member).
+5. **grant**: one `potluck-token` job grant per file in the link's area (`POTLUCK_TOKEN`, scope `box`, host class
+   trusted, ref `refs/heads/<default branch>` as GitHub names it), each an ensure.
+6. **ruleset**: a warning, not a refusal, when the default branch does not need a reviewed pull request (its jobs
+   get no grant until it does).
+
+Each step is an ensure: run again, nothing changes; a different rule or grant already there is refused (409) naming
+it, with nothing written. Applying (`POST /v0/runners/job_grants`) is local: the machine's owner, also an owner of the
+pool project and of the token's project. `--dry-run` (`POST /v0/runners/job_grants/plan`) changes nothing and is
+open to operators of the pool project who can read the token's project, from any machine of it (forwarded to the
+authority); an apply plans every step first, so a refusal the plan finds writes nothing (a change between the plan and
+the apply can leave the earlier steps in place; running it again converges); `runners grant status`
+runs it and exits 0 only when every step is in place, the check a card or script uses.
+
+**Waiting for the owner's click.** An apply that finds the App not given the repository keeps the request
+(`state: waiting`, `GET /v0/runners/job_grants`, `runners grant ls`) and answers the page. Each sweep (5 minutes)
+asks GitHub again; once the repository shows, the steps run as this machine's owner, whose rights are judged again
+then, and the request ends `done` (or `refused`, with why). A request waits at most 7 days (`expired`);
+`runners grant cancel <id>` drops it; `--no-wait` keeps none. Events `dev.zm.runners.job_grant.waiting|done|ended`
+(pool project, admins) record each.
 
 ## How runtarget implements this
 

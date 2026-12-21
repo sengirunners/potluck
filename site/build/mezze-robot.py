@@ -31,8 +31,8 @@ sys.dont_write_bytecode = True
 sys.path.insert(0, HERE)
 from mezze_shapes import *  # the helpers, the palette, the plate and the tapas (build/mezze_shapes.py)
 
-# The live robot's finish, kept here so the props (build/mezze-props.py) keep theirs: the shells are smooth, glazed
-# ceramic rather than facets; limbs are smooth tubes with flat ends; the joints stay faceted, the picture's gems.
+# The live robot's finish, kept here so the props (build/mezze-props.py) keep theirs: the shells are smooth matte
+# ceramic, as the family's marks are; limbs are smooth tubes with flat ends; the joints are smooth balls.
 def shell(loc, r, m, scale=(1, 1, 1)):
     return sphere(loc, r, m, 3, scale, flat=False)
 def tube(a, b, r, m, verts=12):
@@ -41,10 +41,10 @@ def tube(a, b, r, m, verts=12):
     return o
 def rounded(o, segments=3):
     o.modifiers["b"].segments = segments; return o
-glaze = mat("glaze", CREAM, .09, spec=1.0)          # the shells: glossier than the props' cream
-visor = mat("visor", "#1E2B2A", .06, spec=1.0)      # the face: a dark glass screen
-rim_m = mat("rimband", "#2A3A39", .3)               # the screen's bezel
-blush = mat("blush", "#FF8A7A", .3, emit=.6)        # cheeks on the screen
+glaze = mat("glaze", CREAM, .7)                     # the shells: the props' matte cream
+visor = mat("visor", "#2B1F1A", .7)                 # the face: a warm ink screen
+rim_m = mat("rimband", "#4A3A30", .7)               # the screen's bezel
+blush = mat("blush", "#F0866A", .3, emit=.6)        # cheeks on the screen
 
 # Parts: every object made while a part is open belongs to it.
 PARTS = []  # [name, parent, pivot, set of objects, extra]
@@ -95,7 +95,7 @@ bpy.ops.mesh.primitive_torus_add(major_radius=0.7, minor_radius=0.075, major_seg
 t = bpy.context.object; t.scale = (1, 0.78, 1); put(t, terra, False)
 rounded(box((0, 0.5, 2.15), (0.4, 0.14, 0.3), sky, bevel=0.05))
 for dx in (-0.25, 0, 0.25):
-    cyl((dx, 0.5, 2.5), 0.065, 0.2, mat("saff", SAFF, .12, spec=1.0), 8)
+    cyl((dx, 0.5, 2.5), 0.065, 0.2, mat("saff", SAFF, .6), 8)
 RK = [empty("rk%d" % i, (dx, 0.5, 2.55)) for i, dx in enumerate((-0.25, 0, 0.25))]
 SH_L, SH_R = (-0.72, 0, 2.3), (0.72, 0, 2.3)
 EL_L, EL_R = (-1.25, -0.15, 2.55), (1.3, -0.2, 2.65)
@@ -123,7 +123,7 @@ ANT = (-0.36, -0.12, 3.85)
 part("antenna", "head", ANT)
 tube(ANT, (-0.56, -0.12, 4.30), 0.045, stick_m, 8)
 sphere((-0.61, -0.12, 4.40), 0.15, red, 2, flat=False)
-sphere((-0.65, -0.22, 4.45), 0.035, mat("antglint", "#FFE8E0", .1, emit=1), 1)
+sphere((-0.65, -0.22, 4.45), 0.035, mat("antglint", "#F6B39A", .6), 1)
 part("eyes", "head", EYES)
 sphere((-0.3, -0.92, 3.25), 0.15, eye, 2, (1, 0.45, 1))
 sphere((0.3, -0.92, 3.25), 0.15, eye, 2, (1, 0.45, 1))
@@ -154,14 +154,14 @@ PL = [
     ("events", (2.33, 5.4), (24, 8), TEAL, rk[2], "body", "prawns"),
     ("mail", (2.5, 3.9), (26, 10), RUBY, hr, "arm_r", "olives"),
 ]
-knob = mat("knob", "#C48A2C", .4)
+knob = mat("knob", "#9A5E2E", .7)
 plates = []
 for name, (px, pz), (tx, ty), col, start, carrier, food in PL:
     top = Vector((px, -0.05, pz - 0.05))
     part("stick:" + name, carrier, start)
     limb(start, top, 0.034, stick_m, 6)
     sphere(top, 0.055, knob, 1)
-    part("plate:" + name, "stick:" + name, top, {"label": name})
+    part("plate:" + name, "stick:" + name, top, {"label": name, "food": food})
     pl = plate_mesh(col)
     pl.scale = (1.08, 1.08, 1.08)
     pl.location = (px, -0.05, pz)
@@ -172,7 +172,7 @@ for name, (px, pz), (tx, ty), col, start, carrier, food in PL:
 
 # ---------- ground: the cazuela of olives and the striped napkin ----------
 part("ground", None, None)
-terracotta = mat("cazuela", "#D8582E", .35, spec=.6)
+terracotta = mat("cazuela", "#C9542C", .7)
 def bowl(loc, R, H):
     prof = [(0.0, 0.02), (R * .8, 0.02), (R, H), (R * 1.04, H + .02), (R * .94, H + .02), (R * .78, H * .5), (0.0, H * .45)]
     bm = bmesh.new(); vs = [bm.verts.new((r, 0, z)) for r, z in prof]
@@ -185,11 +185,11 @@ def bowl(loc, R, H):
     for p in me.polygons: p.use_smooth = True
     return o
 cz = bowl((1.7, -0.5, 0), 0.62, 0.2)
-cyl((0, 0, 0.12), 0.5, 0.03, mat("oil", "#E8541E", .1, spec=1.0), 24, False, parent=cz)
+cyl((0, 0, 0.12), 0.5, 0.03, mat("oil", "#B8431F", .6), 24, False, parent=cz)
 for (x, y) in ((-0.2, 0.1), (0.15, 0.2), (0.2, -0.12), (-0.1, -0.2), (0.0, 0.0)):
-    uvsphere((x, y, 0.18), 0.1, olive_g, (1.2, .9, .9), cz, 18)
+    uvsphere((x, y, 0.18), 0.1, olive_g, (1.2, .9, .9), cz, 12)
     sphere((x + .08, y, 0.2), 0.04, red, 1, parent=cz)
-nap_r, nap_c = mat("napr", RUBY, .6), mat("napc", "#FFF6E3", .7)
+nap_r, nap_c = mat("napr", RUBY, .7), mat("napc", "#FFF6E3", .7)
 NP = empty("nap", (-1.4, -0.5, 0.02)); NP.rotation_euler = (0, 0, math.radians(18))
 for k in range(11):
     b = box((0, -0.5 + 0.1 * k, 0.0), (0.62, 0.05, 0.012), nap_r if k % 2 == 0 else nap_c, bevel=0.004)
@@ -204,8 +204,10 @@ th = math.radians(72); look = Vector((0, math.sin(th), -math.cos(th)))
 target = Vector((0.1, 0, 2.95))
 cam_m = Matrix.Translation(target - 20 * look) @ Matrix.Rotation(th, 4, "X")
 view = cam_m.inverted()
-sun_dir = (Matrix.Rotation(math.radians(-25), 3, "Z") @ Matrix.Rotation(math.radians(8), 3, "Y") @ Matrix.Rotation(math.radians(68), 3, "X")) @ Vector((0, 0, 1))
-fill_dir = Vector((5, -8, 4)).normalized()
+# The family's light: the sun high and to the right, so every form has its bright side up and right
+# and its shade (where the speckle sits) down and left, as the Potluck tiffin has; a soft fill from the front left.
+sun_dir = Vector((0.66, -0.05, 0.62)).normalized()
+fill_dir = Vector((-0.35, -0.85, 0.35)).normalized()
 rim_dir = Vector((-4, 7, 5)).normalized()  # a warm light from behind, up and to the left: the edges glow
 
 # ---------- write ----------
@@ -258,8 +260,11 @@ for (name, parent, pivot, objs, extra), (vs, ts) in data:
     if name.startswith("plate:"):
         pl = dict(plates)[extra["label"]]
         mw = pl.matrix_world
-        j["plate"] = {"label": extra["label"], "centre": [round(x, 4) for x in mw @ Vector((0, 0, 0.1))],
-                      "axis": [round(x, 4) for x in (mw.to_3x3() @ Vector((0, 0, 1))).normalized()]}
+        # local: the plate's own frame (column-major), so scenes.js can draw this same plate, food and all, upright
+        # and alone as the lower page's props are drawn (build/mezze-props.py builds them at the origin).
+        j["plate"] = {"label": extra["label"], "food": extra["food"], "centre": [round(x, 4) for x in mw @ Vector((0, 0, 0.1))],
+                      "axis": [round(x, 4) for x in (mw.to_3x3() @ Vector((0, 0, 1))).normalized()],
+                      "local": [round(mw[r][c], 6) for c in range(4) for r in range(4)]}
     parts_json.append(j)
 
 header = {"size": [RW, RH], "quant": {"centre": [round(x, 5) for x in centre], "scale": round(scale, 5)},

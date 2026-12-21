@@ -3,11 +3,14 @@ package tunnel_test
 import (
 	"context"
 	"errors"
+	"net"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/client"
@@ -186,5 +189,46 @@ func TestBoxCredentialFile(t *testing.T) {
 	}
 	if _, err := (tunnel.BoxCredential{Token: tok, URL: c.URL, Home: c.Home}).Encode(); err == nil {
 		t.Error("a credential with no key encoded")
+	}
+}
+
+// A box client that rides out restarts reaches an authority that comes
+// back within the window; one without fails at once.
+func TestBoxRidesOutAnAuthorityRestart(t *testing.T) {
+	ctx := context.Background()
+	a := newAuthority(t)
+	cred := a.mint(t, true)
+	addr := a.srv.Listener.Addr().String()
+	a.srv.Close()
+
+	plain, err := tunnel.BoxClient(cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plain.Whoami(ctx); err == nil {
+		t.Fatal("a box client without RideOutRestarts reached a stopped authority")
+	}
+
+	var lines []string
+	c, err := tunnel.BoxClient(cred, tunnel.RideOutRestarts(20*time.Second), tunnel.BoxLog(func(l string) { lines = append(lines, l) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: a.svc.Handler(a.dm.Handler)}
+	t.Cleanup(func() { srv.Close() })
+	time.AfterFunc(700*time.Millisecond, func() {
+		l, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		go srv.Serve(l)
+	})
+	w, err := c.Whoami(ctx)
+	if err != nil || w.Identity.Name != "ci" {
+		t.Fatalf("whoami across the restart: %+v %v", w, err)
+	}
+	if len(lines) != 1 {
+		t.Fatalf("logged %q, want one line", lines)
 	}
 }

@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/authz"
@@ -133,14 +134,51 @@ func ReadBoxCredential(path string) (BoxCredential, error) {
 // request is signed with the box's key for the pinned authority and carries
 // the box's token, and only answers that authority signed are read. It
 // seals nothing (a box has no seal key), so a call that carries a secret is
-// refused before it is sent.
-func BoxClient(c BoxCredential) (*client.Client, error) {
+// refused before it is sent. With RideOutRestarts it waits for an authority
+// that is restarting instead of failing at once.
+func BoxClient(c BoxCredential, opts ...BoxOption) (*client.Client, error) {
 	if err := c.check(); err != nil {
 		return nil, err
 	}
-	cl := client.NewRemote(c.URL, &http.Client{Transport: newTransport(c.Key, c.Home, 0, nil)})
+	var o boxOptions
+	for _, opt := range opts {
+		opt(&o)
+	}
+	tr := newTransport(c.Key, c.Home, 0, nil)
+	if o.ride {
+		tr.ride = newRideOut(o.window, o.logf)
+	}
+	cl := client.NewRemote(c.URL, &http.Client{Transport: tr})
 	cl.Token = c.Token
 	return cl, nil
+}
+
+// BoxOption changes how BoxClient's client calls its authority.
+type BoxOption func(*boxOptions)
+
+type boxOptions struct {
+	ride   bool
+	window time.Duration
+	logf   func(string)
+}
+
+// RideOutRestarts has the client wait for its authority, for up to window
+// (0: DefaultRideOut), when the authority is down for a moment (a restart),
+// with backoff from half a second to 8 seconds, never past the request's
+// context. It sends a request again only when the earlier attempt cannot
+// have run: the connection was never made (any method); the tunnel answered
+// 502, 503, 504 or 52x/530 itself, unsigned (GET and HEAD only); or the
+// authority's door refused a write before running it (its signed recovery
+// refusal, any method). A write that may have reached the authority is
+// never sent again. Every answer is verified as without it.
+func RideOutRestarts(window time.Duration) BoxOption {
+	return func(o *boxOptions) { o.ride, o.window = true, window }
+}
+
+// BoxLog gives the client a line to log once per outage it waits out
+// (RideOutRestarts), never one per attempt.
+func BoxLog(logf func(line string)) BoxOption {
+	return func(o *boxOptions) { o.logf = logf }
 }
 
 // Home is what a box needs to reach this daemon: its tunnel URL and its

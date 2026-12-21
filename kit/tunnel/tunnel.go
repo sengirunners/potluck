@@ -298,23 +298,16 @@ func (s *Service) save(t config.Tunnel) error {
 	return s.update(func(c *config.Tunnel) { *c = t })
 }
 
-// update applies fn to the tunnel block as last saved and saves it, as one
-// step under cfgMu: two at once cannot bring back an older listener or key
-// escrow.
+// update applies fn to the tunnel block as last saved and saves it into
+// config.json as it is on disk now (config.Update), as one step under cfgMu:
+// two at once cannot bring back an older listener or key escrow.
 func (s *Service) update(fn func(*config.Tunnel)) error {
 	s.cfgMu.Lock()
 	defer s.cfgMu.Unlock()
 	t := s.cfg()
 	fn(&t)
-	fresh, err := config.LoadFrom(s.d.Config.Home)
-	if err != nil {
+	if _, err := config.Update(s.d.Config.Home, func(f *config.File) error { f.Tunnel = t; return nil }); err != nil {
 		return err
-	}
-	if fresh.File.Tunnel != t {
-		fresh.File.Tunnel = t
-		if err := fresh.Save(); err != nil {
-			return err
-		}
 	}
 	s.d.Config.File.Tunnel = t
 	s.tcfg.Store(&t)

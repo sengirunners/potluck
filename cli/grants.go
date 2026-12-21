@@ -1,8 +1,8 @@
 package cli
 
 // potluck secrets grant add|ls|rm|default: the pool's secret grants (the
-// policy table on the pool's machine, package grants). A job grant has no
-// flags yet: it is for a minted kind, which no issuer serves yet.
+// policy table on the pool's machine, package grants). A job grant (the
+// --job-* flags) is ensured: adding the same one again answers "already".
 
 import (
 	"encoding/json"
@@ -41,8 +41,9 @@ func (a *app) grantAddCmd() *cobra.Command {
 	var maxBytes int
 	var ceiling string
 	var scopes []string
+	var job computeapi.GrantJob
 	c := &cobra.Command{
-		Use:   "add --name NAME (--identity NAME | --role member|owner) [--area A] [--target T] [--max-bytes N]",
+		Use:   "add --name NAME (--identity NAME | --role member|owner | --job-repo R --job-workflow W --job-ref REF) [--area A] [--target T] [--max-bytes N]",
 		Short: "Add a grant (an admin of its area)",
 		Long: `Adds a grant. --name is the secret's file name in the sandbox
 ([A-Z][A-Z0-9_]{0,63}), or * for any name. --identity names one person or
@@ -51,9 +52,28 @@ sandboxes. --area limits it to one pool area (default: every area, which
 only the pool's owner may grant). --target limits it to shared machine
 sizes, as ` + a.cmd("status") + ` lists them (--on's names). --scope is exec (one
 command, the default) or sandbox (the sandbox's whole life: ` + a.cmd("agent-task") + `
-sends its credential this way).`,
+sends its credential this way).
+
+A job grant is for a GitHub job the runner broker serves, and for a kind an
+issuer on the pool's machine mints (--kind github-token or potluck-token):
+--job-repo owner/name, --job-workflow .github/workflows/<file>.yml and
+--job-ref, the branch's full ref (refs/heads/<name>; required, never
+assumed), with --job-event for each event it allows (default push and
+schedule). It takes the place of --identity and --role. Adding a job grant
+that is there already, exactly as asked, prints "already" and adds nothing;
+one that differs is refused, naming the grant that is there.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			j, err := grantJobFlags(cmd, job)
+			if err != nil {
+				return err
+			}
+			if j != nil {
+				if req.To.Identity != "" || req.To.Role != "" {
+					return fmt.Errorf("a job grant (--job-*) takes no --identity or --role")
+				}
+				req.To.Job = j
+			}
 			cl, err := a.inPool(cmd.Context())
 			if err != nil {
 				return err
@@ -79,11 +99,15 @@ sends its credential this way).`,
 			if a.asJSON() {
 				return a.printJSON(g)
 			}
-			a.say("%s", grantLine(g))
+			a.say("%s", grantAddLine(g))
 			return nil
 		},
 	}
 	f := c.Flags()
+	f.StringVar(&job.Repo, "job-repo", "", "a job grant: the run's repository, owner/name")
+	f.StringVar(&job.Workflow, "job-workflow", "", "a job grant: the run's workflow file, .github/workflows/<file>.yml")
+	f.StringVar(&job.Ref, "job-ref", "", "a job grant: the run's branch, its full ref refs/heads/<name> (required with --job-repo)")
+	f.StringArrayVar(&job.Events, "job-event", nil, "a job grant: an event it allows (repeatable; default push and schedule)")
 	f.StringVar(&req.Name, "name", "", "the secret's file name in the sandbox, or * for any (kind value)")
 	f.StringVar(&req.Kind, "kind", computeapi.SecretKindValue, "value (a secret the sender holds); minted kinds need their issuer")
 	f.StringVar(&req.To.Identity, "identity", "", "who may send it: one identity in the pool")
@@ -173,6 +197,38 @@ func (a *app) grantDefaultCmd() *cobra.Command {
 			return nil
 		},
 	}
+}
+
+// grantJobFlags is the job the --job-* flags name, or nil when none is
+// given. A job needs its repository, workflow and ref, all three: no ref is
+// assumed.
+func grantJobFlags(cmd *cobra.Command, j computeapi.GrantJob) (*computeapi.GrantJob, error) {
+	f := cmd.Flags()
+	any := false
+	for _, n := range []string{"job-repo", "job-workflow", "job-ref", "job-event"} {
+		any = any || f.Changed(n)
+	}
+	if !any {
+		return nil, nil
+	}
+	var missing []string
+	for i, v := range []string{j.Repo, j.Workflow, j.Ref} {
+		if v == "" {
+			missing = append(missing, []string{"--job-repo", "--job-workflow", "--job-ref"}[i])
+		}
+	}
+	if len(missing) > 0 {
+		return nil, fmt.Errorf("a job grant needs --job-repo, --job-workflow and --job-ref (the branch's full ref, refs/heads/<name>); missing %s", strings.Join(missing, ", "))
+	}
+	return &j, nil
+}
+
+// grantAddLine is an add's answer for people: added, or already there.
+func grantAddLine(g computeapi.SecretGrant) string {
+	if g.Existing {
+		return "already " + grantLine(g)
+	}
+	return "added " + grantLine(g)
 }
 
 // grantLine is one grant for people.

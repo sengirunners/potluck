@@ -6,10 +6,10 @@ import { inflateSync, deflateSync } from "node:zlib";
 
 /** The faces the build sets text in; og-assets draws a glyph set for each. */
 export const FACES = [
-  { name: "title-84", weight: 700, size: 84 },
-  { name: "title-70", weight: 700, size: 70 },
-  { name: "title-58", weight: 700, size: 58 },
-  { name: "foot", weight: 400, size: 30 },
+  { name: "title-84", weight: 660, size: 84, track: -0.04 },
+  { name: "title-70", weight: 660, size: 70, track: -0.035 },
+  { name: "title-58", weight: 660, size: 58, track: -0.03 },
+  { name: "foot", weight: 450, size: 28, track: -0.005 },
 ];
 /** The characters a title or address may use. Another one fails the build: add it here and run `npm run og-assets`. */
 export const CHARS = [...Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i)), ..."’‘“”—–·é…"].join("");
@@ -18,8 +18,8 @@ const WIDTH = 1200;
 const HEIGHT = 630;
 const LEFT = 80;
 const MEASURE = 1040; // the widest a line of the title may be
-const INK = [0x1d, 0x26, 0x1d];
-const SOFT = [0x4b, 0x56, 0x48];
+const INK = [0x1f, 0x1a, 0x14];
+const SOFT = [0x5d, 0x55, 0x4b];
 // The title's sizes, largest first, with the most lines each may take; the first that fits is used.
 const FITS = [["title-84", 3], ["title-70", 4], ["title-58", 5]];
 
@@ -196,11 +196,13 @@ export function shareImage({ title, address, where }) {
   const fit = FITS.map(([name, most]) => [face(name), wrap(face(name), title.trim(), MEASURE), most, Number(name.split("-")[1])]).find(([, lines, most]) => lines && lines.length <= most);
   if (!fit) throw new Error(`${where}: the title is too long for a share image (five lines at the smallest size); shorten it`);
   const [f, lines, , size] = fit;
-  const lead = Math.round(size * 1.08);
+  const lead = Math.round(size * 1.04);
   lines.forEach((line, i) => draw(img, f, line, LEFT, 170 + Math.round(size * 0.9) + i * lead, INK));
   const foot = face("foot");
   // Named as Potluck's, so on a page about other software (Tart) it is never read as that software's licence.
   const line = `${address} · Potluck is free and open source (Apache-2.0)`;
-  draw(img, foot, measure(foot, line) <= MEASURE ? line : address, LEFT, 560, SOFT);
+  // A long address that does not fit is cut back to its section (potluck.sh/blog).
+  const short = address.split("/").slice(0, 2).join("/");
+  draw(img, foot, [line, address, short].find((l) => measure(foot, l) <= MEASURE) ?? short, LEFT, 560, SOFT);
   return encodePng(img);
 }

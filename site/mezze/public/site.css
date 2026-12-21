@@ -8,11 +8,11 @@
 :root{
   color-scheme:light;
   --cream:#FBF7EE; --card:#FFFFFF; --line:#E5DCCA;
-  --ink:#1D261D; --soft:#4B5648; --green:#2F6B34; --olive:#7C9A3D;
+  --ink:#1D261D; --soft:#4B5648; --green:#4D6328; --olive:#7C9A3D;
   --mono:ui-monospace,"SF Mono",SFMono-Regular,Menlo,Consolas,monospace;
   --gutter:max(16px,calc((100vw - 1200px) / 2));
   /* The jewel colours of the picture's dot border, one dot each, 36px apart. */
-  --dots:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='252' height='24'%3E%3Ccircle cx='18' cy='12' r='5' fill='%2310A66A'/%3E%3Ccircle cx='54' cy='12' r='5' fill='%232D6CE6'/%3E%3Ccircle cx='90' cy='12' r='5' fill='%23D91C4A'/%3E%3Ccircle cx='126' cy='12' r='5' fill='%238B3FD6'/%3E%3Ccircle cx='162' cy='12' r='5' fill='%23F7B514'/%3E%3Ccircle cx='198' cy='12' r='5' fill='%230DB3AE'/%3E%3Ccircle cx='234' cy='12' r='5' fill='%23FF6A55'/%3E%3C/svg%3E");
+  --dots:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='252' height='24'%3E%3Ccircle cx='18' cy='12' r='5' fill='%238FA338'/%3E%3Ccircle cx='54' cy='12' r='5' fill='%233A2A22'/%3E%3Ccircle cx='90' cy='12' r='5' fill='%23D23A26'/%3E%3Ccircle cx='126' cy='12' r='5' fill='%236E2E3F'/%3E%3Ccircle cx='162' cy='12' r='5' fill='%23E3A630'/%3E%3Ccircle cx='198' cy='12' r='5' fill='%234D6328'/%3E%3Ccircle cx='234' cy='12' r='5' fill='%23E8552B'/%3E%3C/svg%3E");
 }
 *{box-sizing:border-box;margin:0;padding:0}
 html{-webkit-text-size-adjust:100%;scroll-padding-top:16px}
@@ -50,7 +50,7 @@ code,pre{font-family:var(--mono);font-size:.82em}
 .lede code{color:var(--ink)}
 .pills{list-style:none;display:flex;flex-wrap:wrap;gap:10px;margin-bottom:18px}
 .pills li{font-weight:700;font-size:17px;padding:6px 16px;border-radius:999px}
-.p-green{background:#A9C98A}.p-blue{background:#9FC2DA}.p-yellow{background:#F0CB74}
+.p-green{background:#A9C98A}.p-blue{background:#E9BFA4}.p-yellow{background:#F0CB74}
 .fine{font-size:17px;color:var(--soft);max-width:34em}
 .ctas{display:flex;flex-wrap:wrap;gap:12px;margin-top:20px}
 .illustration{width:100%;max-width:520px;justify-self:center}
@@ -73,7 +73,7 @@ code,pre{font-family:var(--mono);font-size:.82em}
   white-space:nowrap;background:#fff;border:1.5px solid var(--ink);border-radius:999px;padding:2px 12px 3px 8px;
   font-size:15px;font-style:italic;font-weight:600;box-shadow:0 6px 14px -8px rgba(92,74,42,.5)}
 i[class^="d"]{display:inline-block;width:11px;height:11px;border-radius:50%;border:1.2px solid var(--ink);flex:none;font-style:normal}
-.d6{background:#FF6A55}.d0{background:#10A66A}.d1{background:#2D6CE6}.d2{background:#D91C4A}.d3{background:#8B3FD6}.d4{background:#F7B514}.d5{background:#0DB3AE}
+.d6{background:#E8552B}.d0{background:#8FA338}.d1{background:#3A2A22}.d2{background:#D23A26}.d3{background:#6E2E3F}.d4{background:#E3A630}.d5{background:#4D6328}
 
 h2{font-size:clamp(28px,3vw,38px);line-height:1.1;letter-spacing:-.02em;margin-bottom:14px}
 h3{font-size:21px;line-height:1.2;margin-bottom:8px;display:flex;align-items:center;gap:9px}
@@ -123,6 +123,8 @@ img.at{display:block;filter:drop-shadow(0 calc(8 * var(--u)) calc(7 * var(--u)) 
 .dish[data-food=grapes]{background-image:url(/img/props/plate-grapes.webp)}
 .dish[data-food=cheese]{background-image:url(/img/props/plate-cheese.webp)}
 .dish[data-food=prawns]{background-image:url(/img/props/plate-prawns.webp)}
+.dish[data-food=hummus]{background-image:url(/img/props/plate-hummus.webp)}
+.dish[data-food=dolmas]{background-image:url(/img/props/plate-dolmas.webp)}
 .dish.grey{filter:saturate(.12) brightness(1.06) drop-shadow(0 calc(7 * var(--u)) calc(6 * var(--u)) rgba(92,74,42,.2))}
 /* Labels, as beside the robot's plates: white pills with a coloured dot, in real text that stays readable. */
 .pill{display:inline-flex;align-items:center;gap:.4em;background:#fff;border:1.5px solid var(--ink);border-radius:999px;
@@ -158,9 +160,9 @@ img.at{display:block;filter:drop-shadow(0 calc(8 * var(--u)) calc(7 * var(--u)) 
 /* The quick start, as a recipe card pinned to the pass. */
 .recipe{padding-top:48px;padding-bottom:64px}
 .card-r{position:relative;background:#FFFDF6;border:1.5px solid var(--ink);border-radius:6px;padding:32px 34px 30px;max-width:980px;margin:0 auto;
-  background-image:linear-gradient(transparent 0 50px,#F2B8B0 50px 51.5px,transparent 51.5px),repeating-linear-gradient(transparent 0 31px,#E2EAF3 31px 32px);
+  background-image:linear-gradient(transparent 0 50px,#F2B8B0 50px 51.5px,transparent 51.5px),repeating-linear-gradient(transparent 0 31px,#EADFCB 31px 32px);
   box-shadow:0 22px 40px -30px rgba(29,38,29,.7);transform:rotate(-.4deg)}
-.card-r:before{content:"";position:absolute;top:-14px;left:50%;width:22px;height:22px;margin-left:-11px;border-radius:50%;background:#D91C4A;border:1.5px solid var(--ink)}
+.card-r:before{content:"";position:absolute;top:-14px;left:50%;width:22px;height:22px;margin-left:-11px;border-radius:50%;background:#D23A26;border:1.5px solid var(--ink)}
 .recipe .need{color:var(--soft);margin:18px 0 14px;max-width:40em}
 .term .c{color:#A8B39E}
 .recipe .after{color:var(--soft);margin-top:16px;max-width:40em}
@@ -181,10 +183,10 @@ img.at{display:block;filter:drop-shadow(0 calc(8 * var(--u)) calc(7 * var(--u)) 
 .screen .ask{font-style:italic;color:var(--soft);font-size:max(9.5px,calc(14 * var(--u)))}
 .screen .qcard{overflow:hidden;background:#fff;border:1.3px solid var(--ink);border-radius:calc(10 * var(--u));padding:calc(10 * var(--u));font-weight:700;line-height:1.2;font-size:max(10.5px,calc(17 * var(--u)))}
 .screen .qcard .mono{display:flex;align-items:center;gap:.4em;font-weight:400;margin-bottom:.5em;font-size:max(8.5px,calc(11.5 * var(--u)))}
-.screen .qcard .mono i{width:.7em;height:.7em;border-radius:50%;background:#8B3FD6;border:1px solid var(--ink)}
+.screen .qcard .mono i{width:.7em;height:.7em;border-radius:50%;background:#6E2E3F;border:1px solid var(--ink)}
 .screen .go{margin-top:auto;position:relative}
-.screen .approve{display:block;text-align:center;background:#10A66A;color:#fff;border:1.5px solid var(--ink);border-radius:999px;padding:.35em 0;font-weight:700;font-size:max(11px,calc(18 * var(--u)))}
-.screen .ripple{position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px;border-radius:50%;border:2px solid #10A66A;opacity:0}
+.screen .approve{display:block;text-align:center;background:#8FA338;color:#fff;border:1.5px solid var(--ink);border-radius:999px;padding:.35em 0;font-weight:700;font-size:max(11px,calc(18 * var(--u)))}
+.screen .ripple{position:absolute;left:50%;top:50%;width:10px;height:10px;margin:-5px;border-radius:50%;border:2px solid #8FA338;opacity:0}
 .screen .thumb{position:absolute;right:8%;top:40%;width:calc(38 * var(--u));height:calc(48 * var(--u));border-radius:50% 50% 45% 45%;background:#E8B48F;border:1.5px solid var(--ink);opacity:0}
 
 
@@ -241,9 +243,8 @@ footer nav{display:flex;gap:18px}
 h2:target{color:var(--green)}
 .term,.cmd{white-space:pre-wrap;overflow-wrap:anywhere;tab-size:2}
 @media (prefers-reduced-motion:no-preference){
-  .btn,.tags a,.logo svg,.masthead nav a{transition:transform .18s ease,background-color .15s,color .15s}
+  .tags a{transition:transform .18s ease,background-color .15s,color .15s}
   .btn:active,.tags a:active{transform:scale(.97)}
-  .logo:is(:hover,:focus-visible) svg{transform:rotate(14deg)}
   @media (hover:hover){
     .btn:hover,.tags a:hover{transform:translateY(-2px)}
   }
@@ -269,3 +270,98 @@ h2:target{color:var(--green)}
   .masthead nav .sec{display:none}
   .ctas .btn{font-size:15px;padding-inline:10px}
 }
+
+/* The family look (Flow), around the robot, the plates and the 3D scenes, which stay as they are. The shared parts
+   (Geist, the palette, buttons, masthead, section cuts, reveals) are in family.css, loaded after this file; these are
+   mezze.sh's own: the olive's green, the cream and ink tiers, the plates carried between scenes and the pick rail. */
+:root{--green:#3f5a1f;--olive:#7C9A3D;--cream:var(--paper);--card:#FFFDF8}
+body{background:var(--paper)}
+
+/* Hero */
+.hero{padding-top:30px;padding-bottom:56px}
+.hero h1{font-size:clamp(44px,4.9vw,78px);margin-bottom:24px}
+.hero h1 em{font-style:normal;font-weight:680;background:linear-gradient(100deg,#2b3b18,#4d6a24 45%,#7a9230 85%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lede{font-size:20px;line-height:1.5}
+.lede code{font-size:.84em}
+.pills li{font-family:var(--mono);font-weight:500;font-size:13.5px;letter-spacing:.01em;padding:7px 13px;border-radius:9px;transition:transform .6s var(--ease)}
+.pills li:hover{transform:translateY(-2px)}
+.fine{font-size:16px}
+.tags a{font-family:var(--sans);font-style:normal;font-weight:560;font-size:14px;letter-spacing:-.01em;border-radius:9px;transition:transform .5s var(--ease),background-color .3s,color .3s}
+#motion{font-family:var(--sans);font-weight:550;font-size:14.5px;color:var(--soft)}
+#motion:hover{color:var(--ink)}
+.stage{transition:transform 1.2s var(--ease)}
+
+/* The big line, on an olive tier between two swoosh cuts. */
+.open{padding-top:40px;padding-bottom:40px}
+.open h2{font-size:clamp(40px,5.6vw,92px)!important;line-height:.96!important;max-width:13em;color:var(--paper)}
+.open p{color:var(--paper);font-size:20px}
+.open code{color:var(--paper);background:rgba(255,255,255,.12);padding:1px 6px;border-radius:6px}
+
+/* Beats: the 3D scenes keep their places; the words around them get Sengi's weight. */
+.beat{gap:72px;padding-top:56px;padding-bottom:56px}
+.beat h2,.house h2,.guests>h2,.recipe h2,.talk-h{font-size:clamp(34px,3.8vw,58px)!important;line-height:1!important;margin-bottom:18px}
+.lead{font-size:21px;line-height:1.42;letter-spacing:-.012em}
+.beat p:not(.lead){font-size:17.5px}
+.beat p code,.house p code,.seat p code{background:var(--cream2);font-size:.84em}
+.cmd{border-radius:12px;font-size:13.5px}
+.cmd b{color:#c3cf59}
+.who{background:var(--cream2);border:0;border-radius:20px;padding:22px 24px}
+.who h3{font-size:20px}
+.art{transition:transform 1.2s var(--ease)}
+.art .scene{transform-style:preserve-3d}
+.pill,.cap{font-family:var(--sans);font-style:normal!important}
+
+/* Plates carried from one scene to the next (site.js). */
+.plate-carrier{position:absolute;z-index:30;pointer-events:none;background:no-repeat 0 0/100% 100%;visibility:hidden;will-change:transform}
+
+/* Guests: the three seats lose their outlines; the plates sit on cream. */
+.guests>.lead{font-size:20px}
+.seats{gap:24px}
+.seat{background:var(--cream2);border:0;border-radius:26px;transition:transform .9s var(--ease),background-color .4s}
+.seat:hover{transform:translateY(-6px);background:#EFE2CB}
+.seat .scene{transition:transform 1s var(--ease)}
+.seat:hover .scene{transform:translateY(-6px) rotate(-4deg)}
+.seat h3{font-size:26px;letter-spacing:-.035em}
+
+/* The quick start: ink, with an olive cut across its corner. */
+.card-r{background:var(--ink);color:#EDE4D6;border:0;border-radius:28px;box-shadow:none;padding:40px 44px 36px;overflow:hidden}
+.card-r:before{display:none}
+.card-r::after{content:"";position:absolute;right:-60px;top:-80px;width:320px;height:200px;border-radius:50%;
+  background:linear-gradient(100deg,#4d6a24,#8a9e33);clip-path:path("M0 140C80 60 200 30 320 40V0H0Z");opacity:.9;pointer-events:none}
+.card-r h2{color:var(--paper)}
+.recipe .need,.recipe .after{color:#BFB4A6}
+.recipe .after code,.recipe .need code{color:#F4ECDF}
+.card-r a,.card-r a:hover{color:var(--paper)}
+.term{background:#120f0b;border-radius:16px}
+
+/* Mezze and Potluck, on the cream tier. */
+.house{padding-top:40px;padding-bottom:40px}
+.house .btn{border-radius:12px}
+
+/* Talk to us. */
+.book{padding-top:48px}
+.res{background:var(--cream2);border:0;border-radius:28px}
+.talk input,.talk select,.talk textarea{font-family:var(--sans);border-radius:12px;background:var(--paper)}
+
+/* Footer: ink, under the last swoosh, with the olive. */
+footer.wrap{background:var(--ink);color:#BDB1A2;align-items:center;padding-top:16px;padding-bottom:56px;margin:0;max-width:none}
+footer.wrap::after,footer.wrap::before{display:none}
+footer a{color:#F4ECDF}
+footer .foot-mark{width:46px;height:46px;flex:none;margin-right:-8px}
+
+/* The olive's pick, as the page's progress line along the left edge (site.js; not on the light page). */
+.pick-rail{position:fixed;left:max(10px,calc((100vw - 1320px) / 2 - 20px));top:18vh;height:64vh;width:24px;z-index:20;pointer-events:none;opacity:0;transition:opacity .8s var(--ease)}
+.pick-rail.on{opacity:1}
+.pick-rail i{position:absolute;left:11px;width:3px;border-radius:2px;top:0;height:100%;transform-origin:top}
+.pick-rail .track{background:var(--line)}
+.pick-rail .fill{background:linear-gradient(#b0683a,#935126);transform:scaleY(var(--p,0))}
+.pick-rail .rail-olive{position:absolute;left:-10px;top:0;width:44px;height:44px;transform:translateY(calc(var(--p,0) * 64vh - 22px)) rotate(-41deg)}
+html:not(.full) .pick-rail{display:none}
+
+@media (max-width:760px){
+  .open h2,.beat h2,.house h2,.guests>h2,.recipe h2,.talk-h{font-size:36px!important}
+  .card-r{padding:28px 22px}
+}
+footer.wrap{justify-content:flex-start;column-gap:20px}
+footer.wrap > span{margin-right:auto}
+footer .foot-mark{margin:0}

@@ -20,6 +20,8 @@ import (
 	"runtime"
 	"slices"
 	"strings"
+	"sync"
+	"syscall"
 	"time"
 )
 
@@ -567,9 +569,91 @@ func HomeDir() (string, error) {
 // EnsureHome creates Home with mode 0700.
 func (c *Config) EnsureHome() error { return os.MkdirAll(c.Home, 0o700) }
 
+// writeMu makes every write of config.json in this process one step at a
+// time: Update's read, change and save, Save, PersistMachine and
+// AddUpdateKey. lockWrite also takes FileConfigLock, so a CLI and the
+// daemon writing one home take turns too.
+var writeMu sync.Mutex
+
+// FileConfigLock is the flock every writer of config.json holds while it
+// reads, changes and saves it (lockWrite).
+const FileConfigLock = "config.json.lock"
+
+// lockWrite takes writeMu and an exclusive flock on home's FileConfigLock,
+// waiting for another process that holds it (an flock: a crashed holder
+// never leaves it held). It creates home (0700) when there is none.
+func lockWrite(home string) (release func(), err error) {
+	writeMu.Lock()
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		writeMu.Unlock()
+		return nil, err
+	}
+	f, err := os.OpenFile(filepath.Join(home, FileConfigLock), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		writeMu.Unlock()
+		return nil, err
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		f.Close()
+		writeMu.Unlock()
+		return nil, err
+	}
+	return func() {
+		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
+		f.Close()
+		writeMu.Unlock()
+	}, nil
+}
+
+// Update applies fn to config.json as it is on disk now and saves it, as one
+// step under the process's config write lock, so two writers (two modules of
+// one daemon) never lose each other's change. It answers the File as saved.
+// When fn errs nothing is written; when fn changes nothing the file is left
+// as it is. The save is Save's: 0600, atomic, keys File does not know kept.
+// Daemon code writes config.json through Update, never by Save on a copy
+// loaded earlier (that would put back what another writer changed since).
+func Update(home string, fn func(*File) error) (File, error) {
+	release, err := lockWrite(home)
+	if err != nil {
+		return File{}, err
+	}
+	defer release()
+	// Only the file matters here: no OS user or host name lookup.
+	c, err := load(home, func() string { return "" }, func() (string, bool) { return "", true })
+	if err != nil {
+		return File{}, err
+	}
+	before, err := json.Marshal(c.File)
+	if err != nil {
+		return File{}, err
+	}
+	if err := fn(&c.File); err != nil {
+		return File{}, err
+	}
+	after, err := json.Marshal(c.File)
+	if err != nil {
+		return File{}, err
+	}
+	if !bytes.Equal(before, after) {
+		if err := c.save(); err != nil {
+			return File{}, err
+		}
+	}
+	return c.File, nil
+}
+
 // Save writes File to config.json (0600), creating Home. Keys File does
 // not know (another zm version's) are kept.
 func (c *Config) Save() error {
+	release, err := lockWrite(c.Home)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return c.save()
+}
+
+func (c *Config) save() error {
 	b, err := json.Marshal(c.File)
 	if err != nil {
 		return err
@@ -783,7 +867,7 @@ func (c *Config) PersistMachine() (note string, warn bool, err error) {
 		return fmt.Sprintf("machine name %q is not stable (%s): not persisted; set %s or the Mac's local hostname (System Settings > General > Sharing)",
 			c.Machine, c.MachineFrom, MachineEnv), true, nil
 	}
-	if err := c.writeKeys(map[string]any{"machine": c.Machine}, nil); err != nil {
+	if err := c.writeKeysLocked(map[string]any{"machine": c.Machine}, nil); err != nil {
 		return "", false, err
 	}
 	c.File.Machine = c.Machine
@@ -797,7 +881,7 @@ func (c *Config) AddUpdateKey(key string) (added bool, err error) {
 		return false, nil
 	}
 	keys := append(slices.Clone(c.File.UpdateKeys), key)
-	if err := c.writeKeys(map[string]any{"update_keys": keys}, nil); err != nil {
+	if err := c.writeKeysLocked(map[string]any{"update_keys": keys}, nil); err != nil {
 		return false, err
 	}
 	c.File.UpdateKeys = keys
@@ -806,7 +890,8 @@ func (c *Config) AddUpdateKey(key string) (added bool, err error) {
 
 // writeKeys rewrites config.json keeping every key it has (an older or
 // newer zm's included): set adds or replaces keys, del removes them. 0600,
-// atomically.
+// atomically: a temp file of its own in Home, synced, renamed over it, and
+// Home synced. lockWrite held.
 func (c *Config) writeKeys(set map[string]any, del []string) error {
 	if err := c.EnsureHome(); err != nil {
 		return err
@@ -837,11 +922,42 @@ func (c *Config) writeKeys(set map[string]any, del []string) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, append(out, '\n'), 0o600); err != nil {
+	tmp, err := os.CreateTemp(c.Home, FileConfig+".*.tmp") // 0600
+	if err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	_, err = tmp.Write(append(out, '\n'))
+	if err == nil {
+		err = tmp.Chmod(0o600)
+	}
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Rename(tmp.Name(), path)
+	}
+	if err != nil {
+		os.Remove(tmp.Name())
+		return err
+	}
+	if dir, err := os.Open(c.Home); err == nil {
+		_ = dir.Sync()
+		dir.Close()
+	}
+	return nil
+}
+
+// writeKeysLocked is writeKeys under lockWrite.
+func (c *Config) writeKeysLocked(set map[string]any, del []string) error {
+	release, err := lockWrite(c.Home)
+	if err != nil {
+		return err
+	}
+	defer release()
+	return c.writeKeys(set, del)
 }
 
 func first(xs ...string) string {

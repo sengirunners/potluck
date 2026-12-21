@@ -37,12 +37,27 @@ type Service struct {
 
 var _ core.Module = (*Service)(nil)
 
+// ServiceName is the grants module's name on core.Deps (New provides it):
+// another module reaches it with From.
+const ServiceName = "grants"
+
+// From is the grants module New made on d, or nil (a daemon wired without
+// it). A module built before it (wiring.Compute builds runners first) calls
+// From when it serves, not when it is built.
+func From(d *core.Deps) *Service {
+	s, _ := d.Service(ServiceName).(*Service)
+	return s
+}
+
 // New returns the grants module. Construct it after teamlink is provided
 // (wiring.NewKit): on a member's machine its routes go to the pool's
 // authority, where the table lives.
 func New(d *core.Deps) *Service {
 	d.AddMigrations(Migrations...)
 	s := &Service{d: d, now: time.Now}
+	if d.Service(ServiceName) == nil { // a test may build it twice on one Deps: the first is the one
+		d.Provide(ServiceName, s)
+	}
 	if link := teamlink.From(d); link != nil {
 		once := func(p, why string) teamlink.RouteRule {
 			return teamlink.RouteRule{Pattern: p, Kind: teamlink.KindWrite, Hedge: teamlink.Once, Why: why}
@@ -166,42 +181,139 @@ func (s *Service) add(r *http.Request) (any, error) {
 	if err := api.DecodeJSON(r, &req); err != nil {
 		return nil, err
 	}
-	t, err := s.d.WriteTarget(ctx, "", authz.Read)
+	g, _, err := s.Add(ctx, core.SubjectOf(ctx), req)
 	if err != nil {
 		return nil, err
 	}
-	sub := core.SubjectOf(ctx)
-	if req.Area != "" { // judged as admin is: a member machine's link may be capped to another area
-		rel, err := s.d.AreaRelation(ctx, sub, t.Project.ID, req.Area)
+	if core.OverTunnel(ctx) {
+		g = withheld(g)
+	}
+	return g, nil
+}
+
+// Add adds the grant req describes for sub, as POST /v0/secret_grants does:
+// in the project ctx resolves (core.WithResolveInput, as a route's request
+// carries it), sub an admin of the grant's area. It is the route's own
+// code, for a module that adds grants itself.
+//
+// A job grant is ensured, not added twice: when a row of the same area,
+// kind, name, repository (any case), workflow and ref exists, Add answers
+// that row with existing true (and Existing set) if everything else is the
+// same (events and scopes as sets, the ceiling as JSON, host class,
+// targets as a set) for every such row, and otherwise refuses with a
+// conflict naming a row that differs and what differs. The look and the insert share one transaction. Any
+// other grant is added every time, as before.
+func (s *Service) Add(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest) (computeapi.SecretGrant, bool, error) {
+	ctx = context.WithValue(ctx, planCeilingKey{}, nil) // an add judges the ceiling as the issuer runs, always
+	project, g, err := s.prepare(ctx, sub, req)
+	if err != nil {
+		return computeapi.SecretGrant{}, false, err
+	}
+	existing := false
+	err = s.edit(ctx, project, func(tx *sql.Tx) error {
+		old, found, err := sameJob(ctx, tx, g)
 		if err != nil {
-			return nil, err
+			return err
 		}
-		if !s.d.Projects.HasArea(t.Project.ID, req.Area) || rel == authz.None {
-			return nil, api.NotFound("area", req.Area)
+		if found {
+			g, existing = old, true
+			return nil
 		}
-	}
-	if ok, err := s.admin(ctx, sub, t.Project.ID, req.Area); err != nil {
-		return nil, err
-	} else if !ok {
-		return nil, api.Errorf(api.CodeForbidden, "only an admin of the area adds a secret grant")
-	}
-	g, err := s.validate(ctx, t.Project.ID, req)
-	if err != nil {
-		return nil, err
-	}
-	g.ID, g.Area = ids.New(), req.Area
-	g.CreatedBy, g.Created = sub.Identity.Name, s.now().UTC().Format(wireTime) // fixed width: text order is time order
-	err = s.edit(ctx, t.Project.ID, func(tx *sql.Tx) error {
+		g.ID = ids.New()
+		g.CreatedBy, g.Created = sub.Identity.Name, s.now().UTC().Format(wireTime) // fixed width: text order is time order
 		if err := insert(ctx, tx, g); err != nil {
 			return err
 		}
 		return reserving(ctx, s.d, tx, g)
-	},
-		func() events.Input { return grantEvent(computeapi.EventSecretGrantAdded, g) })
-	if core.OverTunnel(ctx) {
-		g = withheld(g)
+	}, func() events.Input {
+		if existing {
+			return events.Input{} // nothing changed: no event
+		}
+		return grantEvent(computeapi.EventSecretGrantAdded, g)
+	})
+	if err != nil {
+		return computeapi.SecretGrant{}, false, err
 	}
-	return g, err
+	g.Existing = existing
+	return g, existing, nil
+}
+
+// What Plan answers.
+const (
+	PlanAlready  = "already"   // the job grant is there as asked: Add answers it
+	PlanWouldAdd = "would add" // Add would add a row
+)
+
+// Plan is what Add would do with req for sub, writing nothing: PlanAlready
+// with the existing row, PlanWouldAdd with the row Add would store (no id
+// yet), or Add's error (a conflict for a job grant that differs, a refusal
+// for a caller who is not the area's admin). Add decides again in its own
+// transaction: the table may change in between.
+func (s *Service) Plan(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest) (string, computeapi.SecretGrant, error) {
+	return s.plan(ctx, sub, req)
+}
+
+// PlanCeiling judges a planned grant's ceiling in place of its issuer's own
+// check (a minted kind's): a dry run of a step that adds an issuer rule
+// first asks with that rule counted. Only Plan reads it; Add never does.
+type PlanCeiling func(raw json.RawMessage) (json.RawMessage, error)
+
+type planCeilingKey struct{}
+
+// PlanWith is Plan with the ceiling judged by judge.
+func (s *Service) PlanWith(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest, judge PlanCeiling) (string, computeapi.SecretGrant, error) {
+	return s.plan(context.WithValue(ctx, planCeilingKey{}, judge), sub, req)
+}
+
+func (s *Service) plan(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest) (string, computeapi.SecretGrant, error) {
+	project, g, err := s.prepare(ctx, sub, req)
+	if err != nil {
+		return "", computeapi.SecretGrant{}, err
+	}
+	db, err := s.d.Store.Project(s.d.System().Scope, authz.Read, project)
+	if err != nil {
+		return "", computeapi.SecretGrant{}, err
+	}
+	old, found, err := sameJob(ctx, db, g)
+	switch {
+	case err != nil:
+		return "", computeapi.SecretGrant{}, err
+	case found:
+		old.Existing = true
+		return PlanAlready, old, nil
+	}
+	return PlanWouldAdd, g, nil
+}
+
+// prepare is an add's checks, the same for Add and Plan: the project ctx
+// resolves for sub, sub an admin of the grant's area, and the row to store
+// (no id, creator or time yet).
+func (s *Service) prepare(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest) (string, computeapi.SecretGrant, error) {
+	ctx = core.WithSubject(ctx, sub) // WriteTarget and AreaRelation judge sub, whoever calls
+	t, err := s.d.WriteTarget(ctx, "", authz.Read)
+	if err != nil {
+		return "", computeapi.SecretGrant{}, err
+	}
+	if req.Area != "" { // judged as admin is: a member machine's link may be capped to another area
+		rel, err := s.d.AreaRelation(ctx, sub, t.Project.ID, req.Area)
+		if err != nil {
+			return "", computeapi.SecretGrant{}, err
+		}
+		if !s.d.Projects.HasArea(t.Project.ID, req.Area) || rel == authz.None {
+			return "", computeapi.SecretGrant{}, api.NotFound("area", req.Area)
+		}
+	}
+	if ok, err := s.admin(ctx, sub, t.Project.ID, req.Area); err != nil {
+		return "", computeapi.SecretGrant{}, err
+	} else if !ok {
+		return "", computeapi.SecretGrant{}, api.Errorf(api.CodeForbidden, "only an admin of the area adds a secret grant")
+	}
+	g, err := s.validate(ctx, t.Project.ID, req)
+	if err != nil {
+		return "", computeapi.SecretGrant{}, err
+	}
+	g.Area = req.Area
+	return t.Project.ID, g, nil
 }
 
 // validate turns an add request into the row to store, the stricter way
@@ -240,7 +352,11 @@ func (s *Service) validate(ctx context.Context, project string, req computeapi.A
 		if iss == nil {
 			return bad("%s", noIssuerWhy(g.Kind))
 		}
-		c, err := iss.Ceiling(req.Ceiling)
+		judge := iss.Ceiling
+		if f, _ := ctx.Value(planCeilingKey{}).(PlanCeiling); f != nil {
+			judge = f
+		}
+		c, err := judge(req.Ceiling)
 		if err != nil {
 			return bad("ceiling: %v", err)
 		}
@@ -454,14 +570,17 @@ func grantEvent(typ string, g computeapi.SecretGrant) events.Input {
 // edit makes a table edit and its event commit together: in a team
 // project (a pool) in one transaction on its writer (events.Bus.TeamTx);
 // elsewhere the edit commits and the event follows at once. ev is built
-// after fn ran, so it may read what fn loaded.
+// after fn ran, so it may read what fn loaded; one with no Type is no
+// event (the edit changed nothing).
 func (s *Service) edit(ctx context.Context, project string, fn func(*sql.Tx) error, ev func() events.Input) error {
 	if s.d.Events != nil && s.d.Store.IsTeam(project) {
 		return s.d.Events.TeamTx(ctx, project, func(tx *sql.Tx, emit func(events.Input)) error {
 			if err := fn(tx); err != nil {
 				return err
 			}
-			emit(ev())
+			if in := ev(); in.Type != "" {
+				emit(in)
+			}
 			return nil
 		}, nil)
 	}
@@ -472,8 +591,7 @@ func (s *Service) edit(ctx context.Context, project string, fn func(*sql.Tx) err
 	if err := store.Tx(ctx, db, fn); err != nil {
 		return err
 	}
-	if s.d.Events != nil {
-		in := ev()
+	if in := ev(); s.d.Events != nil && in.Type != "" {
 		in.Project = project
 		if _, err := s.d.Events.Publish(context.WithoutCancel(ctx), in); err != nil && s.d.Log != nil {
 			s.d.Log.Warn("grants: publish", "type", in.Type, "err", err)

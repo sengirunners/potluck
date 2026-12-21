@@ -99,10 +99,16 @@ type SecretGrant struct {
 	// matches nothing; an admin removes it.
 	Corrupt bool `json:"corrupt,omitempty"`
 	Stale   bool `json:"stale,omitempty"`
+	// Existing is set on an add's answer when a job grant was there already,
+	// exactly as asked: the answer is that row and nothing was added.
+	Existing bool `json:"existing,omitempty"`
 }
 
 // AddSecretGrantRequest is POST /v0/secret_grants. HostClass defaults to
-// trusted, Scopes to ["exec"], a value grant's ceiling to 64 KiB.
+// trusted, Scopes to ["exec"], a value grant's ceiling to 64 KiB. A job
+// grant is ensured: the same job's grant of the same area, kind and name
+// answers that row (Existing) when the rest matches, and is refused as a
+// conflict when it does not (docs/daemon.md, "Secret grants").
 type AddSecretGrantRequest struct {
 	Area      string          `json:"area,omitempty"`
 	To        GrantTo         `json:"to"`
@@ -156,7 +162,63 @@ const (
 	EventSecretGrantAdded   = "dev.zm.secret_grant.added"   // data SecretGrant
 	EventSecretGrantRemoved = "dev.zm.secret_grant.removed" // data SecretGrant
 	EventSecretGrantDefault = "dev.zm.secret_grant.default" // data SecretGrant (the default, Off set)
+
+	// secret_ceiling.* are edits of a potluck issuer's config ceiling
+	// through its job rules routes, on the rule's project, admin to read.
+	EventSecretCeilingAdded   = "dev.zm.secret_ceiling.added"   // data SecretCeilingEvent
+	EventSecretCeilingRemoved = "dev.zm.secret_ceiling.removed" // data SecretCeilingEvent
 )
+
+// SecretJobRule is a job-only rule of a potluck issuer's config ceiling
+// (config.json secrets.issuers.<name>.ceiling): the jobs of Repo's
+// Workflows files, on Events (none: push and schedule), get a token acting
+// in Project (slug or ULID, as config names it) and Area ("": the whole
+// project) with at most Role (guest or member).
+type SecretJobRule struct {
+	Project   string   `json:"project"`
+	Area      string   `json:"area,omitempty"`
+	Role      string   `json:"role"`
+	Repo      string   `json:"repo"`
+	Workflows []string `json:"workflows"`
+	Events    []string `json:"events,omitempty"`
+}
+
+// SecretCeilingEvent is a secret_ceiling.* event's data: who changed which
+// issuer's ceiling, and the rule added or removed.
+type SecretCeilingEvent struct {
+	By     string        `json:"by"`
+	Issuer string        `json:"issuer"`
+	Rule   SecretJobRule `json:"rule"`
+}
+
+// SecretJobRules answers GET /v0/secret_issuers/potluck/rules: the potluck
+// issuer's job rules as it serves them now.
+type SecretJobRules struct {
+	Issuer string          `json:"issuer"`
+	Rules  []SecretJobRule `json:"rules"`
+}
+
+// AddSecretJobRuleRequest is POST /v0/secret_issuers/potluck/rules; with
+// DryRun it only answers what it would do.
+type AddSecretJobRuleRequest struct {
+	Rule   SecretJobRule `json:"rule"`
+	DryRun bool          `json:"dry_run,omitempty"`
+}
+
+// RemoveSecretJobRuleRequest is DELETE /v0/secret_issuers/potluck/rules:
+// Workflows are taken out of Repo's job rules (a rule left with none goes).
+type RemoveSecretJobRuleRequest struct {
+	Repo      string   `json:"repo"`
+	Workflows []string `json:"workflows"`
+}
+
+// SecretJobRuleAnswer answers an add or a removal: State is "already",
+// "would add" or "added" for an add, "removed" or "absent" for a removal;
+// Rule is the rule added (an add's).
+type SecretJobRuleAnswer struct {
+	State string         `json:"state"`
+	Rule  *SecretJobRule `json:"rule,omitempty"`
+}
 
 // SecretEvent is a secret.* event's data: names, sizes and policy, never a
 // value. Grants maps each name to the grant that allowed it.

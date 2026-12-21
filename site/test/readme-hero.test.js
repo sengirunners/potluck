@@ -10,7 +10,7 @@ const INDEX = readFileSync(new URL("../public/index.html", import.meta.url), "ut
 
 test("the hero's page is the home page with the hero stylesheet, the logo and one line under the headline", () => {
   const page = heroPage(INDEX);
-  assert.match(page, /<link rel="stylesheet" href="\/site\.css"><link rel="stylesheet" href="\/readme-hero\.css">/);
+  assert.match(page, /<link rel="stylesheet" href="\/family\.css"><link rel="stylesheet" href="\/readme-hero\.css">/);
   assert.match(page, /<div class="rh-brand">.*Potluck<\/div><h1 id="headline">/);
   assert.match(page, /<p class="rh-sub">Free and open source · macOS and Linux<\/p>/);
   assert.doesNotMatch(page, /class="jump"/);
@@ -18,7 +18,7 @@ test("the hero's page is the home page with the hero stylesheet, the logo and on
 
 test("a home page without the text an edit hangs on is an error, not a picture with a piece missing", () => {
   const once = (at) => new RegExp(`must hold ${at.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} exactly once`);
-  for (const at of ['<link rel="stylesheet" href="/site.css">', '<h1 id="headline">', '<a class="jump" href="#install">Install</a>']) {
+  for (const at of ['<link rel="stylesheet" href="/family.css">', '<h1 id="headline">', '<a class="jump" href="#install">Install</a>']) {
     assert.throws(() => heroPage(INDEX.replace(at, "")), once(at), `without ${at}`);
     assert.throws(() => heroPage(INDEX.replace(at, at + at)), once(at), `with ${at} twice`);
   }

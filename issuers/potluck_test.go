@@ -93,6 +93,9 @@ func potluckModule(t *testing.T, grantCI bool) (*core.Deps, *fakeRunTargets, *Mo
 	if From(d) == nil || grants.IssuerOf(d, KindPotluckToken) == nil || grants.IssuerOf(d, KindGitHubToken) != nil {
 		t.Fatal("the pool issuer is not the one running")
 	}
+	if ed := JobRules(d); ed == nil || ed.Issuer() != "pool" {
+		t.Fatal("no job rules editor for the pool issuer")
+	}
 	if code := addJobGrant(t, d, KindPotluckToken, "POTLUCK_TOKEN", `{"role":"member"}`); code != http.StatusOK {
 		t.Fatalf("add a potluck-token job grant: %d", code)
 	}

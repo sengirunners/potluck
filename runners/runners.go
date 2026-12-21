@@ -211,7 +211,7 @@ type Service struct {
 	capacity  capacityStore // hosts' capacity reports (capacity.go)
 	mu        sync.Mutex
 	cfgMu     sync.RWMutex // guards d.Config.File.Runners against updateConf's swap; held for nothing slower
-	saveMu    sync.Mutex   // one updateConf at a time: config.json's read, change and save
+	saveMu    sync.Mutex   // one updateConf at a time: config.json's save and the swap of the saved block, in order
 	linkMu    sync.Mutex   // serializes link changes (doLink)
 	ctx       context.Context
 	cancel    context.CancelFunc
@@ -253,7 +253,7 @@ type publicListener struct {
 }
 
 // Migrations are the broker's tables in registry.db (New adds them).
-var Migrations = slices.Concat(baseMigrations, repoMigrations, checkMigrations, doctorMigrations, jobSecretMigrations, preselectMigrations, embedMigrations)
+var Migrations = slices.Concat(baseMigrations, repoMigrations, checkMigrations, doctorMigrations, jobSecretMigrations, preselectMigrations, embedMigrations, jobGrantMigrations)
 
 // New makes the broker; it serves nothing until config.json has runners.
 func New(d *core.Deps) *Service {
@@ -264,6 +264,12 @@ func New(d *core.Deps) *Service {
 		}, teamlink.RouteRule{
 			Pattern: "PUT /v0/runners/capacity/{host}", Kind: teamlink.KindWrite, Hedge: teamlink.Once,
 			Why: "it replaces the host's last report and the host publishes again within seconds: no write id to record",
+		}, teamlink.RouteRule{
+			// A member machine asks the pool's authority what a job grant
+			// needs (zm ci grant, its card's check): reads only.
+			Pattern: "POST /v0/runners/job_grants/plan", Kind: teamlink.KindWrite, Hedge: teamlink.Hedged,
+		}, teamlink.RouteRule{
+			Pattern: "GET /v0/runners/job_grants", Kind: teamlink.KindWrite, Hedge: teamlink.Hedged,
 		})
 	}
 	s := &Service{d: d, Command: DefaultCommand, Now: time.Now, HTTP: &http.Client{Timeout: 15 * time.Second}, Secrets: secrets.Default(),
@@ -380,6 +386,10 @@ func (s *Service) Routes(r *core.Router) {
 	r.HandleFunc("GET /v0/runners/pool", core.Authed, "readers of the pool project; placement inputs for RunsOn (no App or listener details)", s.handle(s.poolStatus))
 	r.HandleFunc("POST /v0/runners/repos", core.Local, "local: the machine's owner, also owner of the pool project; connects a repository of a linked installation (a public one with its owner's yes); answers its record", s.handle(s.allow))
 	r.HandleFunc("DELETE /v0/runners/repos/{owner}/{name}", core.Local, "local: the machine's owner, also owner of the pool project; disconnects a repository", s.handle(s.disallow))
+	r.HandleFunc("POST /v0/runners/job_grants", core.Local, "local: the machine's owner, also owner of the pool project and of the token's project; connects a repository, adds the potluck issuer's job rule and a job grant per workflow (each an ensure); waits for the App to be given the repository when it is not", s.handle(s.jobGrantApply))
+	r.HandleFunc("POST /v0/runners/job_grants/plan", core.Authed, "operators of the pool project who can read the token's project (the grants step: admin of the link's area); what POST /v0/runners/job_grants would do, changing nothing", s.handle(s.jobGrantPlan))
+	r.HandleFunc("GET /v0/runners/job_grants", core.Authed, "operators of the pool project; the job grant requests kept (waiting for the App's repository access, and how each ended)", s.handle(s.jobGrantWaits))
+	r.HandleFunc("DELETE /v0/runners/job_grants/{id}", core.Local, "local: the machine's owner, also owner of the pool project; cancels a waiting job grant request", s.handle(s.jobGrantCancel))
 	r.HandleFunc("GET /v0/runners/repos", core.Authed, "connected repositories of links in the caller's readable areas of the pool project", s.handle(s.repos))
 	r.HandleFunc("PUT /v0/runners/capacity/{host}", core.Authed, "the named host's own machine (its node-bound token, a reader of the pool project) or the authority's owner on its socket; replaces the host's capacity report", s.handle(s.capacityPut))
 	r.HandleFunc("GET /v0/runners/capacity/{host}", core.Public, "none: a host's capacity report as it published it, for routers on cloud runners; nothing scoped", s.capacityGet)

@@ -1,0 +1,78 @@
+/* The family layer shared by potluck.sh and mezze.sh, loaded after each site's own stylesheet (mezze.sh gets a copy
+   from the build). It sets the type, colour and section treatment around each site's art, never the art itself:
+   Geist and Geist Mono (SIL Open Font License 1.1, fonts/OFL-Geist.txt), calm paper, one smooth gradient per shape,
+   negative-space cuts between sections, and the marks in the masthead and footer. family.js runs the motion. */
+@font-face{font-family:Geist;src:url(/fonts/geist.woff2) format("woff2");font-weight:100 900;font-display:swap}
+@font-face{font-family:"Geist Mono";src:url(/fonts/geist-mono.woff2) format("woff2");font-weight:100 900;font-display:swap}
+:root{
+  --paper:#FBF6EC;--cream2:#F3E8D5;--line:#E4D7C2;
+  --ink:#1F1A14;--soft:#5D554B;
+  --red1:#8a1d13;--red2:#d23a26;--red3:#f26a3f;
+  /* The tiers that carry words end no lighter than paper text allows (4.9:1 or more across each band). */
+  --redband:linear-gradient(90deg,#8a1d13,#b8321c 58%,#c4381f);
+  --lawn:linear-gradient(90deg,#1f3d1b,#3c6a24 55%,#4a7424);
+  --oliveband:linear-gradient(90deg,#2b3b18,#4d6a24 55%,#5a7323);
+  --sans:Geist,system-ui,-apple-system,"Segoe UI",sans-serif;
+  --mono:"Geist Mono",ui-monospace,"SF Mono",Menlo,monospace;
+  --ease:cubic-bezier(.22,1,.36,1);
+}
+body{background:var(--paper);color:var(--ink);font-family:var(--sans);font-size:18px;line-height:1.55;-webkit-font-smoothing:antialiased;font-optical-sizing:auto}
+h1,h2,h3,.logo{font-family:var(--sans);font-style:normal;text-wrap:balance}
+h1{font-weight:660!important;letter-spacing:-.052em!important;line-height:.95!important}
+h2{font-weight:640!important;letter-spacing:-.042em!important}
+h3{font-weight:620;letter-spacing:-.022em}
+p{text-wrap:pretty}
+code,pre,kbd{font-family:var(--mono)}
+a{color:var(--ink);text-decoration-color:color-mix(in srgb,currentColor 35%,transparent);transition:text-decoration-color .3s,color .3s}
+a:hover{color:var(--ink);text-decoration-color:currentColor}
+:focus-visible{outline-color:var(--ink)}
+footer :focus-visible,.install :focus-visible,.card-r :focus-visible,.term :focus-visible,.tier-red :focus-visible,.tier-olive :focus-visible,.band :focus-visible{outline-color:var(--paper)}
+svg.defs{position:absolute;width:0;height:0;overflow:hidden}
+
+/* Buttons: flat confident blocks, as on sengi.run. */
+.btn{border-radius:12px;font-family:var(--sans);font-weight:600;font-size:16px;padding:15px 22px;letter-spacing:-.01em;
+  transition:transform .6s var(--ease),background-color .3s,color .3s,box-shadow .6s var(--ease),border-color .3s}
+.btn:hover{transform:translateY(-2px)}
+.btn:active{transform:none;transition-duration:.12s}
+.btn.solid:hover{background:#000;border-color:#000;color:var(--paper);box-shadow:0 16px 30px -18px rgba(31,26,20,.8)}
+.btn.line:hover{background:var(--ink);color:var(--paper)}
+
+/* Masthead: the marks. The tiffin's lid lifts and the olive slides on its pick. */
+.masthead{padding-top:26px}
+.logo{font-weight:680;letter-spacing:-.045em;font-size:25px}
+.logo svg.mark{width:44px;height:44px;margin:-6px 0}
+.masthead nav a{font-family:var(--sans)}
+.masthead nav a:not(.btn){color:var(--soft);font-size:15.5px;padding:8px 2px;text-decoration:none;position:relative}
+.masthead nav a:not(.btn)::after{content:"";position:absolute;left:0;right:0;bottom:2px;height:2px;border-radius:2px;background:currentColor;transform:scaleX(0);transform-origin:left;transition:transform .6s var(--ease)}
+.masthead nav a:not(.btn):hover{color:var(--ink);text-decoration:none}
+.masthead nav a:not(.btn):hover::after{transform:scaleX(1)}
+.tiffin .t-lid{transition:transform .7s var(--ease);transform-box:view-box;transform-origin:256px 160px}
+.logo:hover .tiffin .t-lid,.foot-mark.tiffin:hover .t-lid{transform:translateY(-38px) rotate(-4deg)}
+.olive .o-body{transition:transform .8s var(--ease)}
+.logo:hover .olive .o-body,.foot-mark.olive:hover .o-body{transform:translate(-9px,10px)}
+
+/* Section cuts: two tier edges and a tapered paper gap between them (the tiffin's cut, or the olive's swoosh). */
+.fcut{position:relative;height:120px;margin:0;pointer-events:none;background:var(--paper)}
+.fcut svg{position:absolute;inset:0;width:100%;height:100%;display:block}
+.fcut[data-flip] svg{transform:scaleX(-1)}
+
+/* Coloured tiers: horizontal gradients, so a cut's edge always meets its section in the same colour. */
+.tier-red{background:var(--redband);color:var(--paper)}
+.tier-cream{background:var(--cream2)}
+.tier-olive{background:var(--oliveband);color:var(--paper)}
+
+/* The footer: ink, under the last cut, with the mark. */
+footer a:hover{color:#fff}
+
+/* Reveal on scroll: a soft rise, overlapped. family.js marks the parts (never with reduced motion), so nothing hides
+   without script, and takes the marker off once a part is in. The rise uses translate, so a part's own transform and
+   hover motion are untouched. The light page only fades. */
+.full [data-fam-reveal]{transition:opacity 1s var(--ease),translate 1.3s var(--ease);transition-delay:calc(var(--fam-d,0) * 90ms)}
+.full [data-fam-reveal]:not(.fam-in){opacity:0;translate:0 30px}
+.light [data-fam-reveal]{transition:opacity .7s ease}
+.light [data-fam-reveal]:not(.fam-in){opacity:0}
+
+@media (max-width:760px){.fcut{height:72px}}
+@media (prefers-reduced-motion:reduce){.btn,.tiffin .t-lid,.olive .o-body,.masthead nav a::after{transition:none}.btn:hover{transform:none}}
+.logo img.mark{width:44px;height:44px;margin:-6px 0}
+@media (max-width:560px){.logo svg.mark,.logo img.mark{width:36px;height:36px}}

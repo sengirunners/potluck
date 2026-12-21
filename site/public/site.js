@@ -770,3 +770,53 @@
   }, { threshold: 0.6 });
   io.observe(fig);
 })();
+
+// The family look's motion for this page (family.js runs it, and does nothing here without it): soft reveals, the
+// picnic drifting as the page moves, the card's words carried in, Sengi's swoosh drawn on, and the tiffin's lid
+// lifting at the foot of the page. The picnic, the step pictures and the calculator above keep their own motion.
+window.FamilyPage = (F) => {
+  const $ = (s) => document.querySelector(s);
+
+  // Reveals: the hero's words rise in one after another; each section's parts overlap as they arrive.
+  F.reveal(".hero .say > *, .hero .get > *", 8);
+  F.reveal(".prompt > *", 4);
+  F.reveal(".block h2.big, .block .intro, .quilt h2, .quilt .intro");
+  F.reveal(".beat > div", 0);
+  F.reveal("article.use", 2);
+  F.reveal(".band .in > *, .totals li", 3);
+  F.reveal(".sengi > p, .sengi > .btn", 3);
+  F.reveal(".rules li", 4);
+  F.reveal(".founders, .recipe", 2);
+
+  // The chosen machine's card: its words ease in rather than swap.
+  const card = $("#card"), name = $("#dish-name");
+  if (card && name && !F.still) {
+    card.classList.add("swap");
+    let busy = 0;
+    new MutationObserver(() => {
+      card.classList.add("out");
+      cancelAnimationFrame(busy);
+      busy = requestAnimationFrame(() => requestAnimationFrame(() => card.classList.remove("out")));
+    }).observe(name, { childList: true, characterData: true, subtree: true });
+  }
+
+  if (F.light) return;
+
+  // The picnic drifts up a little slower than the page as you leave the hero.
+  const stage = $("#stage");
+  F.scrub(stage, (p) => { stage.style.transform = `translate3d(0,${(p - 0.5) * -50}px,0)`; }, { a: 0.9, b: -0.3, k: 6 });
+
+  // Sengi's tail swoosh draws on as the note scrolls in.
+  const sw = $(".sengi .swoosh");
+  if (sw) {
+    sw.style.setProperty("--draw", "1");
+    F.scrub(sw, (p) => sw.style.setProperty("--draw", String(1 - p)), { a: 1, b: 0.55, k: 5 });
+  }
+
+  // The footer tiffin's lid lifts as you reach the end of the page.
+  const lid = $("footer .foot-mark .t-lid");
+  if (lid) F.scrub($("footer"), (p) => {
+    lid.style.transition = "none";
+    lid.style.transform = `translateY(${-40 * p}px) rotate(${-5 * p}deg)`;
+  }, { a: 1.1, b: 0.9, k: 5 });
+};

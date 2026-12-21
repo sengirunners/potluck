@@ -597,44 +597,41 @@ func nodeName(cfg *config.Config) (name string, fresh bool) {
 // recordName saves the node's name as tailnet.hostname, unless the file
 // names one already. s.mu held.
 func (s *Service) recordName(name string) error {
-	fresh, err := config.LoadFrom(s.d.Config.Home)
+	saved, err := config.Update(s.d.Config.Home, func(f *config.File) error {
+		if f.Tailnet.Hostname == "" {
+			f.Tailnet.Hostname = name
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	if fresh.File.Tailnet.Hostname != "" {
-		return nil
+	if saved.Tailnet.Hostname == name {
+		s.d.Config.File.Tailnet.Hostname = name
 	}
-	fresh.File.Tailnet.Hostname = name
-	if err := fresh.Save(); err != nil {
-		return err
-	}
-	s.d.Config.File.Tailnet.Hostname = name
 	return nil
 }
 
 // saveEnabled records tailnet.enabled (and the hostname / control server
-// when given) in config.json, re-reading the file so other keys stay as the
-// human left them. The auth key is never saved.
+// when given) in config.json as it is on disk now (config.Update), so other
+// keys stay as the human left them. The auth key is never saved.
 func (s *Service) saveEnabled(on bool, req api.TailnetUpRequest) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	fresh, err := config.LoadFrom(s.d.Config.Home)
+	saved, err := config.Update(s.d.Config.Home, func(f *config.File) error {
+		f.Tailnet.Enabled = on
+		if h := strings.ToLower(strings.TrimSpace(req.Hostname)); h != "" {
+			f.Tailnet.Hostname = h
+		}
+		if c := strings.TrimSpace(req.ControlURL); c != "" {
+			f.Tailnet.ControlURL = c
+		}
+		return nil
+	})
 	if err != nil {
 		return err
 	}
-	tn := fresh.File.Tailnet
-	tn.Enabled = on
-	if h := strings.ToLower(strings.TrimSpace(req.Hostname)); h != "" {
-		tn.Hostname = h
-	}
-	if c := strings.TrimSpace(req.ControlURL); c != "" {
-		tn.ControlURL = c
-	}
-	fresh.File.Tailnet = tn
-	if err := fresh.Save(); err != nil {
-		return err
-	}
-	s.d.Config.File.Tailnet = tn
+	s.d.Config.File.Tailnet = saved.Tailnet
 	return nil
 }
 

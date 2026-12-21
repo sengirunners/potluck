@@ -135,7 +135,7 @@ func TestModuleIdle(t *testing.T) {
 	} {
 		d, rts, _ := moduleDeps(t, iss)
 		m := NewModule(d)
-		if From(d) != nil || grants.IssuerOf(d, computeapi.SecretKindGitHubToken) != nil {
+		if From(d) != nil || grants.IssuerOf(d, computeapi.SecretKindGitHubToken) != nil || JobRules(d) != nil {
 			t.Errorf("%s: an issuer is running", name)
 		}
 		if len(rts.onEnd) != 0 {

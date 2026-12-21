@@ -43,6 +43,7 @@ func doorRoutes(d *core.Deps) {
 func (m *Module) Routes(r *core.Router) {
 	r = r.For("grants")
 	r.HandleFunc(routeIssue, core.Authed, "the box's holder, operating in its area, under a secret grant of the kind", m.issueRoute)
+	jobRuleRoutes(m.d, r)
 }
 
 func (m *Module) issueRoute(w http.ResponseWriter, r *http.Request) {

@@ -13,7 +13,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { COLS, TURNS } from "../mezze/public/plates.js";
+import { COLS, SPECK, TURNS } from "../mezze/public/plates.js";
 import { FS, parse } from "../mezze/public/robot.js";
 
 const SITE_DIR = fileURLToPath(new URL("..", import.meta.url));
@@ -22,11 +22,15 @@ const CHROME = process.env.CHROME || "/Applications/Google Chrome.app/Contents/M
 // Errors are thrown, so the finally blocks below always stop Chrome and remove the temporary folder.
 const fail = (msg) => { throw new Error(msg); };
 
+// Every plate the lower page can show: the robot's six, then two it does not carry, whose models scenes.js draws live
+// from 3d/plates.bin (written below) as it draws the six from 3d/robot.bin.
+export const FOODS = ["bravas", "toast", "olives", "grapes", "cheese", "prawns", "hummus", "dolmas"];
+
 // What to draw: the picture's CSS size, the height of the view in world units, where the camera looks, its elevation
 // and turn in degrees, and how many turns (plates only).
 const PLATE = { w: 220, h: 160, ortho: 1.1, at: [0, 0, 0.12], elev: 34 };
 export const JOBS = [
-  ...["bravas", "toast", "olives", "grapes", "cheese", "prawns"].flatMap((f) => [
+  ...FOODS.flatMap((f) => [
     { prop: "plate-" + f, ...PLATE },
     { prop: "plate-" + f, out: `plate-${f}-turns`, ...PLATE, turns: TURNS, scale: 1.5, q: 80 },
   ]),
@@ -42,8 +46,8 @@ export const JOBS = [
 
 // Runs in the page: draws one prop and returns its sheet as a PNG data URL and its anchors in CSS pixels.
 const PAGE_SCRIPT = String.raw`
-const VS = "attribute vec3 p; attribute vec3 n; attribute vec4 c; uniform mat4 M, VP; varying vec3 vn; varying vec4 vc;" +
-  "void main(){ vec4 w = M * vec4(p, 1.0); vn = mat3(M) * n; vc = c; gl_Position = VP * w; }";
+const VS = "attribute vec3 p; attribute vec3 n; attribute vec4 c; uniform mat4 M, VP; varying vec3 vn; varying vec4 vc; varying vec3 vo;" +
+  "void main(){ vec4 w = M * vec4(p, 1.0); vn = mat3(M) * n; vc = c; vo = p; gl_Position = VP * w; }";
 const mul = (a, b) => { const o = new Array(16).fill(0); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) for (let k = 0; k < 4; k++) o[c * 4 + r] += a[k * 4 + r] * b[c * 4 + k]; return o; };
 const rotZ = (t) => { const c = Math.cos(t), s = Math.sin(t); return [c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]; };
 const nrm = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); };
@@ -54,7 +58,7 @@ function lookAt(eye, at) {
   return [x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, -dot(x, eye), -dot(y, eye), -dot(z, eye), 1];
 }
 const ortho = (l, r, b, t, n, f) => [2 / (r - l), 0, 0, 0, 0, 2 / (t - b), 0, 0, 0, 0, -2 / (f - n), 0, -(r + l) / (r - l), -(t + b) / (t - b), -(f + n) / (f - n), 1];
-window.draw = (prop, job, lights, FS, COLS) => {
+window.draw = (prop, job, lights, FS, COLS, SPECK) => {
   const SS = 2, X = job.scale || 2, OW = Math.round(job.w * X), OH = Math.round(job.h * X), W = OW * SS, H = OH * SS;
   const cv = document.createElement("canvas"); cv.width = W; cv.height = H;
   const gl = cv.getContext("webgl", { alpha: true, premultipliedAlpha: false, antialias: true, preserveDrawingBuffer: true });
@@ -72,7 +76,8 @@ window.draw = (prop, job, lights, FS, COLS) => {
   const U = (n) => gl.getUniformLocation(pr, n);
   gl.uniformMatrix4fv(U("VP"), false, new Float32Array(VP));
   gl.uniform3fv(U("L"), nrm(lights.sun)); gl.uniform3fv(U("F"), nrm(lights.fill)); gl.uniform3fv(U("V"), d);
-  gl.uniform3fv(U("LC"), lights.sunColor); gl.uniform3fv(U("FC"), lights.fillColor); gl.uniform3fv(U("SKY"), lights.sky);
+  // The speckle: its cell in world units, and a pixel of the drawing (before it is halved) in world units.
+  gl.uniform1f(U("SPK"), SPECK); gl.uniform1f(U("PX"), job.ortho / H);
   gl.enable(gl.DEPTH_TEST); gl.viewport(0, 0, W, H);
   const turns = job.turns || 1, cols = turns > 1 ? COLS : 1;
   const sheet = document.createElement("canvas"); sheet.width = OW * cols; sheet.height = OH * Math.ceil(turns / cols);
@@ -125,6 +130,46 @@ async function openPage(dir) {
   }) };
 }
 
+// 3d/plates.bin: the plates the robot does not carry, in robot.bin's own format (robot.js's parse() reads it), each in
+// its own frame (upright at the origin, as the stills draw it), so scenes.js turns them live as it turns the robot's.
+export function writePlates(props, robot) {
+  const carried = new Set(robot.parts.filter((p) => p.plate).map((p) => p.plate.food));
+  const foods = FOODS.filter((f) => !carried.has(f));
+  const parts = foods.map((f) => {
+    const { p, n, c } = props["plate-" + f], idx = new Map(), verts = [], tris = [];
+    for (let i = 0; i < p.length / 3; i++) {
+      const v = [p[3 * i], p[3 * i + 1], p[3 * i + 2], ...[0, 1, 2].map((k) => Math.max(-127, Math.min(127, Math.round(n[3 * i + k] * 127)))), c[4 * i], c[4 * i + 1], c[4 * i + 2], c[4 * i + 3]];
+      const key = v.join(",");
+      if (!idx.has(key)) { idx.set(key, verts.length); verts.push(v); }
+      tris.push(idx.get(key));
+    }
+    return { f, verts, tris };
+  });
+  const all = parts.flatMap((q) => q.verts);
+  const lo = [0, 1, 2].map((k) => Math.min(...all.map((v) => v[k]))), hi = [0, 1, 2].map((k) => Math.max(...all.map((v) => v[k])));
+  const centre = lo.map((x, k) => +((x + hi[k]) / 2).toFixed(5)), scale = +(Math.max(...hi.map((x, k) => x - lo[k])) / 2 * 1.0001).toFixed(5);
+  const pad = (b) => Buffer.concat([b, Buffer.alloc(-b.length & 3)]);
+  const I = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const head = { size: [220, 160], quant: { centre, scale }, parts: parts.map(({ f, verts, tris }) => ({ name: "plate:" + f, parent: null, pivot: null,
+    verts: verts.length, tris: tris.length / 3, plate: { label: f, food: f, centre: [0, 0, 0.1], axis: [0, 0, 1], local: I } })) };
+  const blobs = parts.map(({ verts, tris }) => {
+    if (verts.length >= 65536) fail("a plate has too many vertices for uint16 indices");
+    const pos = Buffer.alloc(verts.length * 6), nor = Buffer.alloc(verts.length * 3), col = Buffer.alloc(verts.length * 4), ix = Buffer.alloc(tris.length * 2);
+    verts.forEach((v, i) => {
+      for (let k = 0; k < 3; k++) pos.writeInt16LE(Math.round((v[k] - centre[k]) / scale * 32767), 6 * i + 2 * k);
+      for (let k = 0; k < 3; k++) nor.writeInt8(v[3 + k], 3 * i + k);
+      for (let k = 0; k < 4; k++) col.writeUInt8(v[6 + k], 4 * i + k);
+    });
+    tris.forEach((t, i) => ix.writeUInt16LE(t, 2 * i));
+    return Buffer.concat([pad(pos), pad(nor), pad(col), pad(ix)]);
+  });
+  const hb = pad(Buffer.from(JSON.stringify(head)));
+  const len = Buffer.alloc(4); len.writeUInt32LE(hb.length);
+  const out = join(SITE_DIR, "mezze/public/3d/plates.bin");
+  writeFileSync(out, Buffer.concat([Buffer.from("MZR1"), len, hb, ...blobs]));
+  console.log("plates.bin", foods.join(", "), readFileSync(out).length, "bytes");
+}
+
 async function main() {
   const tmp = mkdtempSync(join(tmpdir(), "mezze-props-"));
   try {
@@ -134,13 +179,16 @@ async function main() {
     const { props } = JSON.parse(readFileSync(json, "utf8"));
     const bin = readFileSync(join(SITE_DIR, "mezze/public/3d/robot.bin"));
     const { lights } = parse(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length));
+    writePlates(props, parse(bin.buffer.slice(bin.byteOffset, bin.byteOffset + bin.length)));
     const page = await openPage(join(tmp, "chrome"));
     try {
       await page.evaluate(PAGE_SCRIPT);
       mkdirSync(OUT, { recursive: true });
-      for (const job of JOBS) {
+      // `node build/mezze-props.mjs <name>...` draws only those pictures (a quick look while tuning; commit a full run).
+      const only = process.argv.slice(2);
+      for (const job of JOBS.filter((j) => !only.length || only.includes(j.out || j.prop))) {
         if (!props[job.prop]) fail(`build/mezze-props.py made no prop "${job.prop}"`);
-        const r = await page.evaluate(`draw(${JSON.stringify(props[job.prop])}, ${JSON.stringify(job)}, ${JSON.stringify(lights)}, ${JSON.stringify(FS)}, ${COLS})`);
+        const r = await page.evaluate(`draw(${JSON.stringify(props[job.prop])}, ${JSON.stringify(job)}, ${JSON.stringify(lights)}, ${JSON.stringify(FS)}, ${COLS}, ${SPECK})`);
         const name = job.out || job.prop, png = join(tmp, name + ".png");
         writeFileSync(png, Buffer.from(r.png.split(",")[1], "base64"));
         const w = spawnSync("cwebp", ["-quiet", "-q", String(job.q || 86), "-alpha_q", "100", "-m", "6", png, "-o", join(OUT, name + ".webp")]);

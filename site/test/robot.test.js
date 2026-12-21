@@ -50,6 +50,33 @@ test("plates keep their authored pose during the fade, then ease up to speed", (
   assert.equal(R.plateSpeed(5), full);
 });
 
+test("every plate carries its food and its own frame, so the lower page can draw it upright and alone", () => {
+  const foods = model.parts.filter((p) => p.plate).map((p) => p.plate.food).sort();
+  assert.deepEqual(foods, ["bravas", "cheese", "grapes", "olives", "prawns", "toast"]);
+  for (const p of model.parts.filter((q) => q.plate)) {
+    const m = p.plate.local, at = [0, 1, 2].map((r) => m[r] * 0 + m[4 + r] * 0 + m[8 + r] * 0.1 + m[12 + r]);
+    at.forEach((x, i) => assert.ok(Math.abs(x - p.plate.centre[i]) < 1e-3, `${p.plate.food}: its frame puts the props' centre at its centre`));
+    const z = [m[8], m[9], m[10]], s = Math.hypot(...z);
+    z.forEach((x, i) => assert.ok(Math.abs(x / s - p.plate.axis[i]) < 1e-3, `${p.plate.food}: its frame's up is its axis`));
+  }
+});
+
+test("3d/plates.bin carries the plates the robot does not, upright in their own frames, for scenes.js", async () => {
+  const { FOODS } = await import("../build/mezze-props.mjs");
+  const pb = readFileSync(join(PUBLIC_DIR, "3d/plates.bin"));
+  const extra = R.parse(pb.buffer.slice(pb.byteOffset, pb.byteOffset + pb.length));
+  const carried = model.parts.filter((p) => p.plate).map((p) => p.plate.food);
+  assert.deepEqual([...carried, ...extra.parts.map((p) => p.plate.food)].sort(), [...FOODS].sort(), "every plate has a model, once");
+  for (const p of extra.parts) assert.deepEqual(p.plate.local, [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  assert.ok(FOODS.length >= 7, "at least seven kinds of plate");
+  assert.ok(pb.length < 96 * 1024, `plates.bin is ${pb.length} bytes`);
+});
+
+test("the shader is matte with the speckle fixed to the model: no gloss, and the same props shader in stills and live", () => {
+  for (const u of ["uniform float SPK", "varying vec3 vo"]) assert.ok(R.FS.includes(u), `FS has ${u}`);
+  assert.ok(!/pow\(max\(dot\(N, H\)/.test(R.FS), "no specular lobe");
+});
+
 test("the still matches the live robot's aspect ratio, with transparency", () => {
   const img = readFileSync(join(PUBLIC_DIR, "img/robot.webp"));
   assert.equal(img.toString("ascii", 12, 16), "VP8X");

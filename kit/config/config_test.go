@@ -3,10 +3,15 @@ package config
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaultsAndFile(t *testing.T) {
@@ -233,5 +238,103 @@ func TestUpdateReposStaysRaw(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(filepath.Join(home, FileConfig)); strings.Contains(string(b), "update_repos") {
 		t.Fatalf("unset key written: %s", b)
+	}
+}
+
+// Update reads config.json as it is on disk, applies fn and saves it: keys
+// File does not know survive, the mode stays 0600, an fn error writes
+// nothing, a change of nothing leaves the file as written, and writers at
+// once never lose each other's change.
+func TestUpdate(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, FileConfig)
+	hand := "{\"future_key\": {\"x\": 1},   \"machine\": \"mini\"}\n"
+	if err := os.WriteFile(path, []byte(hand), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Update(home, func(f *File) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := os.ReadFile(path); string(b) != hand {
+		t.Fatalf("an update that changed nothing rewrote the file: %s", b)
+	}
+	if _, err := Update(home, func(f *File) error { f.Human = "judy"; return errors.New("no") }); err == nil {
+		t.Fatal("fn's error was not answered")
+	}
+	if b, _ := os.ReadFile(path); string(b) != hand {
+		t.Fatalf("an update whose fn failed wrote: %s", b)
+	}
+	saved, err := Update(home, func(f *File) error { f.Human = "judy"; return nil })
+	if err != nil || saved.Human != "judy" || saved.Machine != "mini" {
+		t.Fatalf("update: %+v %v", saved, err)
+	}
+	var doc struct {
+		Future struct{ X int } `json:"future_key"`
+	}
+	b, _ := os.ReadFile(path)
+	if err := json.Unmarshal(b, &doc); err != nil || doc.Future.X != 1 {
+		t.Fatalf("the unknown key did not survive: %s", b)
+	}
+	if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+		t.Fatalf("mode %v %v, want 0600", fi.Mode(), err)
+	}
+
+	var wg sync.WaitGroup
+	for i := range 20 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if _, err := Update(home, func(f *File) error {
+				f.UpdateKeys = append(f.UpdateKeys, fmt.Sprintf("k%d", i))
+				return nil
+			}); err != nil {
+				t.Error(err)
+			}
+		}()
+	}
+	wg.Wait()
+	c, err := LoadFrom(home)
+	if err != nil || len(c.File.UpdateKeys) != 20 {
+		t.Fatalf("after 20 writers at once: %d keys %v", len(c.File.UpdateKeys), err)
+	}
+}
+
+// Update waits for another holder of the config write flock (another
+// process: a CLI beside the daemon), and leaves no temp file behind.
+func TestUpdateTakesTheFileLock(t *testing.T) {
+	home := t.TempDir()
+	f, err := os.OpenFile(filepath.Join(home, FileConfigLock), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() {
+		_, err := Update(home, func(f *File) error { f.Human = "judy"; return nil })
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("Update finished while another holder had the lock: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(home)
+	for _, e := range ents {
+		if strings.HasSuffix(e.Name(), ".tmp") {
+			t.Errorf("left %s behind", e.Name())
+		}
+	}
+	c, err := LoadFrom(home)
+	if err != nil || c.File.Human != "judy" {
+		t.Fatalf("saved %+v %v", c.File.Human, err)
 	}
 }

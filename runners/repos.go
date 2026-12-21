@@ -253,16 +253,23 @@ func (s *Service) allow(r *http.Request) (any, error) {
 		return nil, api.Errorf(api.CodeBadRequest, "%s is private: --public is a yes given once it is public, not before", gr.FullName).
 			WithHint(s.allowHint(gr.FullName, false) + " connects it now; if it is made public, its jobs are refused until " + s.allowHint(gr.FullName, true))
 	}
+	return s.connect(ctx, cl, sub, inst, gr, req.Public)
+}
+
+// connect records gr as connected through installation inst (public: the
+// owner's yes for a public one), then reads its settings (checkRepo). The
+// caller has checked the pool's owner, the link and gr's visibility.
+func (s *Service) connect(ctx context.Context, cl *ghapp.Client, sub *authz.Subject, inst int64, gr ghapp.Repo, public bool) (Repo, error) {
 	now := s.now().Unix()
 	// One record per repository: a row of its id under an older name goes.
 	if _, err := s.db().ExecContext(ctx, `DELETE FROM runners_repos WHERE repo_id = ? AND repo != ?`, gr.ID, gr.FullName); err != nil {
-		return nil, err
+		return Repo{}, err
 	}
 	if _, err := s.db().ExecContext(ctx, `INSERT INTO runners_repos (repo, repo_id, installation, public, by, created) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(repo) DO UPDATE SET repo = excluded.repo, repo_id = excluded.repo_id, installation = excluded.installation, public = excluded.public,
 		by = excluded.by, created = excluded.created, visibility = '', approval = '', approval_err = '', checked = 0, tried = 0, fails = 0`,
-		gr.FullName, gr.ID, inst, req.Public, sub.Address, now); err != nil {
-		return nil, err
+		gr.FullName, gr.ID, inst, public, sub.Address, now); err != nil {
+		return Repo{}, err
 	}
 	s.checkRepo(ctx, cl, gr.FullName, inst, &gr)
 	return s.repo(ctx, gr.FullName)

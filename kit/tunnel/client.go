@@ -40,6 +40,9 @@ type transport struct {
 	// it certified none, so it runs a zm from before sealing). Shared by
 	// NoReuse's copies.
 	homeSeal *atomic.Pointer[[]byte]
+	// ride, when set, rides out a short outage of the home (a box
+	// credential's client only: ride.go). Nil: one attempt, as always.
+	ride *rideOut
 }
 
 func newTransport(key ed25519.PrivateKey, home string, dialTimeout time.Duration, extra http.Header) *transport {
@@ -79,18 +82,14 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 		}
 		body = b
 	}
+	if t.ride != nil {
+		return t.ride.roundTrip(t, req, body)
+	}
 	resp, err := t.roundTrip(req, body, "")
 	if err != nil {
 		return nil, err
 	}
-	// Only the door's signed, pre-dispatch refusal proves that no write
-	// ran. Never retry an ambiguous transport failure or an unverified answer.
-	// Without a token only the joining calls are offered a challenge.
-	if resp.StatusCode != http.StatusServiceUnavailable || req.Method == http.MethodGet || req.Method == http.MethodHead ||
-		req.Header.Get("Authorization") == "" && !tokenless(req.Method, req.URL.Path) {
-		return resp, nil
-	}
-	recovery := recoveryValue(resp.Header)
+	recovery := refusedBeforeDispatch(req, resp)
 	if recovery == "" || req.Context().Err() != nil {
 		return resp, nil
 	}
@@ -101,14 +100,50 @@ func (t *transport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.roundTrip(req, body, recovery)
 }
 
+// refusedBeforeDispatch is the recovery challenge of a verified answer that
+// is the door's pre-dispatch refusal of a write, or "". Only that refusal
+// proves that no write ran. Never retry an ambiguous transport failure or an
+// unverified answer. Without a token only the joining calls are offered a
+// challenge.
+func refusedBeforeDispatch(req *http.Request, resp *http.Response) string {
+	if resp.StatusCode != http.StatusServiceUnavailable || req.Method == http.MethodGet || req.Method == http.MethodHead ||
+		req.Header.Get("Authorization") == "" && !tokenless(req.Method, req.URL.Path) {
+		return ""
+	}
+	return recoveryValue(resp.Header)
+}
+
 // roundTrip sends one independently signed attempt and verifies its whole
 // answer. body was captured once, including for non-seekable request bodies.
 func (t *transport) roundTrip(req *http.Request, body []byte, recovery string) (*http.Response, error) {
+	return t.send(req, body, recovery, nil)
+}
+
+// send is roundTrip, setting *wrote (when not nil) once any of the
+// request has been written to a connection by the base transport's last
+// try (it may try again itself, on a new connection, when an idle one it
+// wrote to turns out closed and its own rules say that is safe).
+func (t *transport) send(req *http.Request, body []byte, recovery string, wrote *atomic.Bool) (*http.Response, error) {
 	// The connection that carries the answer, closed if the answer is not
 	// the home's (GotConn runs before base.RoundTrip returns).
 	var used net.Conn
 	out := req.Clone(httptrace.WithClientTrace(req.Context(), &httptrace.ClientTrace{
 		GotConn: func(i httptrace.GotConnInfo) { used = i.Conn },
+		GetConn: func(string) {
+			if wrote != nil {
+				wrote.Store(false)
+			}
+		},
+		WroteHeaderField: func(string, []string) {
+			if wrote != nil {
+				wrote.Store(true)
+			}
+		},
+		WroteHeaders: func() {
+			if wrote != nil {
+				wrote.Store(true)
+			}
+		},
 	}))
 	for k, v := range t.extra {
 		out.Header[k] = append([]string(nil), v...)
@@ -181,7 +216,7 @@ func (t *transport) verify(ctx context.Context, resp *http.Response, nonce strin
 	hk, hs := get(resp.Header, HeaderHomeKey), get(resp.Header, HeaderHomeSig)
 	if hk == "" || hs == "" {
 		resp.Body.Close()
-		return nil, fmt.Errorf("%w (HTTP %d): the tunnel or the home is down", ErrUnsigned, resp.StatusCode)
+		return nil, unsignedAnswer{resp.StatusCode}
 	}
 	pub, err := base64.RawURLEncoding.DecodeString(hk)
 	if err != nil || len(pub) != ed25519.PublicKeySize || Fingerprint(pub) != t.home {
@@ -216,6 +251,17 @@ func (t *transport) verify(ctx context.Context, resp *http.Response, nonce strin
 	resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(b)), int64(len(b))
 	return resp, nil
 }
+
+// unsignedAnswer is an answer with no home signature (ErrUnsigned), and its
+// status: a tunnel's own error page while the home is down says 502, 503,
+// 504 or 52x/530.
+type unsignedAnswer struct{ status int }
+
+func (e unsignedAnswer) Error() string {
+	return fmt.Sprintf("%v (HTTP %d): the tunnel or the home is down", ErrUnsigned, e.status)
+}
+
+func (e unsignedAnswer) Unwrap() error { return ErrUnsigned }
 
 // readAll reads a whole answer, telling the caller's progress func (a
 // hedge's silence timer) each time bytes arrive.

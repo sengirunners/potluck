@@ -136,6 +136,7 @@ func TestProgramLinksAnInstallationItVerified(t *testing.T) {
 
 	// No route was added: these are the broker's routes, as before.
 	want := []string{
+		"DELETE /v0/runners/job_grants/{id}",
 		"DELETE /v0/runners/links/{installation}",
 		"DELETE /v0/runners/repos/{owner}/{name}",
 		"GET /v0/runners/app/created",
@@ -143,6 +144,7 @@ func TestProgramLinksAnInstallationItVerified(t *testing.T) {
 		"GET /v0/runners/app/new",
 		"GET /v0/runners/capacity/{host}",
 		"GET /v0/runners/doctor",
+		"GET /v0/runners/job_grants",
 		"GET /v0/runners/jobs",
 		"GET /v0/runners/links",
 		"GET /v0/runners/oauth",
@@ -151,6 +153,8 @@ func TestProgramLinksAnInstallationItVerified(t *testing.T) {
 		"GET /v0/runners/setup",
 		"POST /v0/runners/app",
 		"POST /v0/runners/hook",
+		"POST /v0/runners/job_grants",
+		"POST /v0/runners/job_grants/plan",
 		"POST /v0/runners/links",
 		"POST /v0/runners/oauth",
 		"POST /v0/runners/repos",

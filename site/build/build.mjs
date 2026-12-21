@@ -7,12 +7,14 @@
 //   node build/build.mjs --check   exit 1 if the committed output differs from a fresh build
 //
 // Generated: public/blog.html, public/blog/<slug>.html and .md, public/<page>.html, public/og/**.png,
-// public/sitemap.xml, feed.xml, llms.txt, llms-full.txt, robots.txt, and the parts of public/index.html between its
-// `seo:`, `blog-link:`, `mezze-nav:`, `mezze-footer:` and `agent-prompt:` markers. Everything else under public/ is hand-written (the icons and the template the
+// public/mark.svg, public/sitemap.xml, feed.xml, llms.txt, llms-full.txt, robots.txt, and the parts of public/index.html between its
+// `seo:`, `blog-link:`, `mezze-nav:`, `mezze-footer:`, `agent-prompt:` and `mark:` markers (the marks and the
+// cut gradients, from build/marks.mjs). Everything else under public/ is hand-written (the icons and the template the
 // share images are drawn on come from `npm run og-assets`).
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
+import { POTLUCK_ICON_LINK, TIFFIN_SVG, writeMarks } from "./marks.mjs";
 import { articlePage, authorName, BLOG_LINK, FEED_LINK, homeGraph, indexPage, MEZZE_FOOTER_LINK, MEZZE_NAV_LINK, PAGE_MARKER_PREFIX, seoTags, shareImagePath, url } from "./layout.mjs";
 import { dropTitleHeading, escapeHtml as esc, inline, MarkdownError, toHtml } from "./markdown.mjs";
 import { parsePage, parsePost } from "./frontmatter.mjs";
@@ -27,7 +29,7 @@ export const robotsTxt = () => robotsFor(ORIGIN);
 export const SITE_DIR = join(dirname(fileURLToPath(import.meta.url)), "..");
 
 /** Generated paths under public/ that exist only when there is something to say; stale copies are deleted. */
-const GENERATED_ROOT_FILES = ["blog.html", "sitemap.xml", "feed.xml", "llms.txt", "llms-full.txt", "robots.txt"];
+const GENERATED_ROOT_FILES = ["mark.svg", "blog.html", "sitemap.xml", "feed.xml", "llms.txt", "llms-full.txt", "robots.txt"];
 const GENERATED_DIRS = ["blog", "og"];
 
 
@@ -169,7 +171,7 @@ export function homePage(source, posts) {
   region("mezze-nav:start", "mezze-nav:end", MEZZE_NAV_LINK);
   region("mezze-footer:start", "mezze-footer:end", MEZZE_FOOTER_LINK);
   region("agent-prompt:start", "agent-prompt:end", esc(AGENT_PROMPT));
-  return source;
+  return writeMarks(source, "potluck", "public/index.html");
 }
 
 /**
@@ -180,8 +182,6 @@ export function build({ siteDir = SITE_DIR, contentDir = join(siteDir, "content/
   const posts = loadPosts(contentDir);
   const pages = loadPages(pagesDir);
   const home = readFileSync(join(publicDir, "index.html"), "utf8");
-  const iconLine = home.match(/<link rel="icon" href="data:[^\n]*>/);
-  if (!iconLine) throw new Error("public/index.html has no <link rel=\"icon\" href=\"data:...\"> line");
   for (const p of pages) {
     const file = join(publicDir, `${p.meta.slug}.html`);
     if (existsSync(file) && !readFileSync(file, "utf8").includes(PAGE_MARKER_PREFIX)) throw new Error(`${p.file}: public/${p.meta.slug}.html is a hand-written file; pick another slug`);
@@ -189,6 +189,8 @@ export function build({ siteDir = SITE_DIR, contentDir = join(siteDir, "content/
   const out = new Map();
   const image = (path, title) => out.set(shareImagePath(path), shareImage({ title, address: url(path).replace(/^https:\/\//, "").replace(/\/$/, ""), where: path }));
   out.set("index.html", homePage(home, posts));
+  // The mark as a file, for the hand-written pages' headers (thanks.html, join.html).
+  out.set("mark.svg", `${TIFFIN_SVG}\n`);
   image(HOME.path, HOME.headline);
   out.set("robots.txt", robotsTxt());
   out.set("sitemap.xml", sitemapXml(posts, pages));
@@ -198,15 +200,15 @@ export function build({ siteDir = SITE_DIR, contentDir = join(siteDir, "content/
   const pageLinks = pages.map((p) => ({ path: p.path, title: p.meta.title }));
   const postLinks = posts.map((p) => ({ path: p.path, title: p.meta.title }));
   for (const p of pages) {
-    out.set(`${p.meta.slug}.html`, articlePage(p, iconLine[0], [...pageLinks, ...postLinks].filter((l) => l.path !== p.path)));
+    out.set(`${p.meta.slug}.html`, articlePage(p, POTLUCK_ICON_LINK, [...pageLinks, ...postLinks].filter((l) => l.path !== p.path)));
     image(p.path, p.meta.title);
   }
   if (posts.length) {
     out.set("feed.xml", feedXml(posts));
-    out.set("blog.html", indexPage(posts, iconLine[0]));
+    out.set("blog.html", indexPage(posts, POTLUCK_ICON_LINK));
     image(BLOG.path, BLOG.title);
     for (const p of posts) {
-      out.set(`blog/${p.meta.slug}.html`, articlePage(p, iconLine[0], pageLinks));
+      out.set(`blog/${p.meta.slug}.html`, articlePage(p, POTLUCK_ICON_LINK, pageLinks));
       out.set(`blog/${p.meta.slug}.md`, p.markdown);
       image(p.path, p.meta.title);
     }

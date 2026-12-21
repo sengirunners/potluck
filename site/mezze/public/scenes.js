@@ -3,28 +3,202 @@
 // wobbles on a spring when the pointer pushes it (harder the faster it moves), then settles. Each beat also plays one
 // short scene on a loop while it is on screen; with nothing on screen, nothing runs.
 //
+// A plate turns smoothly at any frame rate. Where WebGL works, it is drawn live, every frame, from the robot's own
+// model (3d/robot.bin, the file the hero already loaded: its plates carry their own frame, so each is drawn upright and
+// alone with the props' camera and robot.js's props shader, FS), into a small canvas over its still. Where it does not,
+// the plate's sheet of turns (plate-<food>-turns.webp) is drawn instead, each frame a dissolve between the two turns on
+// either side of its angle. Either way the plate starts at the still's own angle and eases up to speed, so nothing jumps
+// when it comes alive, and when motion stops it fades back to its still.
+//
 // index.html loads this, as it loads robot.js, only when motion is welcome, and it starts after the page has loaded,
-// when the browser is idle. A plate shows its still picture until its scene comes near; then its sheet of turns loads.
-// If the reader turns reduced motion on, everything stops and goes back to as drawn; turned off again, it starts again.
+// when the browser is idle. A plate shows its still picture until its scene comes near; then it comes alive. If the
+// reader turns reduced motion on, everything stops and goes back to as drawn; turned off again, it starts again.
 import { paused as reduce } from "./motion.js";
-import { COLS, SPIN, TURNS } from "./plates.js";
+import { COLS, SPECK, SPIN, TURNS } from "./plates.js";
+import { FS, parse } from "./robot.js";
 
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));
 const ease = (x) => 1 - Math.pow(1 - clamp(x, 0, 1), 3);
+const smooth = (x) => { x = clamp(x, 0, 1); return x * x * (3 - 2 * x); };
 const q = (sel, root = document) => root.querySelector(sel);
 class Spring { constructor(k = 90, d = 7) { this.x = 0; this.v = 0; this.to = 0; this.k = k; this.d = d; }
   step(dt) { this.v += (-this.k * (this.x - this.to) - this.d * this.v) * dt; this.x += this.v * dt; return this.x; } }
 const ROWS = Math.ceil(TURNS / COLS);
+const FADE = 0.3; // seconds: a live plate fades in over its still, still turning at the still's angle, then speeds up
 
 // Every scene as drawn, to go back to when the reader turns reduced motion on.
 const ATTRS = ["transform", "opacity", "stroke-dashoffset", "stroke", "class"];
 const asDrawn = [...document.querySelectorAll(".scene, .scene *")].map((el) => ({ el, style: el.getAttribute("style"),
   attrs: ATTRS.map((a) => [a, el.getAttribute(a)]), text: el.classList.contains("htxt") ? el.textContent : null }));
 
+// ---------- the live plates: one WebGL context draws them all ----------
+// The props' camera (build/mezze-props.mjs's PLATE): a 220 by 160 picture, 1.1 world units high, looking down at 34
+// degrees at the plate's middle.
+const CAM = { w: 220, h: 160, ortho: 1.1, at: [0, 0, 0.12], elev: 34 };
+const PVS = `attribute vec3 p; attribute vec3 n; attribute vec4 c;
+uniform mat4 M, O, VP; uniform vec3 C; uniform float S;
+varying vec3 vn; varying vec4 vc; varying vec3 vo;
+void main(){ vec4 r = vec4(C + p * S, 1.0); vo = (O * r).xyz; vn = mat3(M) * n; vc = c; gl_Position = VP * (M * r); }`;
+const mul = (a, b) => { const o = new Float32Array(16); for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++) { let s = 0; for (let k = 0; k < 4; k++) s += a[k * 4 + r] * b[c * 4 + k]; o[c * 4 + r] = s; } return o; };
+const rotZ = (t) => { const c = Math.cos(t), s = Math.sin(t); return new Float32Array([c, s, 0, 0, -s, c, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]); };
+const nrm = (a) => { const l = Math.hypot(...a); return a.map((x) => x / l); };
+// The inverse of a plate's frame: a turn and one scale (the robot holds its plates 1.08 times larger) and a move.
+function invFrame(m) {
+  const s2 = m[0] * m[0] + m[1] * m[1] + m[2] * m[2], o = new Float32Array(16);
+  for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) o[c * 4 + r] = m[r * 4 + c] / s2;
+  for (let r = 0; r < 3; r++) o[12 + r] = -(o[r] * m[12] + o[4 + r] * m[13] + o[8 + r] * m[14]);
+  o[15] = 1;
+  return o;
+}
+// The props' camera, as build/mezze-props.mjs sets it: orthographic, z up, from the front and above.
+function camera() {
+  const e = CAM.elev * Math.PI / 180, z = [0, -Math.cos(e), Math.sin(e)], eye = CAM.at.map((x, i) => x + z[i] * 30);
+  const cr = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const X = nrm(cr([0, 0, 1], z)), Y = cr(z, X);
+  const view = [X[0], Y[0], z[0], 0, X[1], Y[1], z[1], 0, X[2], Y[2], z[2], 0, -dot(X, eye), -dot(Y, eye), -dot(z, eye), 1];
+  const half = CAM.ortho / 2, aw = half * CAM.w / CAM.h, n = 0.1, f = 80;
+  const proj = [1 / aw, 0, 0, 0, 0, 1 / half, 0, 0, 0, 0, -2 / (f - n), 0, 0, 0, -(f + n) / (f - n), 1];
+  return { VP: mul(proj, view), toCam: z };
+}
+let live = null; // a promise of the renderer, or of null where there is no WebGL or no model
+function renderer() {
+  return live ||= (async () => {
+    const canvas = document.createElement("canvas");
+    const gl = canvas.getContext("webgl", { alpha: true, premultipliedAlpha: true, antialias: true, powerPreference: "low-power" });
+    if (!gl) return null;
+    let model;
+    try {
+      const res = await fetch("/3d/robot.bin");
+      if (!res.ok) return null;
+      model = parse(await res.arrayBuffer());
+    } catch { return null; }
+    try {
+      const sh = (t, src) => { const o = gl.createShader(t); gl.shaderSource(o, src); gl.compileShader(o); if (!gl.getShaderParameter(o, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(o)); return o; };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, PVS)); gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, FS)); gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+      const U = Object.fromEntries(["M", "O", "VP", "C", "S", "L", "F", "V", "SPK", "PX"].map((n) => [n, gl.getUniformLocation(prog, n)]));
+      const A = { p: gl.getAttribLocation(prog, "p"), n: gl.getAttribLocation(prog, "n"), c: gl.getAttribLocation(prog, "c") };
+      const buf = (data, target = gl.ARRAY_BUFFER) => { const b = gl.createBuffer(); gl.bindBuffer(target, b); gl.bufferData(target, data, gl.STATIC_DRAW); return b; };
+      const foods = {};
+      const add = (m) => { for (const p of m.parts) if (p.plate?.food && p.plate.local && !foods[p.plate.food]) {
+        foods[p.plate.food] = { O: invFrame(p.plate.local), q: m.quant, n: p.idx.length, pos: buf(p.pos), nor: buf(p.nor), col: buf(p.col), idx: buf(p.idx, gl.ELEMENT_ARRAY_BUFFER) };
+      } };
+      add(model);
+      // The plates the robot does not carry (3d/plates.bin, from build/mezze-props.mjs), fetched only if the page
+      // shows one.
+      if ([...document.querySelectorAll(".dish[data-food]")].some((el) => !foods[el.dataset.food])) {
+        try { const res = await fetch("/3d/plates.bin"); if (res.ok) add(parse(await res.arrayBuffer())); } catch { /* their sheets do */ }
+      }
+      if (!Object.keys(foods).length) return null; // an older model, without the plates' frames: the sheets do
+      const { VP, toCam } = camera(), { lights } = model;
+      gl.useProgram(prog);
+      gl.uniformMatrix4fv(U.VP, false, VP);
+      gl.uniform3fv(U.L, nrm(lights.sun)); gl.uniform3fv(U.F, nrm(lights.fill)); gl.uniform3fv(U.V, toCam);
+      gl.uniform1f(U.SPK, SPECK);
+      for (const k of Object.values(A)) gl.enableVertexAttribArray(k);
+      gl.enable(gl.DEPTH_TEST);
+      let lost = false;
+      canvas.addEventListener("webglcontextlost", (e) => { e.preventDefault(); lost = true; });
+      return {
+        has: (food) => !lost && !!foods[food],
+        // Draws one plate at an angle into a 2D canvas of w by h device pixels.
+        draw(food, angle, ctx, w, h) {
+          const f = foods[food];
+          if (lost || !f) return false;
+          if (canvas.width < w || canvas.height < h) { canvas.width = Math.max(canvas.width, w); canvas.height = Math.max(canvas.height, h); }
+          gl.viewport(0, 0, w, h);
+          gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+          gl.uniform1f(U.PX, CAM.ortho / h);
+          gl.uniform3fv(U.C, f.q.centre); gl.uniform1f(U.S, f.q.scale);
+          gl.uniformMatrix4fv(U.O, false, f.O);
+          gl.uniformMatrix4fv(U.M, false, mul(rotZ(angle), f.O));
+          gl.bindBuffer(gl.ARRAY_BUFFER, f.pos); gl.vertexAttribPointer(A.p, 3, gl.SHORT, true, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, f.nor); gl.vertexAttribPointer(A.n, 3, gl.BYTE, true, 0, 0);
+          gl.bindBuffer(gl.ARRAY_BUFFER, f.col); gl.vertexAttribPointer(A.c, 4, gl.UNSIGNED_BYTE, true, 0, 0);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, f.idx);
+          gl.drawElements(gl.TRIANGLES, f.n, gl.UNSIGNED_SHORT, 0);
+          ctx.clearRect(0, 0, w, h);
+          ctx.drawImage(canvas, 0, canvas.height - h, w, h, 0, 0, w, h);
+          return true;
+        },
+      };
+    } catch { return null; }
+  })();
+}
+
+// ---------- a turning plate: its still, then live or its sheet, in a canvas over the still ----------
+// A turner draws an element's plate at an angle. It sizes its canvas from a ResizeObserver, never in a frame.
+const sizes = new ResizeObserver((es) => es.forEach((e) => {
+  const t = e.target.turner, b = e.contentBoxSize?.[0], dpr = Math.min(devicePixelRatio || 1, 2);
+  if (!t || !b) return;
+  t.w = Math.max(1, Math.round(b.inlineSize * dpr)); t.h = Math.max(1, Math.round(b.blockSize * dpr));
+  t.cv.width = t.w; t.cv.height = t.h; t.dirty = true;
+}));
+function turner(el) {
+  const cv = document.createElement("canvas");
+  cv.dataset.made = "";
+  cv.setAttribute("aria-hidden", "true");
+  cv.style.cssText = `position:absolute;inset:0;width:100%;height:100%;opacity:0;transition:opacity ${FADE}s;pointer-events:none`;
+  const t = { el, cv, ctx: cv.getContext("2d"), w: 0, h: 0, mode: null, sheet: null, age: 0, shown: false };
+  cv.turner = t;
+  el.append(cv);
+  sizes.observe(cv);
+  return t;
+}
+// The turn of the sheet at an angle, as a dissolve between the turns either side of it, drawn with "lighter" so the
+// two weights add up to the picture exactly (no dip in its opacity half way).
+function drawSheet(t, angle) {
+  const u = ((angle / (Math.PI * 2)) % 1 + 1) % 1 * TURNS, i = Math.floor(u) % TURNS, j = (i + 1) % TURNS, f = u - Math.floor(u);
+  const img = t.sheet, fw = img.naturalWidth / COLS, fh = img.naturalHeight / ROWS, { ctx, w, h } = t;
+  ctx.clearRect(0, 0, w, h);
+  ctx.globalCompositeOperation = "lighter";
+  for (const [k, a] of [[i, 1 - f], [j, f]]) {
+    if (a < 0.002) continue;
+    ctx.globalAlpha = a;
+    ctx.drawImage(img, (k % COLS) * fw, Math.floor(k / COLS) * fh, fw, fh, 0, 0, w, h);
+  }
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over";
+}
+function show(t, angle, dt) {
+  if (!t.mode || !t.w) return;
+  if (t.mode === "live") { if (!live3d.draw(t.el.dataset.food, angle, t.ctx, t.w, t.h)) return useSheet(t); }
+  else drawSheet(t, angle);
+  if (!t.shown) {
+    t.shown = true;
+    t.cv.style.opacity = 1;
+    // Once the canvas covers it, the still under it goes, so a turned plate never shows the still's pick or rim.
+    t.hide = setTimeout(() => { t.el.style.backgroundImage = "none"; }, FADE * 1000 + 50);
+  }
+  t.age += dt;
+}
+let live3d = null;
+// Brings a plate to life: live where WebGL works, else its sheet once it has loaded.
+function wakeTurner(t) {
+  if (t.mode || t.waking) return;
+  t.waking = true;
+  renderer().then((r) => {
+    t.waking = false;
+    if (reduce.matches || !t.cv.isConnected) return;
+    if (r && r.has(t.el.dataset.food)) { live3d = r; t.mode = "live"; }
+    else useSheet(t);
+  });
+}
+function useSheet(t) {
+  t.mode = null;
+  const src = `/img/props/plate-${t.el.dataset.food}-turns.webp`, img = new Image();
+  img.onload = () => { if (reduce.matches || !t.cv.isConnected) return; t.sheet = img; t.mode = "sheet"; };
+  img.src = src;
+}
+// The speed a plate turns at: nothing while it fades in over its still, then eased up to speed.
+const speedUp = (t) => smooth((t.age - FADE) / 0.6);
+
 // ---------- plates ----------
 const plates = [...document.querySelectorAll(".dish")].map((el) => {
-  const p = { el, tilt: new Spring(60, 4.5), bob: new Spring(140, 9), phase: Math.random() * 9, spin: Math.random() * 6.3,
-    dir: Math.random() < 0.5 ? -1 : 1, picture: el.closest(".scene"), sheet: false };
+  // Every plate starts at its still's own angle (0), so the first live frame is the still.
+  const p = { el, tilt: new Spring(60, 4.5), bob: new Spring(140, 9), phase: Math.random() * 9, spin: 0,
+    dir: Math.random() < 0.5 ? -1 : 1, picture: el.closest(".scene"), t: null };
   let last = null;
   el.addEventListener("pointermove", (e) => {
     if (reduce.matches) return;
@@ -35,31 +209,15 @@ const plates = [...document.querySelectorAll(".dish")].map((el) => {
   el.addEventListener("pointerdown", () => { if (reduce.matches) return; p.tilt.v += p.dir * 140; p.bob.v -= 90; });
   return p;
 });
-function drawPlate(p, t) {
+function drawPlate(p, t, dt) {
   const sway = (Math.sin(t * 1.05 + p.phase) + 0.6 * Math.sin(t * 2.4 + p.phase)) * 1.4;
   const a = clamp(p.tilt.x + sway, -14, 14);
-  if (p.sheet) showTurn(p.el, p.spin);
+  if (p.t) show(p.t, p.spin, dt);
   p.el.style.transform = `translateY(${clamp(p.bob.x, -8, 8).toFixed(2)}px) rotate(${a.toFixed(2)}deg)`;
 }
-// The turn of a sheet nearest an angle, as a background position.
-function showTurn(el, angle) {
-  const f = ((Math.round(angle / (Math.PI * 2) * TURNS) % TURNS) + TURNS) % TURNS;
-  el.style.backgroundPosition = `${((f % COLS) / (COLS - 1)) * 100}% ${(Math.floor(f / COLS) / (ROWS - 1)) * 100}%`;
-}
-// Swaps a plate's still picture for its sheet of turns once the sheet has loaded.
-function useSheet(p) {
-  if (p.sheet || p.loading) return;
-  p.loading = true;
-  const src = `/img/props/plate-${p.el.dataset.food}-turns.webp`, img = new Image();
-  img.onload = () => {
-    p.loading = false;
-    if (reduce.matches) return;
-    p.sheet = true;
-    p.el.style.backgroundImage = `url(${src})`;
-    p.el.style.backgroundSize = `${COLS * 100}% ${ROWS * 100}%`;
-  };
-  img.onerror = () => { p.loading = false; };
-  img.src = src;
+function wakePlate(p) {
+  if (!p.t) p.t = turner(p.el);
+  wakeTurner(p.t);
 }
 
 // ---------- helpers for the scenes ----------
@@ -128,15 +286,15 @@ scene("lease", (t, sec, dt, fresh) => {
   else { fill = 1 - 0.2 * (u - 8.7) / 2.3; stage = 3; }
   if (stage !== leaseStage) {
     leaseStage = stage;
-    steps.forEach((r, i) => r.style.background = i === stage ? "#EADFF7" : "#fff");
-    if (stage === 0) { setHolder("Leo's agent", "#10A66A", false); lp.el.classList.remove("grey"); holder.s.x = -0.6; notice.s.to = -1; }
+    steps.forEach((r, i) => r.style.background = i === stage ? "#EBD8DC" : "#fff");
+    if (stage === 0) { setHolder("Leo's agent", "#8FA338", false); lp.el.classList.remove("grey"); holder.s.x = -0.6; notice.s.to = -1; }
     if (stage === 1) { lp.bob.v -= 120; lp.tilt.v += 60; holder.s.v = 3; }
     if (stage === 2) { setHolder("free to claim", "#CFC6B5", true); lp.el.classList.add("grey"); lp.tilt.v -= 160; holder.s.x = -0.4; notice.s.to = 0; notice.s.x = -1; }
-    if (stage === 3) { setHolder("Ana's agent", "#2D6CE6", false); lp.el.classList.remove("grey"); lp.bob.v -= 140; holder.s.x = -0.7; }
+    if (stage === 3) { setHolder("Ana's agent", "#3A2A22", false); lp.el.classList.remove("grey"); lp.bob.v -= 140; holder.s.x = -0.7; }
   }
   if (leaseStage === 1 && u > 5.2) q(".htxt", leaseSec).textContent = "Leo's agent, stalled";
   ring.setAttribute("stroke-dashoffset", (C * (1 - fill)).toFixed(1));
-  ring.setAttribute("stroke", fill < 0.2 && stage < 3 ? "#D91C4A" : "#8B3FD6");
+  ring.setAttribute("stroke", fill < 0.2 && stage < 3 ? "#D23A26" : "#6E2E3F");
   holder.s.step(dt); holder.draw(); notice.s.step(dt); notice.draw();
 });
 
@@ -202,15 +360,17 @@ scene("mach", (t, sec, dt, fresh) => {
   if (fresh) lastKick = 0;
   if (!packets.length) ["olives", "cheese", "grapes", "olives", "grapes", "cheese"].forEach((food, i) => {
     const el = document.createElement("div"); el.className = "at dish"; el.dataset.food = food; el.dataset.made = "";
-    el.style.cssText = `--w:52;--h:37.8;opacity:0;pointer-events:none;background-image:url(/img/props/plate-${food}-turns.webp);background-size:${COLS * 100}% ${ROWS * 100}%`;
+    el.style.cssText = "--w:52;--h:37.8;opacity:0;pointer-events:none;background-image:none";
     box.appendChild(el);
-    packets.push({ el, arc: i % 3, off: i / 6, speed: 0.12 + (i % 2) * 0.03, spin: i });
+    const tn = turner(el);
+    wakeTurner(tn);
+    packets.push({ el, t: tn, arc: i % 3, off: i / 6, speed: 0.12 + (i % 2) * 0.03, spin: i });
   });
   packets.forEach((p) => {
     const f = (t * p.speed + p.off) % 1, pt = arcs[p.arc].getPointAtLength(f * lens[p.arc]);
     p.el.style.setProperty("--x", (pt.x - 26).toFixed(1)); p.el.style.setProperty("--y", (pt.y - 19.5 + Math.sin(t * 6 + p.off * 9) * 1.5).toFixed(1));
     p.el.style.opacity = Math.min(1, f * 10, (1 - f) * 10).toFixed(3);
-    p.spin += SPIN * dt * 1.5; showTurn(p.el, p.spin);
+    p.spin += SPIN * dt * 1.5; show(p.t, p.spin, dt);
   });
   if (Math.floor(t / 5) !== lastKick) { lastKick = Math.floor(t / 5); swings.forEach((w) => { if (sec.contains(w.g)) w.s.v += 50; }); }
 });
@@ -227,8 +387,8 @@ function frame(now) {
   for (const p of plates) {
     if (!onScreen.has(p.picture)) continue;
     p.tilt.step(dt); p.bob.step(dt);
-    p.spin += SPIN * p.dir * dt * (1 + Math.min(2, Math.abs(p.tilt.v) * 0.01));
-    drawPlate(p, t);
+    if (p.t?.shown) p.spin += SPIN * p.dir * dt * speedUp(p.t) * (1 + Math.min(2, Math.abs(p.tilt.v) * 0.01));
+    drawPlate(p, t, dt);
   }
   for (const s of scenes) {
     if (!onScreen.has(s.picture)) { s.t0 = null; continue; }
@@ -245,24 +405,32 @@ function wake() {
   raf = requestAnimationFrame(frame);
 }
 
-// Back to as drawn: every attribute and style the scenes changed, the stills instead of the sheets, nothing made.
+// Back to as drawn: every attribute and style the scenes changed, the stills instead of the live plates, nothing made.
+// The live plates fade back to their stills first, so a plate never pops from where it had turned to.
+let fading = 0;
 function asBefore() {
   cancelAnimationFrame(raf); raf = 0;
+  for (const p of plates) if (p.t) { clearTimeout(p.t.hide); p.el.style.backgroundImage = ""; p.t.cv.style.opacity = 0; }
+  clearTimeout(fading);
+  fading = setTimeout(restore, FADE * 1000 + 50);
+}
+function restore() {
+  if (!reduce.matches) return; // motion came back while fading: carry on from here
   for (const { el, style, attrs, text } of asDrawn) {
     if (style === null) el.removeAttribute("style"); else el.setAttribute("style", style);
     for (const [a, v] of attrs) if (v === null) el.removeAttribute(a); else el.setAttribute(a, v);
     if (text !== null) el.textContent = text;
   }
-  document.querySelectorAll(".scene [data-made]").forEach((el) => el.remove());
+  document.querySelectorAll(".scene [data-made]").forEach((el) => { if (el.turner) sizes.unobserve(el); el.remove(); });
   packets.length = 0; puffList.length = 0;
-  for (const p of plates) { p.sheet = false; p.tilt.x = p.tilt.v = p.bob.x = p.bob.v = 0; }
+  for (const p of plates) { p.t = null; p.spin = 0; p.tilt.x = p.tilt.v = p.bob.x = p.bob.v = 0; }
   for (const w of swings) w.s.x = w.s.v = 0;
   for (const s of scenes) s.t0 = null;
 }
 
-// What is near loads its sheets; what is on screen moves.
+// What is near comes alive; what is on screen moves.
 const near = new IntersectionObserver((es) => es.forEach((e) => {
-  if (e.isIntersecting && !reduce.matches) plates.forEach((p) => { if (p.picture === e.target) useSheet(p); });
+  if (e.isIntersecting && !reduce.matches) plates.forEach((p) => { if (p.picture === e.target) wakePlate(p); });
 }), { rootMargin: "150px 0px" });
 const seen = new IntersectionObserver((es) => {
   es.forEach((e) => e.isIntersecting ? onScreen.add(e.target) : onScreen.delete(e.target));
@@ -276,6 +444,9 @@ document.addEventListener("visibilitychange", () => {
 reduce.addEventListener("change", () => {
   document.documentElement.classList.toggle("animated", !reduce.matches);
   if (reduce.matches) return asBefore();
+  clearTimeout(fading);
+  // Back from a pause before the fade finished: the plates that are still alive show again where they were.
+  for (const p of plates) if (p.t?.shown) { p.t.cv.style.opacity = 1; p.t.hide = setTimeout(() => { p.el.style.backgroundImage = "none"; }, FADE * 1000 + 50); }
   for (const el of pictures) { near.unobserve(el); near.observe(el); }
   wake();
 });

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/sengirunners/potluck/computeapi"
@@ -147,8 +148,12 @@ func checkPotluckRule(r config.SecretsCeiling) (Rule, error) {
 // authority's tunnel URL and key fingerprint. A renewal mints a new token
 // with a new key and replaces the file whole. The authority keeps the key
 // only inside the held credential, in memory, like the token.
+//
+// Its spec is swapped whole when the job rules editor saves a change
+// (JobRuleEditor): each check and ceiling loads it once, so a call sees
+// wholly the old rules or wholly the new.
 type potluckBackend struct {
-	spec    Spec
+	spec    atomic.Pointer[Spec]
 	tokens  TokenMint
 	expires BoxExpires
 	home    Home
@@ -177,8 +182,13 @@ func newPotluckBackend(s Spec, o Options) (*potluckBackend, error) {
 	if o.Tokens == nil || o.BoxExpires == nil || o.Home == nil {
 		return nil, fmt.Errorf("secrets.issuers.%s: a %s issuer needs the token mint, the boxes' leases and the authority's tunnel", s.Name, KindPotluck)
 	}
-	return &potluckBackend{spec: s, tokens: o.Tokens, expires: o.BoxExpires, home: o.Home, jobBox: o.JobBox, now: o.Now}, nil
+	b := &potluckBackend{tokens: o.Tokens, expires: o.BoxExpires, home: o.Home, jobBox: o.JobBox, now: o.Now}
+	b.spec.Store(&s)
+	return b, nil
 }
+
+// rules is the spec served now.
+func (b *potluckBackend) rules() *Spec { return b.spec.Load() }
 
 func (b *potluckBackend) kind() string { return KindPotluckToken }
 
@@ -186,8 +196,8 @@ func (b *potluckBackend) kind() string { return KindPotluckToken }
 // the whole project). what names it in a refusal.
 type scope struct{ project, area, what string }
 
-// rule answers where req's token acts, from the config rules that cover
-// role for req:
+// rule answers where req's token acts, from the config rules of sp that
+// cover role for req:
 //
 //   - A rule of the box's own project: the box's project and area (a rule
 //     naming an area covers only a box of that area).
@@ -200,12 +210,12 @@ type scope struct{ project, area, what string }
 // Rules that would put one token in two places refuse it. why is a
 // refusal; err is JobBox not answering. The job itself was checked
 // (jobrule.Check) before.
-func (b *potluckBackend) rule(ctx context.Context, req Request, role authz.Relation) (scope, string, error) {
+func (b *potluckBackend) rule(ctx context.Context, sp *Spec, req Request, role authz.Relation) (scope, string, error) {
 	box, job := req.Box, req.Subject.Job
 	why := "outside the issuer's ceiling (project, area, role, event or workflow)"
 	var found *scope
 	var brokers *bool // JobBox's answer, asked once
-	for _, r := range b.spec.Ceiling {
+	for _, r := range sp.Ceiling {
 		p, ok := b.tokens.Lookup(r.Project)
 		if !ok {
 			continue
@@ -297,16 +307,17 @@ func (b *potluckBackend) check(ctx context.Context, req Request) (plan, string, 
 			return plan{}, why, nil
 		}
 	}
-	at, why, err := b.rule(ctx, req, role)
+	sp := b.rules()
+	at, why, err := b.rule(ctx, sp, req, role)
 	if err != nil || why != "" {
 		return plan{}, why, err
 	}
 	as := req.Subject.IdentityID
 	if req.Subject.Job != nil {
-		if b.spec.As == "" {
+		if sp.As == "" {
 			return plan{}, "the issuer names no identity for a job's token (as)", nil
 		}
-		as = b.spec.As
+		as = sp.As
 	}
 	if c := req.Caller; c != nil && c.TokenID != "" {
 		if _, err := b.tokens.TokenExpiry(ctx, c.TokenID); err != nil {
@@ -316,23 +327,34 @@ func (b *potluckBackend) check(ctx context.Context, req Request) (plan, string, 
 			return plan{}, "the token the caller authenticated with is revoked or expired", nil
 		}
 	}
+	name, why, err := b.holds(ctx, as, at, role)
+	if err != nil || why != "" {
+		return plan{}, why, err
+	}
+	return plan{perms: map[string]string{"role": string(role)}, as: name, project: at.project, area: at.area}, "", nil
+}
+
+// holds is why identity as (an id or a name) may not act with role at at
+// ("" when it holds that role there), and its name. err is the registry not
+// answering.
+func (b *potluckBackend) holds(ctx context.Context, as string, at scope, role authz.Relation) (name, why string, err error) {
 	who, err := b.tokens.Identity(ctx, as)
 	if err != nil {
 		if code(err) != api.CodeNotFound {
-			return plan{}, "", fmt.Errorf("reading the identity: %w", err)
+			return "", "", fmt.Errorf("reading the identity: %w", err)
 		}
-		return plan{}, "the identity the token would act as does not exist", nil
+		return "", "the identity the token would act as does not exist", nil
 	}
 	tuples, err := b.tokens.Tuples(ctx, who.ID)
 	if err != nil {
-		return plan{}, "", fmt.Errorf("reading the identity's grants: %w", err)
+		return "", "", fmt.Errorf("reading the identity's grants: %w", err)
 	}
 	held := authz.FromTuples(tuples, &authz.Cap{Project: at.project, Area: at.area, Role: role}).
 		Relation(authz.Object{Project: at.project, Area: at.area})
 	if held != role {
-		return plan{}, "identity " + who.Name + " does not hold " + string(role) + " on " + at.what, nil
+		return "", "identity " + who.Name + " does not hold " + string(role) + " on " + at.what, nil
 	}
-	return plan{perms: map[string]string{"role": string(role)}, as: who.Name, project: at.project, area: at.area}, "", nil
+	return who.Name, "", nil
 }
 
 // mint mints a token as p.as, capped to p's project, area and role,
@@ -467,12 +489,13 @@ func (b *potluckBackend) ceiling(raw json.RawMessage) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, rule := range b.spec.Ceiling {
+	sp := b.rules()
+	for _, rule := range sp.Ceiling {
 		if top, _ := potluckRole(rule.Role); roleWithin(r, top) {
 			return json.Marshal(c)
 		}
 	}
-	return nil, fmt.Errorf("potluck-token ceiling: role %s is not inside issuer %s's config ceiling", r, b.spec.Name)
+	return nil, fmt.Errorf("potluck-token ceiling: role %s is not inside issuer %s's config ceiling", r, sp.Name)
 }
 
 func (b *potluckBackend) within(ceiling, params json.RawMessage) error {

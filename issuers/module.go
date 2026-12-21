@@ -123,6 +123,9 @@ func NewModule(d *core.Deps) *Module {
 		m.iss = append(m.iss, iss)
 		m.started = append(m.started, make(chan struct{}))
 		Register(d, iss)
+		if ed := newJobRuleEditor(d.Config.Home, iss, m.poke); ed != nil {
+			d.Provide(jobRulesService, ed)
+		}
 	}
 	// A provider-lease issuer runs only where the embedding program
 	// registered a backend: every other daemon has no such issuer, and mints

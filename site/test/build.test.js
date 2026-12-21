@@ -72,7 +72,7 @@ test("with no posts there is no blog page, feed or Blog link, and the sitemap li
   const dir = emptyDir(t);
   const { files, posts } = build({ contentDir: dir, pagesDir: dir });
   assert.equal(posts.length, 0);
-  assert.deepEqual([...files.keys()].sort(), ["index.html", "llms-full.txt", "llms.txt", "og/home.png", "robots.txt", "sitemap.xml"]);
+  assert.deepEqual([...files.keys()].sort(), ["index.html", "llms-full.txt", "llms.txt", "mark.svg", "og/home.png", "robots.txt", "sitemap.xml"]);
   assert.deepEqual(sitemapEntries(posts).map((e) => e.loc), [`${ORIGIN}/`]);
   assert.doesNotMatch(files.get("index.html"), /href="\/blog"/);
   assert.doesNotMatch(files.get("llms.txt"), /## Blog/);
