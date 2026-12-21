@@ -170,34 +170,47 @@ func (g *GitHub) String() string {
 	return "github.com/" + g.Repo
 }
 
-// ghRelease is the part of GitHub's release listing read here.
+// ghRelease is the part of GitHub's release listing read here. Created is
+// the date of the commit the release's tag names: the order GitHub's own
+// "latest" release goes by.
 type ghRelease struct {
-	Tag        string `json:"tag_name"`
-	Draft      bool   `json:"draft"`
-	Prerelease bool   `json:"prerelease"`
-	Assets     []struct {
-		Name string `json:"name"`
-		URL  string `json:"url"`
-	} `json:"assets"`
+	Tag        string    `json:"tag_name"`
+	Created    time.Time `json:"created_at"`
+	Draft      bool      `json:"draft"`
+	Prerelease bool      `json:"prerelease"`
+	Assets     []ghAsset `json:"assets"`
 }
 
-// newest picks the release to install from GitHub's listing (newest first).
+// ghAsset is one file of a release.
+type ghAsset struct {
+	Name string `json:"name"`
+	URL  string `json:"url"`
+}
+
+// newest picks the release to install from GitHub's listing: of the
+// published potluck releases with a manifest, the one made last. GitHub does
+// not keep its listing in that order, so it is never read as newest first; of
+// two made at the same time, the one listed first.
 func newest(data []byte) (ghRelease, error) {
 	var rs []ghRelease
 	if err := json.Unmarshal(data, &rs); err != nil {
 		return ghRelease{}, fmt.Errorf("release listing: %w", err)
 	}
+	var out ghRelease
+	found := false
 	for _, r := range rs {
-		if r.Draft || r.Prerelease || !strings.HasPrefix(r.Tag, TagPrefix) {
+		if r.Draft || r.Prerelease || !strings.HasPrefix(r.Tag, TagPrefix) ||
+			!slices.ContainsFunc(r.Assets, func(a ghAsset) bool { return a.Name == release.ManifestFile }) {
 			continue
 		}
-		for _, a := range r.Assets {
-			if a.Name == release.ManifestFile {
-				return r, nil
-			}
+		if !found || r.Created.After(out.Created) {
+			out, found = r, true
 		}
 	}
-	return ghRelease{}, errors.New("no published potluck release yet")
+	if !found {
+		return ghRelease{}, errors.New("no published potluck release yet")
+	}
+	return out, nil
 }
 
 func (g *GitHub) Manifest() ([]byte, []byte, error) {

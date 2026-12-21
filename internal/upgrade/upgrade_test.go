@@ -231,12 +231,15 @@ func TestGitHubSource(t *testing.T) {
 		if r.URL.Path == "/repos/sengirunners/potluck/releases" {
 			asset := func(n string) map[string]string { return map[string]string{"name": n, "url": srv.URL + "/assets/" + n} }
 			files := []map[string]string{asset("manifest.json"), asset("manifest.json.sig"), asset(release.Potluck.Tarball("main-1eacf23e722f", "linux", "amd64"))}
+			// GitHub does not list releases newest first: an older one may come first.
 			_ = json.NewEncoder(w).Encode([]map[string]any{
-				{"tag_name": "potluck-main-ffffffffffff", "draft": true, "assets": files},
-				{"tag_name": "potluck-main-eeeeeeeeeeee", "prerelease": true, "assets": files},
-				{"tag_name": "zm-main-dddddddddddd", "assets": files},
-				{"tag_name": "potluck-main-cccccccccccc", "assets": []any{}},
-				{"tag_name": "potluck-main-1eacf23e722f", "assets": files},
+				{"tag_name": "potluck-main-0ddc0ffee000", "created_at": "2026-12-21T06:47:34Z", "assets": files},
+				{"tag_name": "potluck-main-ffffffffffff", "created_at": "2026-12-22T00:00:00Z", "draft": true, "assets": files},
+				{"tag_name": "potluck-main-eeeeeeeeeeee", "created_at": "2026-12-22T00:00:00Z", "prerelease": true, "assets": files},
+				{"tag_name": "zm-main-dddddddddddd", "created_at": "2026-12-22T00:00:00Z", "assets": files},
+				{"tag_name": "potluck-main-cccccccccccc", "created_at": "2026-12-22T00:00:00Z", "assets": []any{}},
+				{"tag_name": "potluck-main-1eacf23e722f", "created_at": "2026-12-21T08:22:12Z", "assets": files},
+				{"tag_name": "potluck-main-3da31f0ad4d8", "created_at": "2026-12-20T19:23:41Z", "assets": files},
 			})
 			return
 		}
