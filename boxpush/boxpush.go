@@ -27,7 +27,9 @@
 // with Untracked, each listed) go as a second commit on top, written
 // with a temporary index: the renter's refs, index and working tree are
 // never touched (its object store gains the unreachable objects, which git
-// prunes). Owned by sandboxes (zm-eakh.12.5).
+// prunes). With Against the box can also compare its checkout with a remote
+// branch (against.go), still without the history between. Owned by sandboxes
+// (zm-eakh.12.5).
 package boxpush
 
 import (
@@ -67,8 +69,12 @@ type MakeOptions struct {
 	// Untracked (with Dirty) adds the files git neither tracks nor ignores
 	// (an untracked .env among them): Bundle.Untracked lists each.
 	Untracked bool
-	Full      bool  // the whole history, not one commit
-	Max       int64 // bundle size limit in bytes (default DefaultMax)
+	Full      bool // the whole history, not one commit
+	// Against is a remote-tracking branch here (origin/main): the box gets it
+	// too, with the commit the two forked from, so a diff against it works
+	// there (against.go says what the box sees). Not with Full.
+	Against string
+	Max     int64 // bundle size limit in bytes (default DefaultMax)
 	// Have are commits the box holds (Have answers them). Those that are
 	// here and ancestors of the commit sent become the bundle's base: it
 	// carries only what the commit adds to them. Not with Full.
@@ -90,6 +96,8 @@ type Bundle struct {
 	Base []string
 	// Untracked are the untracked files the dirty commit carries (Untracked).
 	Untracked []string
+	// Against is the remote branch it carries beside Head (MakeOptions.Against).
+	Against Against
 }
 
 // Close removes the bundle's file.
@@ -126,6 +134,7 @@ type Source struct {
 	Head      string   // the commit the box checks out: Commit, or the dirty commit on top
 	Shallow   string   // the commits the box marks shallow, space-separated
 	Untracked []string // the untracked files the dirty commit carries
+	Against   Against  // the remote branch that goes with it (MakeOptions.Against)
 	full      bool
 	max       int64
 	format    string
@@ -142,6 +151,9 @@ func Resolve(ctx context.Context, o MakeOptions) (*Source, error) {
 	}
 	if o.Dir == "" {
 		o.Dir = "."
+	}
+	if o.Against != "" && o.Full {
+		return nil, fmt.Errorf("a push of the whole history does not also carry a branch to compare against: leave one out")
 	}
 	top, err := git(ctx, o.Dir, nil, nil, "rev-parse", "--show-toplevel")
 	if err != nil {
@@ -166,6 +178,11 @@ func Resolve(ctx context.Context, o MakeOptions) (*Source, error) {
 	}
 	if !s.full {
 		s.Shallow = s.Commit
+		if o.Against != "" {
+			if err := s.against(ctx, o.Against); err != nil {
+				return nil, err
+			}
+		}
 	} else if p, err := git(ctx, s.Repo, nil, nil, "rev-parse", "--path-format=absolute", "--git-path", "shallow"); err == nil {
 		// A shallow checkout's history stops where its own does.
 		if sh, err := os.ReadFile(line(p)); err == nil {
@@ -190,12 +207,13 @@ func Make(ctx context.Context, o MakeOptions) (*Bundle, error) {
 // (as a box answered them, Have) that are here and ancestors of s (not with
 // Full), refusing a bundle over the limit.
 func (s *Source) Bundle(ctx context.Context, have []string) (*Bundle, error) {
-	b := &Bundle{Repo: s.Repo, Commit: s.Commit, Head: s.Head, Shallow: s.Shallow, Untracked: s.Untracked}
+	b := &Bundle{Repo: s.Repo, Commit: s.Commit, Head: s.Head, Shallow: s.Shallow, Untracked: s.Untracked, Against: s.Against}
 	// The objects: the commits and their trees only, or the whole history.
 	walk := []string{"rev-list", "--objects", "--no-walk", b.Commit}
 	if b.Head != b.Commit {
 		walk = append(walk, b.Head)
 	}
+	walk = append(walk, b.Against.commits()...)
 	var err error
 	if s.full {
 		walk = []string{"rev-list", "--objects", b.Head}
@@ -219,7 +237,19 @@ func (s *Source) Bundle(ctx context.Context, have []string) (*Bundle, error) {
 		}
 		objs = without(objs, held)
 		pack = append(pack, "--revs", "--thin", "--shallow")
-		in = []byte("--shallow " + b.Commit + "\n" + b.Head + "\n")
+		in = nil
+		for _, c := range strings.Fields(b.Shallow) {
+			in = append(in, "--shallow "+c+"\n"...)
+		}
+		if b.Against.Ref != "" {
+			// The fork point may be older than a base: cut the base's history
+			// too, so only what its own tree holds counts as held.
+			for _, c := range b.Base {
+				in = append(in, "--shallow "+c+"\n"...)
+			}
+			in = append(in, b.Against.Tip+"\n"...)
+		}
+		in = append(in, b.Head+"\n"...)
 		for _, c := range b.Base {
 			in = append(in, "^"+c+"\n"...)
 		}
@@ -249,7 +279,11 @@ func (s *Source) Bundle(ctx context.Context, have []string) (*Bundle, error) {
 	for _, c := range b.Base {
 		head += "-" + c + "\n"
 	}
-	fmt.Fprintf(w, "%s%s %s\n\n", head, b.Head, PushRef)
+	head += b.Head + " " + PushRef + "\n"
+	if b.Against.Ref != "" {
+		head += b.Against.Tip + " " + AgainstRef + "\n"
+	}
+	fmt.Fprintf(w, "%s\n", head)
 	cmd := exec.CommandContext(ctx, "git", pack...)
 	cmd.Dir, cmd.Stdin, cmd.Stdout = b.Repo, bytes.NewReader(in), w
 	var errb bytes.Buffer
@@ -404,17 +438,30 @@ func dirtyCommit(ctx context.Context, repo, parent string, untracked bool) (stri
 	if err != nil {
 		return "", nil, err
 	}
-	when, err := git(ctx, repo, nil, nil, "show", "-s", "--format=%ct %cz", parent)
+	c, err := writeCommit(ctx, repo, line(tree), parent, "zm: uncommitted changes\n", parent)
+	return c, added, err
+}
+
+// commitTree writes a commit of commit's tree on parents, dated as commit is.
+func commitTree(ctx context.Context, repo, commit, msg string, parents ...string) (string, error) {
+	return writeCommit(ctx, repo, commit+"^{tree}", commit, msg, parents...)
+}
+
+// writeCommit writes a commit of tree on parents and answers its id. Its
+// dates are the commit dated's, so the same input makes the same commit.
+func writeCommit(ctx context.Context, repo, tree, dated, msg string, parents ...string) (string, error) {
+	when, err := git(ctx, repo, nil, nil, "show", "-s", "--format=%ct %cz", dated)
 	if err != nil {
-		return "", nil, err
+		return "", err
 	}
 	id := []string{"GIT_AUTHOR_NAME=zm", "GIT_AUTHOR_EMAIL=zm@localhost", "GIT_COMMITTER_NAME=zm", "GIT_COMMITTER_EMAIL=zm@localhost",
 		"GIT_AUTHOR_DATE=@" + line(when), "GIT_COMMITTER_DATE=@" + line(when)}
-	c, err := git(ctx, repo, id, strings.NewReader("zm: uncommitted changes\n"), "commit-tree", line(tree), "-p", parent)
-	if err != nil {
-		return "", nil, err
+	args := []string{"commit-tree", tree}
+	for _, p := range parents {
+		args = append(args, "-p", p)
 	}
-	return line(c), added, nil
+	c, err := git(ctx, repo, id, strings.NewReader(msg), args...)
+	return line(c), err
 }
 
 type limitWriter struct {

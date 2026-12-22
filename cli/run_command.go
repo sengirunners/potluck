@@ -109,6 +109,7 @@ machine of another member's, name a --template, not an --image.`,
 	f.StringVar(&o.net, "net", "on", netUsage)
 	roomFlag(f, &o.room, roomwait.Default, noRoomWhile)
 	o.push.add(f)
+	o.push.addAgainst(f)
 	o.df.Add(f)
 	databaseFlags(cmd, &o.database)
 	return cmd

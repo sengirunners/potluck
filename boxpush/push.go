@@ -159,12 +159,13 @@ basedir() { case "$1" in "") base= ;; /*) base="$1" ;; *) base="$HOME/$1" ;; esa
 `
 
 // shHave answers the commits the box holds for dest $1, one per line: its
-// last push's, and with a base $2 the ids the base's HEAD and refs name,
+// last push's (and its parents: a commit made for --against stands on the
+// one sent, which is what a later commit can build on), and with a base $2 the ids the base's HEAD and refs name,
 // read as files (no git runs in the base, so its config is never read).
 // What it cannot read is left out: the push then sends more.
 const shHave = ShSum + shGdir + `asked="$1"
 case "$1" in /*) dest="$1" ;; *) dest="$HOME/$1" ;; esac
-if [ -d "$dest" ]; then ( gdir && [ -f "$g/HEAD" ] && git --git-dir="$g" rev-parse -q --verify refs/zm/push ) 2>/dev/null; fi
+if [ -d "$dest" ]; then ( gdir && [ -f "$g/HEAD" ] && git --git-dir="$g" rev-parse -q --verify refs/zm/push && git --git-dir="$g" rev-parse "refs/zm/push^@" ) 2>/dev/null; fi
 basedir "$2"
 if [ -z "$base" ] && [ "$3" = auto ] && [ -d "$HOME/.potluck-base/objects" ]; then
   base=$HOME/.potluck-base
@@ -252,17 +253,26 @@ fi
 # The commits the bundle builds on ($8) must be here, or nothing is checked
 # out and the chunks go: the same commit pushed whole is another bundle. git
 # takes them only from its own refs, so each is named under refs/zm/base for
-# the fetch (and marked shallow: the base's history may stop there).
+# the fetch (and marked shallow: the base's history may stop there; not the
+# commit sent itself, here from an earlier push: --against needs its parents).
 for p in $8; do
   git cat-file -e "$p^{commit}" 2>/dev/null || refuse "the box does not hold $p, which the bundle builds on"
-  grep -qx "$p" "$g/shallow" 2>/dev/null || echo "$p" >>"$g/shallow"
+  [ "$p" = "$6" ] || grep -qx "$p" "$g/shallow" 2>/dev/null || echo "$p" >>"$g/shallow"
   git update-ref "refs/zm/base/$p" "$p"
 done
 for s in $5; do grep -qx "$s" "$g/shallow" 2>/dev/null || echo "$s" >>"$g/shallow"; done
+# The remote branch an earlier push brought goes, unless something here moved
+# it since: left, it would be compared with as if it were current.
+if [ -f "$g/potluck-against" ]; then
+  while read -r r o; do git update-ref -d "$r" "$o" 2>/dev/null || :; done <"$g/potluck-against"
+  rm -f "$g/potluck-against"
+fi
+# Noted as soon as it is here: a finish that dies later leaves it to the next.
+note() { [ -z "$1" ] || printf '%s %s\n' "$1" "$(git rev-parse "$1")" >"$g/potluck-against"; }
 # A bundle built on commits the box holds can still lack what they lead to
 # (a base without its blobs): any failure of its fetch or checkout is a
 # refusal, so the whole commit goes in instead.
-if git -c maintenance.auto=false -c core.alternateRefsCommand=true fetch -q "$b" "+refs/zm/push:refs/zm/push" && git -c advice.detachedHead=false checkout -q -f --detach "$6"; then :; else
+if git -c maintenance.auto=false -c core.alternateRefsCommand=true fetch -q "$b" "+refs/zm/push:refs/zm/push" ${9:+"+refs/zm/against:$9"} && note "$9" && git -c advice.detachedHead=false checkout -q -f --detach "$6"; then :; else
   git for-each-ref --format='delete %(refname)' refs/zm/base | git update-ref --stdin
   [ -z "$8" ] || refuse "the bundle built on what the box holds did not check out"
   echo "the bundle did not check out" >&2; exit 1
@@ -313,7 +323,7 @@ func Push(ctx context.Context, exec ExecFunc, b *Bundle, o PushOptions) (Result,
 		return res, err
 	}
 	x, err := Retry(ctx, o.Retries, func() (computeapi.RunTargetExec, error) {
-		return exec(ctx, computeapi.ExecRunTargetRequest{Argv: Script(shFinish, s.Key, strconv.Itoa(s.Chunks), b.Sum, o.Dest, b.Shallow, b.Head, o.Base, strings.Join(b.Base, " ")), TimeoutS: FinishTimeoutS})
+		return exec(ctx, computeapi.ExecRunTargetRequest{Argv: Script(shFinish, s.Key, strconv.Itoa(s.Chunks), b.Sum, o.Dest, b.Shallow, b.Head, o.Base, strings.Join(b.Base, " "), b.Against.Ref), TimeoutS: FinishTimeoutS})
 	})
 	if err != nil {
 		return res, fmt.Errorf("checking out in the box: %w", err)

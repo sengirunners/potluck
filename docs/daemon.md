@@ -1277,6 +1277,12 @@ no credential to get one: the renter's client sends it.
   top, and `--include-untracked` with it the files git neither tracks nor ignores, each named on stderr (an untracked
   `.env` never goes unasked). It is written through a temporary index, so the renter's refs, index and files are
   untouched.
+- `--against origin/main` also sends that remote branch as the renter's checkout has it, so `git diff origin/main...`,
+  `git merge-base` and a test runner's `--changed origin/main` answer in the box as they do at home. No history goes:
+  the box gets the fork point's tree and the branch's tree, and `HEAD` and `refs/remotes/origin/main` as commits on
+  the fork point (each the renter's own commit where it is the fork point). So `HEAD` has another id than the
+  renter's, as with `--dirty`; the renter's commit is its first parent. The branch's log and commit counts are not
+  there. Not with `--full`.
 - It refuses a bundle over the limit (default 128 MiB) before anything is sent.
 - It ships it through `exec` alone, no new verb: one short `sh` script per call with literal arguments (no value
   spliced into a script), stdin base64 (capability `base64`).

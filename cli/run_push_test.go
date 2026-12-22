@@ -49,3 +49,40 @@ func TestJobReleasesBoxWhenBundleTooLarge(t *testing.T) {
 		})
 	}
 }
+
+// run --against sends the branch the command compares with. An agent task,
+// whose commits come back on top of the box's HEAD, has no such flag.
+func TestRunAgainstARemoteBranch(t *testing.T) {
+	m := onePoolMachine(t, refPin)
+	repo := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", repo, "-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %s: %v", out, err)
+		}
+	}
+	file := func(name string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(repo, name), []byte(name), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("init", "-q")
+	file("both")
+	git("add", ".")
+	git("commit", "-qm", "both")
+	git("update-ref", "refs/remotes/origin/main", "HEAD")
+	file("mine")
+	git("add", ".")
+	git("commit", "-qm", "mine")
+	file("both.new")
+	t.Chdir(repo)
+	out, stderr, code := m.runIn(t, "", "run", "--image", "ref-image", "--timeout", "2m", "--dirty", "--include-untracked", "--against", "origin/main", "--", "git", "diff", "--name-only", "origin/main...")
+	if code != 0 || out != "both.new\nmine\n" {
+		t.Fatalf("exit %d, %q\n%s", code, out, stderr)
+	}
+	if _, stderr, code := m.runIn(t, "x", "agent-task", "--prompt-file", "-", "--against", "origin/main"); code == 0 || !strings.Contains(stderr, "unknown flag: --against") {
+		t.Fatalf("agent-task --against: exit %d\n%s", code, stderr)
+	}
+}

@@ -321,7 +321,7 @@ func TestEmptyOwnHomeYieldsToAnotherProgramsDaemon(t *testing.T) {
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid()})
 		if r.URL.Path == "/v0/daemon/stop" { // it stops: its socket goes
 			stopped <- struct{}{}
-			go srv.Close()
+			go srv.Shutdown(context.Background()) // after this reply is written
 		}
 	})
 	srv.Handler = handler

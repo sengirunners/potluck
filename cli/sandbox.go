@@ -78,6 +78,7 @@ type pushFlags struct {
 	maxMiB      int
 	repo        string // the checkout ("" = the working directory)
 	noBase      bool   // do not mount or discover a host history base
+	against     string // a remote branch to send too (boxpush.MakeOptions.Against)
 }
 
 func (p *pushFlags) add(f *pflag.FlagSet) {
@@ -87,6 +88,12 @@ func (p *pushFlags) add(f *pflag.FlagSet) {
 	f.BoolVar(&p.noBase, "no-base", false, "send without a host history base")
 	f.StringVar(&p.dir, "dir", boxpush.DefaultDest, "the checkout in the sandbox (relative to its HOME)")
 	f.IntVar(&p.maxMiB, "max-mib", boxpush.DefaultMax>>20, "refuse a bundle over this many MiB")
+}
+
+// addAgainst adds --against. An agent task has none: the box's HEAD is then a
+// commit made for the box, and the task's commits come back on top of HEAD.
+func (p *pushFlags) addAgainst(f *pflag.FlagSet) {
+	f.StringVar(&p.against, "against", "", "also send this remote branch (origin/main), so a diff or --changed against it works there")
 }
 
 // source resolves ref (default HEAD; with --dirty the uncommitted changes
@@ -113,8 +120,10 @@ func (p *pushFlags) makeOptions(ref string) (boxpush.MakeOptions, error) {
 		return boxpush.MakeOptions{}, fmt.Errorf("--max-mib must be positive")
 	case p.untracked && !p.dirty:
 		return boxpush.MakeOptions{}, fmt.Errorf("--include-untracked goes with --dirty")
+	case p.against != "" && p.full:
+		return boxpush.MakeOptions{}, fmt.Errorf("--against goes with one commit, not --full")
 	}
-	return boxpush.MakeOptions{Dir: p.repo, Ref: ref, Dirty: p.dirty, Untracked: p.untracked, Full: p.full, Max: int64(p.maxMiB) << 20}, nil
+	return boxpush.MakeOptions{Dir: p.repo, Ref: ref, Dirty: p.dirty, Untracked: p.untracked, Full: p.full, Against: p.against, Max: int64(p.maxMiB) << 20}, nil
 }
 
 // push bundles src against what the sandbox already holds (its last push,
@@ -199,6 +208,7 @@ docs/push-base.md for its isolation and refresh rules.`,
 			return nil
 		}}
 	push.add(cmd.Flags())
+	push.addAgainst(cmd.Flags())
 	return cmd
 }
 

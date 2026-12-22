@@ -303,7 +303,12 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	if !d.Available && !seen {
 		return nil, notAvailable(b, d) // refused.go
 	}
-	if !d.Available && prev.Handle == "" { // a request still being made here: retried here, never elsewhere
+	// A request still being made here is retried here, never elsewhere. It has
+	// no handle when its call was cut and the list after it (cutOff) gave none.
+	// When only a free slot is missing its own box may hold it, so the driver
+	// is asked: it answers a repeated request_id with that box before it counts
+	// its slots.
+	if !d.Available && prev.Handle == "" && !d.SlotsFull() {
 		return nil, api.Errorf(api.CodeUnavailable, "run target %s is not available: %s", b.Name, oneLine(d.Why))
 	}
 	if seen && prev.Handle == "" && req.Placement != nil {

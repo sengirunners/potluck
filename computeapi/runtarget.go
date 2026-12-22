@@ -194,6 +194,15 @@ func (d *RunTargetDescribe) FullNow() bool {
 	if h := d.Host; h != nil && h.State != "" && h.State != protocol.HostAccepting {
 		return h.Mode == protocol.HostAuto // the reclaim policy's hold passes; the owner's switch (open, drain, closed) is theirs to lift
 	}
+	return d.SlotsFull()
+}
+
+// SlotsFull says whether d is not available only because every slot is in use
+// (FullNow), on a host that accepts work.
+func (d *RunTargetDescribe) SlotsFull() bool {
+	if d == nil || d.Available || d.Host != nil && d.Host.State != "" && d.Host.State != protocol.HostAccepting {
+		return false
+	}
 	s := d.Slots
 	return s != nil && s.Total > 0 && s.Free <= 0 && strings.HasPrefix(d.Why, protocol.NoFreeSlot(s.OS))
 }

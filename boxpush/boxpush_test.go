@@ -320,7 +320,7 @@ func TestPushFinishAnswerLost(t *testing.T) {
 	var finishes atomic.Int32
 	lose := func(ctx context.Context, req computeapi.ExecRunTargetRequest) (computeapi.RunTargetExec, error) {
 		x, err := computeclient.ExecRunTarget(ctx, c, target, id, req)
-		if len(req.Argv) == 12 && finishes.Add(1) == 1 { // finish: key n sum dest shallow head base prerequisites
+		if len(req.Argv) == 13 && finishes.Add(1) == 1 { // finish: key n sum dest shallow head base prerequisites against
 			return computeapi.RunTargetExec{}, api.Errorf(api.CodeUnavailable, "the relay dropped the answer")
 		}
 		return x, err
@@ -536,7 +536,7 @@ func TestPushRunsTheShelfLinkStep(t *testing.T) {
 	}
 	withShelf := func(dir string) boxpush.ExecFunc {
 		return func(ctx context.Context, req computeapi.ExecRunTargetRequest) (computeapi.RunTargetExec, error) {
-			if len(req.Argv) == 12 { // finish: sh -c script sh key n sum dest shallow head base prerequisites
+			if len(req.Argv) == 13 { // finish: sh -c script sh key n sum dest shallow head base prerequisites against
 				req.Argv = append([]string{"env", "POTLUCK_SHELF=" + dir}, req.Argv...)
 			}
 			return computeclient.ExecRunTarget(ctx, c, target, id, req)

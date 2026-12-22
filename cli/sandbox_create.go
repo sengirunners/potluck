@@ -12,6 +12,7 @@ import (
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/depscli"
+	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/kit/ids"
 	"github.com/sengirunners/potluck/pushbase"
@@ -142,6 +143,7 @@ install scripts. The files come from this directory, not from --ref.`,
 	f.StringArrayVar(&vols, "volume", nil, "name:path[:rw|ro|cow]: a named volume of yours that outlives the sandbox, mounted at path (repeatable)")
 	roomFlag(f, &wait, roomwait.Default, noRoomWhile)
 	push.add(f)
+	push.addAgainst(f)
 	df.Add(f)
 	databaseFlags(cmd, &req.Database)
 	return cmd
@@ -193,7 +195,7 @@ func (a *app) sandboxCreate(ctx context.Context, c *client.Client, want computec
 	var src *boxpush.Source
 	plan := &pushbase.Plan{}
 	ref := req.Ref // the push below clears the ref of a binding that does not check it out
-	if len(req.Deps) > 0 && (ref != "" || push.dirty) {
+	if len(req.Deps) > 0 && (ref != "" || push.dirty || push.against != "") {
 		depscli.WarnMismatch(ctx, a.host.Stderr, a.name(), push.repo, ref, push.dirty, push.untracked, req.Deps)
 	}
 	pushing := false  // the binding asked checks out no refs: this checkout's commit is pushed in
@@ -204,13 +206,16 @@ func (a *app) sandboxCreate(ctx context.Context, c *client.Client, want computec
 		if prepErr = depscli.ImageOK(ctx, c, target, r.Image, r.Deps); prepErr != nil {
 			return prepErr
 		}
-		if ref == "" && !push.dirty {
+		if ref == "" && !push.dirty && push.against == "" {
 			return nil
 		}
 		self, err := boxpush.ChecksOutItself(ctx, c, target)
 		switch {
 		case err != nil:
 			prepErr = err
+		case self && push.against != "":
+			prepErr = &computeclient.Misfit{Err: api.Errorf(api.CodeBadRequest, "%s checks out pushed refs from its repo: --against is for a machine without one", target)}
+			return prepErr
 		case self:
 			if prepErr = boxpush.SelfMisfit(target, push.dirty, len(r.Deps) > 0); prepErr != nil {
 				return prepErr

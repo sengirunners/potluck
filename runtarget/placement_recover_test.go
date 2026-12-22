@@ -12,6 +12,7 @@ import (
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/api"
+	"github.com/sengirunners/potluck/protocol"
 	"github.com/sengirunners/potluck/runtarget"
 )
 
@@ -188,6 +189,54 @@ func TestPlacementInterruptedRetry(t *testing.T) {
 				t.Fatal(err)
 			}
 		})
+	}
+}
+
+// The box a cut-off acquire is still making holds the binding's last slot:
+// the retry reaches the driver, which answers that box. A binding that is
+// unavailable for another reason, or another request, is refused as before
+// (zm-c5y6c.6.15).
+func TestRetryOfABoxThatHoldsTheLastSlot(t *testing.T) {
+	r := newPlacementRig(t, true)
+	r.pins(t, refPin)
+	r.cutAcquire(true)
+	if h, err := r.acquire("slow", "", nil); err == nil || computeclient.MadeNothing(err) {
+		t.Fatalf("the cut-off acquire: %+v %v", h, err)
+	}
+	r.cut = nil
+	say := func(why string, host *protocol.HostStatus) {
+		t.Helper()
+		d := &r.ads[0].Describe
+		d.Available, d.Why, d.Slots, d.Host = false, why, &computeapi.RunTargetSlots{OS: "linux", Total: 1}, host
+		if err := r.rp.svc.Beat(context.Background(), r.project, "lender", r.ads); err != nil {
+			t.Fatal(err)
+		}
+	}
+	full := protocol.NoFreeSlot("linux") + " (1 in use)"
+	for _, x := range []struct {
+		why  string
+		host *protocol.HostStatus
+	}{{"cannot read its image", nil}, {full, &protocol.HostStatus{Mode: protocol.HostAuto, State: protocol.HostHolding}}} {
+		say(x.why, x.host)
+		if h, err := r.acquire("slow", "", nil); err == nil || !strings.Contains(err.Error(), "not available") {
+			t.Fatalf("retry on a binding that says %q: %+v %v", x.why, h, err)
+		}
+	}
+	say(full, nil)
+	if _, err := r.acquire("other", "", nil); err == nil {
+		t.Fatal("another request got a box on a full binding")
+	} else if _, ok := computeapi.NoRoom(err); !ok {
+		t.Fatalf("another request: %v, want no room", err)
+	}
+	h, err := r.acquire("slow", "", nil)
+	if err != nil {
+		t.Fatalf("the retry: %v", err)
+	}
+	if hs := r.handles(t); len(hs) != 1 || hs[0].Handle != h.Handle || hs[0].State != "ready" {
+		t.Fatalf("after the retry: %+v, want the one box", hs)
+	}
+	if _, err := computeclient.ReleaseRunTarget(context.Background(), r.rp.owner, lent, idOf(h.Handle)); err != nil {
+		t.Fatal(err)
 	}
 }
 
