@@ -201,7 +201,7 @@ type Service struct {
 	PollTick   time.Duration // how often the check looks whether it is due (default 1 s)
 	PollBudget int           // counted GitHub calls the check may spend an hour per installation (default 1500)
 	Serves     int           // serves at once (each may wait for a box to boot; default 3)
-	RefuseCool time.Duration // placement skips a binding this long after it refused a box (default 2 min)
+	RefuseCool time.Duration // placement skips a binding this long after it refused a box, less if its host says when to ask again (default 2 min)
 	HostGrace  time.Duration // a served job's host unlisted this long counts as gone (default 5 min)
 	// RepoCheckEvery is how often a connected repository's visibility and
 	// approval rule for outside contributors are read again (default 1 h).

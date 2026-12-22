@@ -182,6 +182,71 @@ func TestWaitingServeIsServedWhenABoxComes(t *testing.T) {
 	}
 }
 
+// A host that is full for now and says to ask again in 30 s is asked by the
+// waiting job when a box is freed after that, not RefuseCool (an hour here)
+// later; a box freed sooner asks nothing.
+func TestFreedBoxAsksAFullHostAfterItsRetryTime(t *testing.T) {
+	f := newPoolFixture(t, func(*config.Runners) {}, box("a", "c1m2", "linux", "1", "full_retry_s", "30"))
+	if w := f.link(t, inst, "good"); w.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", w.Code, w.Body)
+	}
+	f.svc.RefuseCool = time.Hour
+	f.svc.Retry, f.svc.WaitMax = time.Hour, time.Hour // only a freed box wakes the job
+	ctx := context.Background()
+	f.deliver(t, "workflow_job", jobEvent("queued", 8121, 142, "acme/app", true, "pool"))
+	between := func(minted int) func() bool {
+		return func() bool { return len(f.minted()) == minted && f.jobs(t)[8121].State == "waiting" }
+	}
+	eventually(t, "refused once", func() bool { return between(1)() && strings.Contains(f.jobs(t)[8121].Why, "no box took it") })
+	f.svc.Nudge(ctx)
+	eventually(t, "held for the host's time", func() bool { return between(1)() && strings.Contains(f.jobs(t)[8121].Why, "retry after") })
+	f.clock.advance(31 * time.Second)
+	f.svc.Nudge(ctx)
+	eventually(t, "asked again", between(2))
+}
+
+// Three full hosts whose holds are over do not take every try from a free host
+// ranked after them.
+func TestFullHostsDoNotHideAFreeOne(t *testing.T) {
+	full := []string{"full_retry_s", "30"}
+	f := newPoolFixture(t, func(*config.Runners) {}, box("a", "c1m2", "linux", "1", full...), box("b", "c1m2", "linux", "1", full...),
+		box("c", "c1m2", "linux", "1", full...), box("z", "c2m4", "linux", "2"))
+	if w := f.link(t, inst, "good"); w.Code != http.StatusOK {
+		t.Fatalf("link: %d %s", w.Code, w.Body)
+	}
+	f.svc.Retry, f.svc.WaitMax, f.svc.RefuseCool = time.Hour, time.Hour, 2*time.Minute // only a freed box wakes the job
+	f.deliver(t, "workflow_job", jobEvent("queued", 8122, 143, "acme/app", true, "pool"))
+	eventually(t, "refused by all three", func() bool {
+		j := f.jobs(t)[8122]
+		return len(f.minted()) == 3 && j.State == "waiting" && strings.Contains(j.Why, "no box took it")
+	})
+	f.clock.advance(31 * time.Second)
+	eventually(t, "served on the free host", func() bool {
+		f.svc.Nudge(context.Background()) // again until the job's try is settled: a nudge before that skips it
+		return f.liveOn(t, "z") == 1
+	})
+}
+
+// A host's retry time never holds a binding for less than the floor or more
+// than RefuseCool, nor cuts short the hold of a box that failed there.
+func TestRetryTimeBounds(t *testing.T) {
+	f := newFixture(t)
+	f.svc.RefuseCool = 2 * time.Minute
+	f.svc.RefusedBy("soon", time.Second)
+	f.svc.RefusedBy("late", time.Hour)
+	f.svc.RefusedBy("failed", 0)
+	f.svc.RefusedBy("failed", 30*time.Second) // an acquire already under way
+	for _, step := range []struct {
+		advance            time.Duration
+		soon, late, failed bool
+	}{{15 * time.Second, true, true, true}, {16 * time.Second, false, true, true}, {90 * time.Second, false, false, false}} {
+		f.clock.advance(step.advance)
+		if s, l, d := f.svc.Cooling("soon"), f.svc.Cooling("late"), f.svc.Cooling("failed"); s != step.soon || l != step.late || d != step.failed {
+			t.Errorf("after %s more: soon %v late %v failed %v, want %+v", step.advance, s, l, d, step)
+		}
+	}
+}
+
 // A binding that refuses every box is named in the daemon log once per
 // reason, not once per try, and again when it gives a box, with how many
 // refusals came before: the job's own why is cleared once it is served, so

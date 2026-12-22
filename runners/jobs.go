@@ -606,7 +606,8 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 		_ = cl.DeleteRunner(ctx, d.Installation.ID, scope, id)
 		_ = s.move(ctx, d.Job.ID, jobServing, jobWaiting, "no box: "+oneLine(err.Error()))
 		if !refusedByArea(err) { // embed.go: a subscriber's no is the area's, not the binding's
-			s.refusedBy(target, err.Error())
+			full, _ := computeapi.NoRoom(err)
+			s.refusedBy(target, err.Error(), time.Duration(full.RetryS)*time.Second)
 		}
 		return false, oneLine(err.Error()), nil // the next box, else retried: a pool that was full may have room later
 	}
@@ -1714,7 +1715,7 @@ func (s *Service) boxGone(ctx context.Context, l link, sub *authz.Subject, svc r
 		}
 	} else {
 		if state == jobTaken {
-			s.refusedBy(j.target, why) // before unserve, whose requeue serves it at once
+			s.refusedBy(j.target, why, 0) // before unserve, whose requeue serves it at once
 		}
 		if ok, err := s.unserve(ctx, j, state, note); err != nil || !ok {
 			return

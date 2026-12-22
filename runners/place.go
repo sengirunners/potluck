@@ -250,7 +250,8 @@ type placed struct {
 // alone (the owner's word). needPrivate keeps only boxes whose guard can be
 // open (placed.guardsPrivate), before the cut to placeMax, so boxes that
 // cannot take the job never crowd out one that can; their reason is kept
-// for the job's wait.
+// for the job's wait. Bindings that refused lately come last, so full hosts
+// asked again soon never crowd out one with room either.
 func (s *Service) place(ctx context.Context, sub *authz.Subject, svc rt.Service, l link, w want, ttl int, needPrivate bool) ([]placed, string, error) {
 	list, err := svc.List(ctx, sub, l.project, true)
 	if err != nil {
@@ -286,6 +287,8 @@ func (s *Service) place(ctx context.Context, sub *authz.Subject, svc rt.Service,
 	if len(out) == 0 && len(cannot) > 0 {
 		return nil, why, nil
 	}
+	lately := s.refusedLately()
+	slices.SortStableFunc(out, func(a, b placed) int { return cmp.Compare(lately[a.name], lately[b.name]) })
 	if len(out) > placeMax {
 		out = out[:placeMax]
 	}
@@ -312,11 +315,16 @@ func bindingFits(views []computeapi.RunTargetView, sizes map[string]string, w wa
 	return fits(views, w, load, cool, ttl)
 }
 
-// refusal keeps the driver's reason for as long as placement skips the binding.
+// refusal is a binding's latest refusal: placement skips the binding until
+// until, and ranks it last until RefuseCool after at.
 type refusal struct {
-	at  time.Time
-	why string
+	at, until time.Time
+	why       string
 }
+
+// retryFloor is the soonest a full host's retry time is taken for: each ask
+// mints and deletes a runner on GitHub.
+const retryFloor = 30 * time.Second
 
 // refusalRun is a binding's refusals since it last gave a box: when the
 // first came, how many, and the latest reason.
@@ -327,14 +335,26 @@ type refusalRun struct {
 }
 
 // refusedBy notes that target refused a box, or that a box it gave failed
-// before its job started (boxGone): placement skips it for RefuseCool. The
+// before its job started (boxGone): placement skips it for RefuseCool, or
+// for retry when the host is only full for now and named a sooner time to ask
+// again (0: none), so a box freed after that time (nudge) finds the binding
+// open. A hold that ends later stands. The
 // daemon log gets the first refusal of a run and each change of reason, so
 // a stall can be named after its jobs were served (a job's why is cleared
 // when it gets a box).
-func (s *Service) refusedBy(target, why string) {
+func (s *Service) refusedBy(target, why string, retry time.Duration) {
 	why = oneLine(why)
 	s.flight.Lock()
-	s.refused[target] = refusal{at: s.now(), why: why}
+	hold := s.RefuseCool
+	if retry > 0 {
+		hold = min(max(retry, retryFloor), hold)
+	}
+	last := s.refused[target]
+	last.at = s.now()
+	if until := last.at.Add(hold); until.After(last.until) {
+		last.until, last.why = until, why
+	}
+	s.refused[target] = last
 	r, ok := s.refusing[target]
 	if !ok {
 		r.since = s.now()
@@ -360,20 +380,34 @@ func (s *Service) gaveBox(target string) {
 	}
 }
 
-// cooling is the bindings that refused or failed a box within RefuseCool:
-// whatever the number of jobs waiting, a binding that says available but
-// refuses costs at most one runner minted and deleted per RefuseCool, and a
-// job whose box failed is served again elsewhere first.
+// refusedLately is 1 for each binding that refused or failed a box within
+// RefuseCool, held or not.
+func (s *Service) refusedLately() map[string]int {
+	s.flight.Lock()
+	defer s.flight.Unlock()
+	out := map[string]int{}
+	for t, r := range s.refused {
+		if s.now().Before(r.at.Add(s.RefuseCool)) {
+			out[t] = 1
+		} else {
+			delete(s.refused, t)
+		}
+	}
+	return out
+}
+
+// cooling is the bindings that refused or failed a box and are still held for
+// it (refusedBy): however many jobs wait, only the serves that start between a
+// hold's end and the next refusal (Serves at most) mint a runner for a
+// binding that says available but refuses, and a job whose box failed is
+// served again elsewhere first.
 func (s *Service) cooling() map[string]string {
 	s.flight.Lock()
 	defer s.flight.Unlock()
 	out := map[string]string{}
 	for t, r := range s.refused {
-		until := r.at.Add(s.RefuseCool)
-		if s.now().Before(until) {
-			out[t] = "no box: " + strconv.Quote(r.why) + " (refused or failed a job moments ago; retry after " + until.Format(time.RFC3339) + ")"
-		} else {
-			delete(s.refused, t)
+		if s.now().Before(r.until) {
+			out[t] = "no box: " + strconv.Quote(r.why) + " (refused or failed a job moments ago; retry after " + r.until.Format(time.RFC3339) + ")"
 		}
 	}
 	return out
@@ -402,7 +436,7 @@ func (s *Service) load(ctx context.Context) map[string]int {
 // other; the acquire refuses it too), serving GitHub runners with the guard
 // (github-jit, github-jit-guard), of w's named default image, available, of
 // w's size and OS, whose lifetime cap holds a job's lease, under its budget,
-// and that did not refuse a job in the last RefuseCool. The order is
+// and that is not held for a refusal (cooling). The order is
 // placement's (team, trusted, then paid; smallest first; least busy), with
 // jobs naming no image preferring plain bindings within a tier. With none,
 // why names each binding and why not, quoting drivers (untrusted text); it

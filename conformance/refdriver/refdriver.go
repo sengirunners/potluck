@@ -715,6 +715,9 @@ func (d *drv) acquire(req request) (any, error) {
 	if err := d.logAcquire(a.RequestID); err != nil { // acquirelog.go
 		return nil, err
 	}
+	if n, _ := strconv.Atoi(d.cfg["full_retry_s"]); n > 0 { // config full_retry_s: describe says available, acquire has no room for now
+		return nil, refusal{code: "unavailable", msg: "no room now", data: protocol.Busy{Reason: protocol.ReasonNoRoom, RetryS: n, Why: "the uplink is settling"}}
+	}
 	if d.is("acquire-refused") || d.cfg["refuse"] == "1" { // config refuse: describe says available, acquire refuses
 		return nil, refuse("unavailable", "no capacity")
 	}

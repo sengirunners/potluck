@@ -390,6 +390,10 @@ func (s *Service) SettleTry(ctx context.Context, delivery string, attempts, fail
 	return fails, time.Unix(0, next).Sub(now), done == 2, nil
 }
 
+// RefusedBy is refusedBy, and Cooling whether placement skips target.
+func (s *Service) RefusedBy(target string, retry time.Duration) { s.refusedBy(target, "no", retry) }
+func (s *Service) Cooling(target string) bool                   { return s.cooling()[target] != "" }
+
 // SeedBounceReruns records that run of repo was re-run for bounces alone on
 // its attempts 1..n (runners_bounce_reruns).
 func (s *Service) SeedBounceReruns(ctx context.Context, repo string, run int64, n int) {
