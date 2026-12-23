@@ -195,6 +195,9 @@ func TestGoodDrivers(t *testing.T) {
 		// A loaded host: the short-ttl build's first write lands after its deadline.
 		{name: "box whose writes near a deadline arrive late", kind: "box", edit: func(o *Options) { o.Config["exec_late_ms"] = "2500"; o.Only = []string{"volumes"} },
 			wantRan: []string{"a build volume that is not sealed is gone (release without seal, and an expired builder)"}},
+		// A loaded host: the run starts with too little of its short ttl left to be seen alive.
+		{name: "run that starts near its deadline", kind: "run", edit: func(o *Options) { o.Config["start_late_ms"] = "1800"; o.Only = []string{"expiry"} },
+			wantRan: []string{"alive before its deadline", "a short ttl ends the resource with no release and no call to the driver"}},
 		{name: "box with warm boxes", kind: "box", edit: func(o *Options) { o.Config["warm"] = "1"; o.Only = []string{"warm", "lifecycle"} }},
 		{name: "box with a shelf", kind: "box", edit: func(o *Options) { o.Config["shelf"] = "1"; o.Only = []string{"shelf", "lifecycle"} }},
 		{name: "box with warm boxes and a shelf", kind: "box", edit: func(o *Options) {

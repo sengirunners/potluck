@@ -861,6 +861,9 @@ func (d *drv) acquireLocked(kind string, a acquireArgs) (map[string]any, error) 
 		if d.is("shell-string") && strings.ContainsAny(a.Script, "; ") {
 			return map[string]any{}, exec.Command("sh", "-c", a.Script).Run()
 		}
+		// Config start_late_ms stands in for a loaded host: the run starts
+		// that much after its acquire began, its deadline already running.
+		time.Sleep(time.Duration(atoi(d.cfg["start_late_ms"])) * time.Millisecond)
 	}
 	return d.create(r)
 }

@@ -796,7 +796,9 @@ func cloudhvFailedNap(t *testing.T, how string) {
 // After three failed naps the monitor leaves the VM be for a while, not for
 // good: once what failed is over and the rest is too, the VM naps.
 func TestCloudHVNapsAreTriedAgainAfterARest(t *testing.T) {
-	t.Setenv(envCloudHVNapRest, "3s")
+	// Far longer than the 2 s looked at below, so a loaded host that is slow to
+	// see the rest begin still looks inside it.
+	t.Setenv(envCloudHVNapRest, "10s")
 	c := cloudhvFixture(t, 1)
 	c.made("vm1", "fail-snapshot")
 	c.boot("vm1", false)
@@ -805,7 +807,12 @@ func TestCloudHVNapsAreTriedAgainAfterARest(t *testing.T) {
 		b, _ := os.ReadFile(filepath.Join(c.l.dir("vm1"), "snapshots"))
 		return strings.Count(string(b), "asked")
 	}
-	c.until("the monitor has tried three naps", func() bool { return asked() >= cloudhvNapRetries })
+	// Not the third ask: the fake counts it before it looks for fail-snapshot,
+	// and a file removed in between lets that snapshot succeed.
+	c.until("three naps have failed and the monitor rests", func() bool {
+		l, ok := c.logs.Load("vm1")
+		return ok && strings.Contains(l.(*lockedBuffer).String(), "no nap is tried for")
+	})
 	if err := os.Remove(filepath.Join(c.l.dir("vm1"), "fail-snapshot")); err != nil {
 		t.Fatal(err)
 	}

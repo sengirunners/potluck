@@ -20,7 +20,13 @@ import (
 
 // embedMigrations: ended_at is GitHub's completed_at for the job (0: not
 // ended, or ended before the column); stop_cause gains program_stop, which
-// SQLite can add to a CHECK only by building the table again.
+// SQLite can add to a CHECK only by building the table again. stop_why is
+// the reason a program's end gave (EndJob), as the job's row says it: set
+// with stop_cause program_stop, empty for any other (a time limit's reason is
+// derived, timeoutReason). The row's why cannot hold it while the job's own
+// box is kept for a job on its runner (a serving row's why is empty until
+// that job's start is decided), so it is written there when the row ends
+// (stopReason).
 var embedMigrations = []store.Migration{
 	{Kind: store.KindRegistry, Name: "runners/0016_program_jobs", Script: `CREATE TABLE runners_jobs_new (
 	job          INTEGER PRIMARY KEY,
@@ -59,6 +65,7 @@ DROP TABLE runners_jobs;
 ALTER TABLE runners_jobs_new RENAME TO runners_jobs;
 CREATE INDEX runners_jobs_state ON runners_jobs (state);
 CREATE INDEX runners_jobs_updated ON runners_jobs (updated);`},
+	{Kind: store.KindRegistry, Name: "runners/0020_stop_why", Script: `ALTER TABLE runners_jobs ADD COLUMN stop_why TEXT NOT NULL DEFAULT '';`},
 }
 
 // Job is one GitHub job the broker recorded, as an embedding program reads
@@ -261,5 +268,5 @@ func (s *Service) EndJob(ctx context.Context, id int64, why string) error {
 		return err
 	}
 	carrierWhy := "job " + itoa(id) + ", which ran on its runner, was ended (" + why + "); its box was released"
-	return s.stopRunning(ctx, c, id, causeProgram, clip("ended: "+why+"; not re-run"), carrierWhy)
+	return s.stopRunning(ctx, c, id, causeProgram, programReason(why), carrierWhy)
 }

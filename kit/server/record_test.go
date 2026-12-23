@@ -23,8 +23,8 @@ func setProgram(t *testing.T, p string) {
 }
 
 // A listening daemon is in the machine's records, with its program,
-// binary, home, socket, process and route modules; it removes its record
-// when it stops.
+// binary, home, socket, process and route modules; it marks its record
+// stopped when it stops, and keeps it.
 func TestDaemonWritesItsMachineRecord(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv(daemonrecord.EnvDir, dir)
@@ -60,8 +60,13 @@ func TestDaemonWritesItsMachineRecord(t *testing.T) {
 	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	if all, err := daemonrecord.Read(dir); err != nil || len(all) != 0 {
+	// The record stays, marked stopped: while no daemon of the program runs,
+	// the machine still says whose daemon is its.
+	if all, err := daemonrecord.Read(dir); err != nil || len(all) != 1 || all[0].PID != r.PID || all[0].Home != home || all[0].Stopped.IsZero() {
 		t.Fatalf("records after the daemon stopped: %+v %v", all, err)
+	}
+	if live, _ := daemonrecord.Live(context.Background(), nil); len(live) != 0 {
+		t.Fatalf("a stopped daemon's record is live: %+v", live)
 	}
 }
 

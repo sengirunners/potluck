@@ -341,6 +341,20 @@ const (
 	causeProgram       = "program_stop"   // the embedding program ended it (EndJob)
 )
 
+// programReason is what the row of a job the program ended (EndJob) says,
+// why being the program's words.
+func programReason(why string) string { return clip("ended: " + why + "; not re-run") }
+
+// stopReason is what the row of job j, stopped for good (stop_cause), says
+// once it ends: the program's reason, or its time limit's; "" for a job not
+// stopped.
+func stopReason(j job) string {
+	if j.stopCause == causeProgram {
+		return j.stopWhy
+	}
+	return timeoutReason(j.stopCause, j.limit, j.limitSource)
+}
+
 // releaseCarrier releases carrier j's box (one already gone counts as released).
 func (s *Service) releaseCarrier(ctx context.Context, j job) error {
 	l, err := s.link(ctx, j.installation)
@@ -359,14 +373,19 @@ func (s *Service) releaseCarrier(ctx context.Context, j job) error {
 
 // stopRunning ends job victim, running on carrier j's box, for cause: the
 // cause flagged on victim first (so the box's end is not taken for a loss),
-// then the box released, then the rows ended. why is victim's; carrierWhy is
+// then the box released, then the rows ended. why is victim's (kept with the
+// flag for a program's end, stop_why); carrierWhy is
 // j's when j is another job, whose own job, still queued on GitHub, is
 // served again. A victim already flagged for another cause, or no longer on
 // j's box, is not stopped (a conflict); a host that does not answer the
 // release leaves the rows for the next try (the time limit's) or for the
 // program to ask again (its end).
 func (s *Service) stopRunning(ctx context.Context, j job, victim int64, cause, why, carrierWhy string) error {
-	flag, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET stop_cause = ? WHERE job = ? AND stop_cause IN ('', ?) AND EXISTS (SELECT 1 FROM runners_jobs carrier WHERE carrier.job = ? AND carrier.state = ? AND carrier.runs = ? AND carrier.handle = ?)`, cause, victim, cause, j.id, jobServing, victim, j.handle)
+	stopWhy := ""
+	if cause == causeProgram {
+		stopWhy = why
+	}
+	flag, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET stop_cause = ?, stop_why = ? WHERE job = ? AND stop_cause IN ('', ?) AND EXISTS (SELECT 1 FROM runners_jobs carrier WHERE carrier.job = ? AND carrier.state = ? AND carrier.runs = ? AND carrier.handle = ?)`, cause, stopWhy, victim, cause, j.id, jobServing, victim, j.handle)
 	if err != nil {
 		return err
 	}
@@ -381,7 +400,7 @@ func (s *Service) stopRunning(ctx context.Context, j job, victim int64, cause, w
 		// next watch take it for a loss, and re-run the job: the program's
 		// end was never confirmed, so that is its fallback.
 		if cause == causeProgram {
-			if _, cerr := s.db().ExecContext(context.WithoutCancel(ctx), `UPDATE runners_jobs SET stop_cause = '' WHERE job = ? AND stop_cause = ?`, victim, cause); cerr != nil {
+			if _, cerr := s.db().ExecContext(context.WithoutCancel(ctx), `UPDATE runners_jobs SET stop_cause = '', stop_why = '' WHERE job = ? AND stop_cause = ?`, victim, cause); cerr != nil {
 				return errors.Join(err, cerr)
 			}
 		}
@@ -404,8 +423,15 @@ func (s *Service) stopRunning(ctx context.Context, j job, victim int64, cause, w
 	if victim != j.id {
 		// A trusted job took this runner: the original queued job still needs a
 		// runner. Its original budget and actual clock were never overwritten.
-		_, _ = s.db().ExecContext(ctx, `UPDATE runners_jobs SET why = ?, state = CASE WHEN state = ? AND runs != 0 AND runs != job THEN state ELSE ? END, updated = ? WHERE job = ?`, clip(why), jobServing, jobDone, s.now().Unix(), victim)
+		// The victim's own record still serving holds a box of its own (or one
+		// still booting): jobEnded ends it, releasing that box unless another
+		// job runs on it. Marked done here, the box would be no one's. Its why
+		// is written only once it is no longer serving: a serving record's why
+		// is empty until its runner's taker is decided (started), and one kept
+		// for a job on its runner is decided when that job's in_progress comes.
+		_, _ = s.db().ExecContext(ctx, `UPDATE runners_jobs SET why = ?, state = ?, updated = ? WHERE job = ? AND state != ?`, clip(why), jobDone, s.now().Unix(), victim, jobServing)
 		_ = s.jobEnded(ctx, victim, "")
+		_, _ = s.db().ExecContext(ctx, `UPDATE runners_jobs SET why = ? WHERE job = ? AND state = ? AND stop_cause = ?`, clip(why), victim, jobDone, cause)
 		_ = s.requeue(ctx, j.id, j.runner)
 	}
 	return nil

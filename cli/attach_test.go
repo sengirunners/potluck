@@ -245,11 +245,11 @@ func TestPotluckUsesAnotherProgramsDaemon(t *testing.T) {
 	}
 	// Potluck's own daemon serves compute, so supper's commands' rule would
 	// find it; potluck's never attaches to its own program's.
-	if got, err := attach.Choose(attach.Facts{}, func(keep func(daemonrecord.Record) bool) ([]daemonrecord.Record, error) {
+	if got, _, err := attach.Choose(attach.Facts{}, func(keep func(daemonrecord.Record) bool) ([]daemonrecord.Record, []daemonrecord.Record, error) {
 		if keep(live[1]) {
-			return live[1:], nil
+			return live[1:], live[1:], nil
 		}
-		return nil, nil
+		return nil, nil, nil
 	}); err != nil || got != nil {
 		t.Fatalf("potluck attached to its own program's daemon: %+v %v", got, err)
 	}
@@ -320,6 +320,7 @@ func TestEmptyOwnHomeYieldsToAnotherProgramsDaemon(t *testing.T) {
 		api.SetHeader(w.Header(), api.HeaderProtocol, api.WireProtocol)
 		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid()})
 		if r.URL.Path == "/v0/daemon/stop" { // it stops: its socket goes
+			_ = http.NewResponseController(w).Flush() // the reply is out before Close cuts the connection
 			stopped <- struct{}{}
 			go srv.Shutdown(context.Background()) // after this reply is written
 		}
@@ -371,8 +372,20 @@ func TestEmptyOwnHomeYieldsToAnotherProgramsDaemon(t *testing.T) {
 }
 
 // A client never starts another program's daemon, nor a daemon on another
-// program's home; it starts potluck's own when the command may.
+// program's home; it starts potluck's own when the command may. Where the
+// machine's daemon is another program's and down, it waits for that one and
+// starts nothing.
 func TestClientStartsOnlyPotlucksDaemon(t *testing.T) {
+	old := attach.StartWait
+	t.Cleanup(func() { attach.StartWait = old })
+	attach.StartWait = 0
+	t.Setenv(daemonrecord.EnvDir, t.TempDir())
+	oldSpawn := spawnDetached // never the test binary, whatever a start calls
+	t.Cleanup(func() { spawnDetached = oldSpawn })
+	spawnDetached = func(context.Context, swap.Detach) (*swap.Detached, error) {
+		t.Error("a daemon was started")
+		return nil, errors.New("not started in a test")
+	}
 	t.Setenv(EnvNoAutostart, "")
 	t.Setenv(EnvBoxCredential, "")
 	root := programApp(Program{}, nil, io.Discard, io.Discard).root()
@@ -393,6 +406,7 @@ func TestClientStartsOnlyPotlucksDaemon(t *testing.T) {
 		{"potluck's own home", daemonHome{Cfg: cfg, Existed: true}, true},
 		{"another program's daemon", daemonHome{Cfg: cfg, Other: supper, Owner: "supper", Existed: true}, false},
 		{"another program's home, its daemon not running", daemonHome{Cfg: cfg, Owner: "supper", Existed: true}, false},
+		{"the machine's daemon another program's, down", daemonHome{Cfg: cfg, Down: supper, Owner: "supper", Existed: true}, true},
 	} {
 		a := programApp(Program{}, nil, io.Discard, io.Discard)
 		a.running, a.homeDone, a.homeV = create, true, tc.home
@@ -402,6 +416,11 @@ func TestClientStartsOnlyPotlucksDaemon(t *testing.T) {
 		}
 		if (c.Autostart != nil) != tc.start {
 			t.Errorf("%s: may start a daemon %v, want %v", tc.name, c.Autostart != nil, tc.start)
+		}
+		if tc.home.Down != nil && c.Autostart != nil { // it waits, then says which program to start
+			if err := c.Autostart(context.Background()); err == nil || !strings.Contains(err.Error(), "start supper") {
+				t.Errorf("%s: %v", tc.name, err)
+			}
 		}
 	}
 }
@@ -544,5 +563,212 @@ func TestFilesOnlyUpgradeLeavesTheAttachedDaemonsDrivers(t *testing.T) {
 		if len(held) != tc.held || len(place) != tc.placedLen {
 			t.Errorf("%s: place %v held %v", tc.name, place, held)
 		}
+	}
+}
+
+// The bead's two counterexamples (zm-ny2hw). While the machine's daemon is
+// another program's and down (a restart's window: its record kept, marked
+// stopped), a command that needs a daemon (join), potluck daemon and the
+// menu's Start Potluck (daemon --detach) start none of potluck's, make no
+// home, and say which program to start; status and the menu say it too.
+// With an own home that holds something, or once that program is removed,
+// potluck starts its own as before. A standalone person's fresh home, with
+// only potluck's own record, starts at once: no added wait.
+func TestDownDaemonKeepsTheMachine(t *testing.T) {
+	user, err := os.MkdirTemp("", "pd")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(user) })
+	user, _ = filepath.EvalSymlinks(user)
+	t.Setenv("HOME", user)
+	t.Setenv(EnvNoAutostart, "")
+	t.Setenv(EnvBoxCredential, "")
+	records := filepath.Join(user, ".local", "state", "potluck", "daemons")
+	t.Setenv(daemonrecord.EnvDir, records)
+	oldWait := attach.StartWait
+	t.Cleanup(func() { attach.StartWait = oldWait })
+	attach.StartWait = 200 * time.Millisecond
+	spawned := 0
+	oldSpawn := spawnDetached
+	t.Cleanup(func() { spawnDetached = oldSpawn })
+	spawnDetached = func(context.Context, swap.Detach) (*swap.Detached, error) {
+		spawned++
+		return nil, errors.New("not started in a test")
+	}
+
+	// supper, installed, its daemon in a restart's window.
+	supperHome, supperExe := filepath.Join(user, ".supper"), filepath.Join(user, "bin", "supper")
+	for _, d := range []string{supperHome, filepath.Dir(supperExe)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(supperExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	supper := daemonrecord.Record{Program: "supper", Exe: supperExe, Home: supperHome, Socket: filepath.Join(supperHome, "supper.sock"),
+		PID: os.Getpid(), Modules: wiring.ComputeModules}
+	if _, err := daemonrecord.Write(context.Background(), records, supper); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemonrecord.MarkStopped(records, supper, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+
+	own := filepath.Join(user, HomeDir)
+	refusals := func(t *testing.T) {
+		t.Helper()
+		for _, args := range [][]string{{"join", "acme"}, {"daemon"}, {"daemon", "--detach"}, {"--json", "daemon", "--detach"}} {
+			_, e, code := runAs(t, "", args...)
+			if code == 0 || !strings.Contains(e, "supper's") || !strings.Contains(e, "start supper") {
+				t.Errorf("potluck %s while supper's daemon is down: exit %d\n%s", strings.Join(args, " "), code, e)
+			}
+		}
+		if _, e, code := runAs(t, "", "status"); code != 3 || !strings.Contains(e, "this machine's Potluck daemon is supper's") || !strings.Contains(e, "start supper") {
+			t.Errorf("status while supper's daemon is down: exit %d\n%s", code, e)
+		}
+		var hs menubar.Status
+		if err := json.Unmarshal([]byte(okAs(t, "", "--json", "host", "status")), &hs); err != nil || !strings.Contains(hs.Menu.Note, "start supper") {
+			t.Errorf("host status while supper's daemon is down: %+v %v", hs.Menu, err)
+		}
+		for _, c := range hs.Setup.Checks {
+			if c.ID == "daemon" && (c.Do != nil || !strings.Contains(c.Detail, "supper's")) {
+				t.Errorf("the menu's daemon check offers %+v: %q", c.Do, c.Detail)
+			}
+		}
+		if spawned != 0 {
+			t.Fatalf("started %d daemon(s) of potluck's beside supper's", spawned)
+		}
+	}
+
+	// No home of potluck's: none is made.
+	refusals(t)
+	if _, err := os.Stat(own); !os.IsNotExist(err) {
+		t.Fatalf("made potluck's home while supper's daemon was down: %v", err)
+	}
+	// An own home that holds nothing (what an earlier stray start left).
+	if err := os.MkdirAll(filepath.Join(own, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ClaimHome(own, config.Program); err != nil {
+		t.Fatal(err)
+	}
+	refusals(t)
+	if attach.Holds(own) {
+		t.Fatal("the empty own home holds something after the refusals")
+	}
+
+	// A daemon of potluck's still runs on that home (a stray an older
+	// potluck started): status names it and how to stop it, and says how to
+	// use potluck on its own instead.
+	strayLn, err := net.Listen("unix", filepath.Join(own, SocketName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	straySrv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.SetHeader(w.Header(), api.HeaderProtocol, api.WireProtocol)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid()})
+	})}
+	go func() { _ = straySrv.Serve(strayLn) }()
+	strayRec := daemonrecord.Record{Program: config.Program, Exe: supperExe, Home: own, Socket: filepath.Join(own, SocketName), PID: os.Getpid(), Modules: wiring.ComputeModules}
+	if _, err := daemonrecord.Write(context.Background(), records, strayRec); err != nil {
+		t.Fatal(err)
+	}
+	_, e, code := runAs(t, "", "status")
+	for _, w := range []string{"start supper", "a potluck daemon runs on ~/.potluck (pid", "stop it: potluck daemon stop", "set POTLUCK_HOME=~/.potluck"} {
+		if code != 3 || !strings.Contains(e, w) {
+			t.Errorf("status with a stray beside supper's down daemon lacks %q: exit %d\n%s", w, code, e)
+		}
+	}
+	straySrv.Close()
+	if err := daemonrecord.MarkStopped(records, strayRec, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if _, e, _ := runAs(t, "", "daemon"); !strings.Contains(e, "to use potluck on its own, set POTLUCK_HOME=~/.potluck") {
+		t.Errorf("daemon's refusal does not say how to use potluck on its own:\n%s", e)
+	}
+
+	// supper's daemon comes back while a command waits: the command uses it.
+	attach.StartWait = 10 * time.Second
+	ln, err := net.Listen("unix", supper.Socket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	srv := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		api.SetHeader(w.Header(), api.HeaderProtocol, api.WireProtocol)
+		_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "pid": os.Getpid()})
+	})}
+	t.Cleanup(func() { srv.Close() })
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		back := supper
+		back.Started = time.Now()
+		_, _ = daemonrecord.Write(context.Background(), records, back)
+		_ = srv.Serve(ln)
+	}()
+	a := programApp(Program{}, nil, io.Discard, io.Discard)
+	h, err := a.home()
+	if err != nil || h.Down == nil || h.Down.Program != "supper" || h.Cfg.SocketPath() != supper.Socket {
+		t.Fatalf("home while supper's daemon is down: %+v %v", h, err)
+	}
+	// Its drivers are supper's while it is down: an upgrade holds them.
+	if dirs := a.driverDirs(h.Cfg); len(dirs) == 0 || dirs[0] != filepath.Dir(supperExe) {
+		t.Fatalf("driver dirs while supper's daemon is down: %v", dirs)
+	}
+	if err := a.waitDown(h)(context.Background()); err != nil {
+		t.Fatalf("supper's daemon came back: %v", err)
+	}
+	if _, err := client.NewUnix(h.Cfg.SocketPath()).Health(context.Background()); err != nil {
+		t.Fatalf("supper's socket after it came back: %v", err)
+	}
+	srv.Close()
+	if err := daemonrecord.MarkStopped(records, supper, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	attach.StartWait = 200 * time.Millisecond
+
+	// Holding a pool, the home is potluck's own: its daemon starts, as today.
+	if err := os.MkdirAll(filepath.Join(own, "projects", "01JPOOL"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := runAs(t, "", "daemon", "--detach"); code == 0 || spawned != 1 {
+		t.Fatalf("daemon --detach on an own home that holds a pool: exit %d, %d started", code, spawned)
+	}
+	if err := os.RemoveAll(own); err != nil {
+		t.Fatal(err)
+	}
+
+	// supper removed (its binary gone): its record no longer keeps the
+	// machine, and potluck starts its own.
+	if err := os.Remove(supperExe); err != nil {
+		t.Fatal(err)
+	}
+	if _, e, code := runAs(t, "", "daemon", "--detach"); spawned != 2 || strings.Contains(e, "supper") {
+		t.Fatalf("daemon --detach with supper removed: exit %d, %d started\n%s", code, spawned, e)
+	}
+
+	// A standalone person: a fresh, empty home of potluck's own, and only
+	// potluck's own stopped record. The start waits for nothing.
+	if err := os.RemoveAll(records); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(own); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(own, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mine := daemonrecord.Record{Program: config.Program, Exe: supperExe, Home: own, Socket: filepath.Join(own, SocketName), PID: os.Getpid(), Modules: wiring.ComputeModules}
+	if _, err := daemonrecord.Write(context.Background(), records, mine); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemonrecord.MarkStopped(records, mine, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	attach.StartWait = time.Minute
+	began := time.Now()
+	if _, e, _ := runAs(t, "", "daemon", "--detach"); spawned != 3 || time.Since(began) > 20*time.Second {
+		t.Fatalf("a standalone fresh home: %d started after %s\n%s", spawned, time.Since(began), e)
 	}
 }

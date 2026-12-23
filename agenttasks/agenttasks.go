@@ -250,35 +250,48 @@ git config user.name >/dev/null 2>&1 || git config user.name "potluck agent-task
 git config user.email >/dev/null 2>&1 || git config user.email "agent-task@potluck.invalid"
 # timeout owns a separate process group, including ordinary descendants.
 # The entry shell stays outside it so it can collect after that group stops.
+# A TERM sent to the runner between its fork and its exec of timeout is lost
+# (the child shell still holds this trap until it resets its traps), so a
+# stop also leaves $d/stop, which the runner reads before it starts the
+# agent. Once the runner reads it timeout is running and takes the TERM, so
+# the entry never resends one, which could cut short an agent's shutdown.
+rm -f "$d/exit" "$d/stop"
 runner= stopped=0
-trap 'stopped=1; [ -z "$runner" ] || kill -TERM "$runner" 2>/dev/null || :' TERM INT
-rm -f "$d/exit"
-timeout --signal=TERM --kill-after=10s "$limit" sh -c '
-  d=$1; shift
-  stopped=0
-  trap "stopped=1" TERM INT
-  "$@" < "$d/prompt" &
-  agent=$!
-  wait "$agent"
-  code=$?
+trap 'stopped=1; printf "" 2>/dev/null >"$d/stop"; [ -z "$runner" ] || kill -TERM "$runner" 2>/dev/null || :' TERM INT
+if [ "$stopped" = 0 ]; then
+  timeout --signal=TERM --kill-after=10s "$limit" sh -c '
+    d=$1; shift
+    [ ! -e "$d/stop" ] || exit 124
+    stopped=0
+    # Trap only once the agent runs: a shell forked while the trap is set
+    # can lose a TERM that comes before it resets its traps, and then the
+    # agent runs on until the kill-after. A TERM before the trap ends this
+    # shell; the group got that TERM too, and the entry KILLs what is left.
+    "$@" < "$d/prompt" &
+    agent=$!
+    trap "stopped=1" TERM INT
+    wait "$agent"
+    code=$?
+    if [ "$stopped" = 1 ]; then
+      wait "$agent" 2>/dev/null
+      exit 124
+    fi
+    printf "%s\n" "$code" > "$d/exit"
+    exit "$code"
+  ' potluck-agent "$d" "$@" &
+  runner=$!
+  [ "$stopped" = 0 ] || kill -TERM "$runner" 2>/dev/null || :
+  wait "$runner"
   if [ "$stopped" = 1 ]; then
-    wait "$agent" 2>/dev/null
-    exit 124
+    # wait is interrupted by a trapped signal, so reap the monitor again.
+    trap '' TERM INT
+    wait "$runner" 2>/dev/null
   fi
-  printf "%s\n" "$code" > "$d/exit"
-  exit "$code"
-' potluck-agent "$d" "$@" &
-runner=$!
-[ "$stopped" = 0 ] || kill -TERM "$runner" 2>/dev/null || :
-wait "$runner"
-if [ "$stopped" = 1 ]; then
-  # wait is interrupted by a trapped signal, so reap the monitor again.
-  trap '' TERM INT
-  wait "$runner" 2>/dev/null
+  # A CLI may exit while leaving children running. End those before git
+  # reads the worktree; never send a group signal to the entry shell's own
+  # group.
+  kill -KILL -"$runner" 2>/dev/null || :
 fi
-# A CLI may exit while leaving children running. End those before git reads
-# the worktree; never send a group signal to the entry shell's own group.
-kill -KILL -"$runner" 2>/dev/null || :
 trap '' TERM INT
 [ -z "$name" ] || unset "$name"
 code=124

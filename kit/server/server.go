@@ -362,7 +362,7 @@ func (dm *Daemon) Serve(ctx context.Context) error {
 	// modules, gate): a client looking for the machine's daemon finds it
 	// rather than starting another.
 	if rec, ok := dm.writeRecord(ctx, sock); ok {
-		defer dm.removeRecord(rec)
+		defer dm.markRecordStopped(rec)
 	}
 
 	mctx, cancel := context.WithCancel(ctx)

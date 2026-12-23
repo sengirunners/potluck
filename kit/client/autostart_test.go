@@ -103,3 +103,31 @@ func TestAutostart(t *testing.T) {
 		t.Fatalf("no autostart: %v", err)
 	}
 }
+
+// A starter that refuses with a hint of its own (the machine's daemon is
+// another program's, and that program is the one to start) has its words
+// and its hint in the answer, not the hint to start this program's daemon.
+func TestAutostartRefusalKeepsItsHint(t *testing.T) {
+	reset := func() {
+		everConnected.Store(false)
+		startAttempt.Lock()
+		startAttempt.tried, startAttempt.err = false, nil
+		startAttempt.Unlock()
+	}
+	reset()
+	t.Cleanup(reset)
+	dir, err := os.MkdirTemp("", "zm") // a socket's path is short: macOS's TMPDIR and a test's name are too long
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.RemoveAll(dir) })
+	c := NewUnix(filepath.Join(dir, "s.sock"))
+	c.Autostart = func(context.Context) error {
+		return &api.Error{Code: api.CodeUnavailable, Message: "the machine's daemon is supper's, and it is down", Hint: "start supper"}
+	}
+	err = c.Do(context.Background(), http.MethodGet, "/v0/health", nil, nil)
+	var e *api.Error
+	if !errors.As(err, &e) || e.Hint != "start supper" || !strings.HasSuffix(e.Message, "did not start: the machine's daemon is supper's, and it is down") {
+		t.Fatalf("refused start: %#v", err)
+	}
+}

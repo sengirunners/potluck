@@ -33,7 +33,7 @@ running it with `--push`. A pull request that fixes a security flaw also adds a 
 | `scripts/softnet-sim/` | checks a Softnet build on a macOS version's real vmnet with a fake VM, in a throwaway macOS VM (`docs/softnet.md`) |
 | `site/` | static site (wrangler config) |
 | `kit/` | KIT: identity, projects, transports, the daemon shell (`kit/server`), teamlink |
-| `kit/daemonrecord/` | the machine's record of its running Potluck daemons (`<program>.json`), written by `kit/server`; how `potluck` and the menu bar item find a daemon of another program built on Potluck (`attach/`, `cli/attach.go`, `docs/daemon.md`) |
+| `kit/daemonrecord/` | the machine's record of its Potluck daemons (`<program>.json`), written by `kit/server` and kept, marked stopped, while one is down; how `potluck` and the menu bar item find a daemon of another program built on Potluck (`attach/`, `cli/attach.go`, `docs/daemon.md`) |
 | `database/` | project database recipes (`[[databases]]` in `project.toml`) and the snapshot manifest rules; `docs/database-snapshots.md` |
 | `agentrunners/` | the agent runner job kind (`potluck agent-runner`): a vendor's self-hosted runner in a fresh box; adapters are data (`claude.go`); `docs/agent-runners.md` |
 | `agenttasks/` | the agent task (`potluck agent-task`): a coding agent CLI run once in a fresh box on a pushed commit, its commits back as a local ref; adapters are data, the box's entry script; `docs/agent-tasks.md` |

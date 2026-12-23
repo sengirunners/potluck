@@ -1,8 +1,11 @@
 // Package daemonrecord is the machine's record of its Potluck daemons: a
 // daemon built on Potluck's kit (potluck's own, or a program that adds
-// modules on top of it) writes one record while it listens, and a client
-// that has no home of its own finds the machine's daemon by reading them
-// (Live). kit/server writes and removes the records; nothing else does.
+// modules on top of it) writes one record when it listens and marks it
+// stopped when it stops, and a client that has no home of its own finds the
+// machine's daemon by reading them (Live), or, while that daemon is down
+// (restarting, stopped, crashed), whose daemon it is (Probe). kit/server
+// writes the records and marks them stopped; potluck uninstall forgets its
+// own (Forget); nothing else changes them.
 //
 // The records live in one per-user directory that is no program's home
 // (Dir): one file per program, <program>.json, written whole (0600, in a
@@ -49,6 +52,10 @@ type Record struct {
 	Version  string    `json:"version"`  // api.Version of its build
 	Modules  []string  `json:"modules"`  // the modules its routes come from (core.Route.Module), sorted
 	Started  time.Time `json:"started"`
+	// Stopped is when the daemon stopped cleanly (zero while it runs, or
+	// when it ended without stopping: a crash). The record stays: it is
+	// the machine's fact of whose daemon this is while none runs.
+	Stopped time.Time `json:"stopped,omitzero"`
 }
 
 // Serves reports whether every one of modules has routes on this daemon.
@@ -128,9 +135,11 @@ func Write(ctx context.Context, dir string, r Record) (written bool, err error) 
 	return true, nil
 }
 
-// Remove removes r's program's record from dir if it is still r's (the same
-// process and home): a daemon that stops never removes the next one's.
-func Remove(dir string, r Record) error {
+// MarkStopped marks r's program's record in dir stopped at now if it is
+// still r's (the same process and home): a daemon that stops never marks
+// the next one's. The record stays, so that while no daemon of that program
+// runs the machine still says whose daemon it is (Probe).
+func MarkStopped(dir string, r Record, now time.Time) error {
 	if dir == "" {
 		return nil
 	}
@@ -143,6 +152,32 @@ func Remove(dir string, r Record) error {
 		return nil
 	}
 	if err != nil || old.PID != r.PID || old.Home != r.Home {
+		return nil
+	}
+	old.Stopped = now.UTC()
+	b, err := json.MarshalIndent(old, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicfile.WritePrivate(p, append(b, '\n'))
+}
+
+// Forget removes program's record from dir when it names home and its
+// daemon is not running: for a removal of that home (potluck uninstall),
+// after which the program no longer has a daemon on this machine.
+func Forget(ctx context.Context, dir, program, home string) error {
+	if dir == "" {
+		return nil
+	}
+	p, err := path(dir, program)
+	if err != nil {
+		return err
+	}
+	old, err := read(p)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil || !SameHome(old.Home, home) || alive(ctx, old) {
 		return nil
 	}
 	if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -185,14 +220,23 @@ func Read(dir string) ([]Record, error) {
 }
 
 // Live is the records in Dir that keep accepts (nil: all) whose daemon
-// runs: its process is this user's and alive, and its socket is there and, when it
-// answers, answers as that process (a daemon too slow to answer, or on another
-// protocol major, still counts: it is up). The records are probed at once,
-// each for at most a few seconds.
+// runs: not marked stopped, its process is this user's and alive, and its
+// socket is there and, when it answers, answers as that process (a daemon too
+// slow to answer, or on another protocol major, still counts: it is up). The
+// records are probed at once, each for at most a few seconds.
 func Live(ctx context.Context, keep func(Record) bool) ([]Record, error) {
+	live, _, err := Probe(ctx, keep)
+	return live, err
+}
+
+// Probe is the records in Dir that keep accepts (nil: all), each either
+// live (Live's) or down: its daemon does not run (it stopped, crashed, or is
+// restarting) but its program is still on this machine (Installed). A record
+// of a program that was removed is in neither.
+func Probe(ctx context.Context, keep func(Record) bool) (live, down []Record, err error) {
 	all, err := Read(Dir())
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var asked []Record
 	for _, r := range all {
@@ -206,13 +250,31 @@ func Live(ctx context.Context, keep func(Record) bool) ([]Record, error) {
 		wg.Go(func() { up[i] = alive(ctx, r) })
 	}
 	wg.Wait()
-	var out []Record
 	for i, r := range asked {
-		if up[i] {
-			out = append(out, r)
+		switch {
+		case up[i]:
+			live = append(live, r)
+		case Installed(r):
+			down = append(down, r)
 		}
 	}
-	return out, nil
+	return live, down, nil
+}
+
+// Installed reports whether r's program is still on this machine: its
+// binary is an executable file and its home a directory. A person who
+// removed the program (its binary, or its home with everything in it) has
+// no daemon of it to start again.
+func Installed(r Record) bool {
+	if r.Exe == "" {
+		return false
+	}
+	exe, err := os.Stat(r.Exe)
+	if err != nil || !exe.Mode().IsRegular() || exe.Mode().Perm()&0o111 == 0 {
+		return false
+	}
+	home, err := os.Stat(r.Home)
+	return err == nil && home.IsDir()
 }
 
 // SameHome reports whether a and b name one directory (symlinks resolved
@@ -229,10 +291,11 @@ func SameHome(a, b string) bool {
 // probeWait bounds one record's socket probe.
 const probeWait = 2 * time.Second
 
-// alive reports whether r's process is alive and this user's (a signal
-// may be sent to it), and its socket is there and does not answer as another process.
+// alive reports whether r is not marked stopped, its process is alive and
+// this user's (a signal may be sent to it), and its socket is there and does
+// not answer as another process.
 func alive(ctx context.Context, r Record) bool {
-	if r.PID <= 0 || r.Socket == "" {
+	if r.PID <= 0 || r.Socket == "" || !r.Stopped.IsZero() {
 		return false
 	}
 	if err := syscall.Kill(r.PID, 0); err != nil {

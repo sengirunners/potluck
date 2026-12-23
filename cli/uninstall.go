@@ -218,6 +218,10 @@ type uninstallPlan struct {
 }
 
 func (a *app) uninstall(ctx context.Context, f uninstallFlags) error {
+	down, err := a.ownBesideDown()
+	if err != nil {
+		return err
+	}
 	if err := a.ownLeftover(); err != nil {
 		return err
 	}
@@ -225,7 +229,7 @@ func (a *app) uninstall(ctx context.Context, f uninstallFlags) error {
 		return err
 	}
 	var ans uninstallAnswer
-	err := a.wordsAside(func() (err error) { ans, err = a.runUninstall(ctx, f); return err })
+	err = a.wordsAside(func() (err error) { ans, err = a.runUninstall(ctx, f, down); return err })
 	switch {
 	case !a.asJSON():
 		return err
@@ -241,13 +245,14 @@ func (a *app) uninstall(ctx context.Context, f uninstallFlags) error {
 }
 
 // runUninstall plans and runs uninstall's steps, saying each for people.
-func (a *app) runUninstall(ctx context.Context, f uninstallFlags) (uninstallAnswer, error) {
+// down are other programs' daemons that are down (ownBesideDown).
+func (a *app) runUninstall(ctx context.Context, f uninstallFlags, down []daemonrecord.Record) (uninstallAnswer, error) {
 	ans := uninstallAnswer{Done: []string{}, Left: []string{}, NotRemoved: []string{}, PoolsRun: []string{}}
 	cfg, err := a.loadClient()
 	if err != nil {
 		return ans, err
 	}
-	p, err := a.planUninstall(ctx, cfg, f)
+	p, err := a.planUninstall(ctx, cfg, f, down)
 	if err != nil {
 		return ans, err
 	}
@@ -435,8 +440,10 @@ func (a *app) confirmYes(prompt, done string) error {
 var uninstallHealthWait = 10 * time.Second
 
 // planUninstall reads this machine (changing nothing) and returns what
-// uninstall does, in order, and what the person should know of it.
-func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstallFlags) (p uninstallPlan, err error) {
+// uninstall does, in order, and what the person should know of it. The
+// drivers beside the binary of a daemon in down (another program's, not
+// running) are that program's, and stay.
+func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstallFlags, down []daemonrecord.Record) (p uninstallPlan, err error) {
 	var steps []uninstallStep
 	var left []string
 	p.notes, p.said, p.kept = new([]string), new(string), new(string)
@@ -695,16 +702,21 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 		steps = append(steps, uninstallStep{
 			id: "data", will: "Delete Potluck's data on this Mac, with this Mac's identity and any groups it runs", did: "Deleted Potluck's data on this Mac",
 			plan: "remove the home " + attach.Tilde(home) + ": this machine's identity, the pools it runs and their data, and the daemon's log" + also,
-			do: func(context.Context) error {
+			do: func(ctx context.Context) error {
 				if homeLockHeld(home) {
 					return fmt.Errorf("a daemon holds %s: stop it with %s", attach.Tilde(home), a.cmd("daemon stop"))
 				}
 				if err := removeHome(home); err != nil {
 					return err
 				}
-				// The daemon removes its own record when it stops; take the
-				// directory it was in too, when nothing else is there.
+				// The daemon keeps its record, marked stopped, when it
+				// stops: with the home gone, potluck has no daemon here.
+				// Take the directory it was in too, when nothing else is
+				// there.
 				if d := daemonrecord.Dir(); d != "" {
+					if err := daemonrecord.Forget(ctx, d, config.Program, home); err != nil {
+						return err
+					}
 					_ = os.Remove(d)
 					_ = os.Remove(filepath.Dir(d))
 				}
@@ -720,7 +732,16 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 		})
 	}
 
-	if dir, names := installedProgramFiles(); len(names) > 0 {
+	dir, names := installedProgramFiles()
+	for _, d := range down {
+		var held []string
+		if names, held = withoutAttachedDrivers(names, dir, &d); len(held) > 0 {
+			left = append(left, fmt.Sprintf("the drivers in %s (%s): %s's daemon runs its drivers from there and pins them, so they go with %s",
+				attach.Tilde(dir), strings.Join(namesOf(held), ", "), d.Program, d.Program))
+			stays = append(stays, "The drivers "+d.Program+" uses, beside its program")
+		}
+	}
+	if len(names) > 0 {
 		steps = append(steps, uninstallStep{
 			id: "programs", will: "Remove the Potluck program", did: "Removed the Potluck program",
 			plan: "remove the programs in " + attach.Tilde(dir) + ": " + strings.Join(namesOf(names), ", ") + " (this one last)",

@@ -195,6 +195,8 @@ func (a *app) report(err error) int {
 			if o := a.attachedTo(); o != nil {
 				e = &api.Error{Code: api.CodeUnavailable, Message: fmt.Sprintf("%s's daemon (home %s), which potluck's commands use, stopped answering", o.Program, attach.Tilde(o.Home)),
 					Hint: "start it again with that program's command", Plain: o.Program + ", which Potluck on this Mac is part of, stopped answering. Start it, then try again." + plainGetHelp}
+			} else if h, err := a.home(); err == nil && h.Down != nil {
+				e = a.downError(h.Down, a.stray(context.Background()))
 			}
 		}
 	}
@@ -299,8 +301,13 @@ func (a *app) ownClient() (*client.Client, *config.Config, error) {
 	} else {
 		c = client.NewUnix(cfg.SocketPath())
 		c.Cwd, _ = os.Getwd()
-		// Another program's daemon, or one on its home, is never started from here.
-		if h.Owner == "" && autostartAllowed(a.running, os.Getenv) {
+		// Another program's daemon, or one on its home, is never started
+		// from here; one that is down is waited for a little.
+		switch {
+		case !autostartAllowed(a.running, os.Getenv):
+		case h.Down != nil:
+			c.Autostart = a.waitDown(h)
+		case h.Owner == "":
 			c.Autostart = func(ctx context.Context) error { return a.autostart(ctx, cfg) }
 		}
 	}

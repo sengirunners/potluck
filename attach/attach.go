@@ -3,8 +3,9 @@
 // on Potluck's kit is the machine's Potluck daemon, whichever program runs it;
 // with no home of its own (none, or one that holds nothing: Holds), a client
 // of Potluck's (the potluck command, the E2B gateway) uses a running one of
-// another program (its machine record, kit/daemonrecord) and never starts,
-// or makes a home for, a second daemon beside it.
+// another program (its machine record, kit/daemonrecord), or waits for one
+// that is down (its record kept: Home.Down), and never starts, or makes a
+// home for, a second daemon beside it.
 package attach
 
 import (
@@ -22,23 +23,38 @@ import (
 
 // Home is where one run's commands find the daemon.
 type Home struct {
-	// Cfg is the client config: potluck's own home's, or (Other set) the
-	// other program's home's, read only.
+	// Cfg is the client config: potluck's own home's, or (Other or Down
+	// set) the other program's home's, read only.
 	Cfg *config.Config
 	// Other is the running daemon of another program this run uses; nil:
-	// potluck's own daemon on Cfg's home.
+	// potluck's own daemon on Cfg's home, or Down's.
 	Other *daemonrecord.Record
+	// Down is the record of the machine's daemon when it is another
+	// program's and does not run now (stopped, crashed, restarting): this
+	// run uses that daemon once it runs again, and starts no daemon of
+	// potluck's beside it. Cfg names its socket. nil: none.
+	Down *daemonrecord.Record
 	// Owner is the program, not potluck, whose home Cfg is ("": potluck's
-	// or no program's yet): Other's, or the program that claimed the home
-	// POTLUCK_HOME names while its daemon is not running.
+	// or no program's yet): Other's, Down's, or the program that claimed the
+	// home POTLUCK_HOME names while its daemon is not running.
 	Owner string
 	// Existed: Cfg's home was there before this run.
 	Existed bool
-	// PassedOver is potluck's own home when this run uses Other because
-	// that home holds nothing (Holds); "" when none was passed over. What
-	// manages potluck itself (its upgrade, its removal, a daemon of its
+	// PassedOver is potluck's own home when this run uses Other or Down
+	// because that home holds nothing (Holds); "" when none was passed over.
+	// What manages potluck itself (its upgrade, its removal, a daemon of its
 	// still running there: Stray) is about this home.
 	PassedOver string
+}
+
+// Daemon is the other program's daemon this run uses, running (Other) or
+// down (Down); nil: potluck's own. What that daemon owns (its drivers, the
+// directories it runs them from) is that program's while it is down too.
+func (h Home) Daemon() *daemonrecord.Record {
+	if h.Other != nil {
+		return h.Other
+	}
+	return h.Down
 }
 
 // Facts are what Choose decides from, read from the
@@ -50,9 +66,10 @@ type Facts struct {
 	OwnHolds      bool   // that home holds something of its own (Holds)
 }
 
-// LiveFunc lists the running daemons' records that keep accepts
-// (daemonrecord.Live).
-type LiveFunc func(keep func(daemonrecord.Record) bool) ([]daemonrecord.Record, error)
+// ProbeFunc lists the daemons' records that keep accepts: those whose
+// daemon runs, and those whose daemon is down while its program is still
+// on this machine (daemonrecord.Probe).
+type ProbeFunc func(keep func(daemonrecord.Record) bool) (live, down []daemonrecord.Record, err error)
 
 // Choose is the one rule for which daemon potluck's commands use:
 //
@@ -69,38 +86,59 @@ type LiveFunc func(keep func(daemonrecord.Record) bool) ([]daemonrecord.Record, 
 //     start made it, and nothing used it since). Two or more: refused,
 //     naming them; with such an own home, potluck's own instead, as when
 //     the records cannot be read.
-//  5. Else potluck's own home (made on first use).
+//  5. None runs, and the records keep exactly one such daemon that is down
+//     (its program still on this machine): that one, down true; potluck
+//     waits for it or says to start it, and never starts its own beside
+//     it. Two or more: as in 4.
+//  6. Else potluck's own home (made on first use).
 //
-// live is called only when the rule needs the records, and asked only
+// probe is called only when the rule needs the records, and asked only
 // about the daemons the rule could choose.
-func Choose(f Facts, live LiveFunc) (*daemonrecord.Record, error) {
+func Choose(f Facts, probe ProbeFunc) (other *daemonrecord.Record, down bool, err error) {
 	if f.BoxCredential || (f.HomeEnv == "" && f.OwnHome && f.OwnHolds) {
-		return nil, nil
+		return nil, false, nil
 	}
-	others, err := live(func(r daemonrecord.Record) bool {
+	live, downs, err := probe(func(r daemonrecord.Record) bool {
 		return r.Program != config.Program && r.Serves(wiring.ComputeModules...) && (f.HomeEnv == "" || daemonrecord.SameHome(r.Home, f.HomeEnv))
 	})
 	switch {
 	case err != nil && (f.HomeEnv != "" || f.OwnHome):
-		return nil, nil
+		return nil, false, nil
 	case err != nil:
-		return nil, fmt.Errorf("read this machine's daemon records: %w", err)
+		return nil, false, fmt.Errorf("read this machine's daemon records: %w", err)
+	}
+	others, lead := live, "this machine runs more than one Potluck daemon"
+	if len(live) == 0 && f.HomeEnv == "" { // POTLUCK_HOME names a home: its own daemon's, started when needed
+		others, lead, down = downs, "no Potluck daemon runs on this machine, and more than one is down", true
 	}
 	switch {
 	case len(others) == 0:
-		return nil, nil
+		return nil, false, nil
 	case len(others) == 1 || f.HomeEnv != "":
-		return &others[0], nil
+		return &others[0], down, nil
 	case f.OwnHome: // the person has a home, if an unused one: no refusal
-		return nil, nil
+		return nil, false, nil
 	}
+	return nil, false, &Many{Daemons: others, Down: down, lead: lead}
+}
+
+// Many is Choose's refusal when two or more daemons of other programs could
+// be the machine's and potluck has no home of its own.
+type Many struct {
+	Daemons []daemonrecord.Record
+	// Down: none of them runs; these are down (rule 5).
+	Down bool
+	lead string
+}
+
+func (e *Many) Error() string {
 	var names []string
-	for _, r := range others {
+	for _, r := range e.Daemons {
 		names = append(names, fmt.Sprintf("%s's at %s", r.Program, Tilde(r.Home)))
 	}
-	return nil, fmt.Errorf("this machine runs more than one Potluck daemon (%s) and potluck has no home of its own: "+
+	return fmt.Sprintf("%s (%s) and potluck has no home of its own: "+
 		"choose one with %s=<its home>, or set %s to a new directory for potluck's own daemon",
-		strings.Join(names, ", "), config.HomeEnv(), config.HomeEnv())
+		e.lead, strings.Join(names, ", "), config.HomeEnv(), config.HomeEnv())
 }
 
 // Vars name the environment variables Resolve reads: the one that sets the
@@ -111,9 +149,9 @@ type Vars struct{ Home, BoxCredential string }
 
 // Resolve reads Choose's facts and loads the client config of the home it
 // chooses. It creates nothing: a caller that writes state decides where, and
-// never under another program's home (Home.Other, Home.Owner) but for
-// potluck's own records of a run that it reads back from that home (a host
-// run's lock, pid, log and stage record; the menu bar item's note).
+// never under another program's home (Home.Other, Home.Down, Home.Owner) but
+// for potluck's own records of a run that it reads back from that home (a
+// host run's lock, pid, log and stage record; the menu bar item's note).
 func Resolve(ctx context.Context, v Vars) (Home, error) {
 	own, err := config.HomeDir()
 	if err != nil {
@@ -127,8 +165,8 @@ func Resolve(ctx context.Context, v Vars) (Home, error) {
 		f.OwnHome = isDir(own)
 		f.OwnHolds = f.OwnHome && Holds(own)
 	}
-	other, err := Choose(f, func(keep func(daemonrecord.Record) bool) ([]daemonrecord.Record, error) {
-		return daemonrecord.Live(ctx, keep)
+	other, down, err := Choose(f, func(keep func(daemonrecord.Record) bool) ([]daemonrecord.Record, []daemonrecord.Record, error) {
+		return daemonrecord.Probe(ctx, keep)
 	})
 	if err != nil {
 		return Home{}, err
@@ -146,7 +184,12 @@ func Resolve(ctx context.Context, v Vars) (Home, error) {
 		return Home{}, err
 	}
 	cfg.Socket = other.Socket
-	h := Home{Cfg: cfg, Other: other, Owner: other.Program, Existed: true}
+	h := Home{Cfg: cfg, Owner: other.Program, Existed: true}
+	if down {
+		h.Down = other
+	} else {
+		h.Other = other
+	}
 	if f.OwnHome { // Choose passes an own home over only when it holds nothing
 		h.PassedOver = own
 	}
@@ -170,28 +213,47 @@ func Stray(ctx context.Context, h Home) *daemonrecord.Record {
 	return &live[0]
 }
 
-// StartWait bounds how long Starting waits for a daemon of another program to
-// appear in the records.
+// StartWait bounds how long Starting and Back wait for a daemon of another
+// program to run.
 var StartWait = 3 * time.Second
 
 // Starting is the daemon of another program that serves compute and appears
 // in the records within StartWait, when potluck has no home yet (h.Existed
 // false, no other chosen, the home variable unset) and the records directory
-// exists (a daemon built on Potluck has run on this machine): one
-// restarting, or still starting, must not lose the machine to a second
-// daemon of potluck's on a new home. A
+// exists (a daemon built on Potluck has run on this machine): one still
+// starting for the first time, or one of a program built on a Potluck older
+// than the kept record (Home.Down), whose record is gone while it restarts,
+// must not lose the machine to a second daemon of potluck's on a new home. A
 // caller that would make potluck's home asks first. nil: none, or potluck's
 // home exists.
 func Starting(ctx context.Context, v Vars, h Home) *daemonrecord.Record {
-	if h.Existed || h.Other != nil || (v.Home != "" && os.Getenv(v.Home) != "") {
+	if h.Existed || h.Other != nil || h.Down != nil || (v.Home != "" && os.Getenv(v.Home) != "") {
 		return nil
 	}
 	if fi, err := os.Stat(daemonrecord.Dir()); err != nil || !fi.IsDir() {
 		return nil
 	}
-	keep := func(r daemonrecord.Record) bool {
+	return waitLive(ctx, func(r daemonrecord.Record) bool {
 		return r.Program != config.Program && r.Serves(wiring.ComputeModules...)
+	})
+}
+
+// Back waits up to StartWait for h.Down's daemon to run again on its home
+// (a restart, an upgrade's swap) and returns its record; nil: it did not,
+// or h has no Down.
+func Back(ctx context.Context, h Home) *daemonrecord.Record {
+	if h.Down == nil {
+		return nil
 	}
+	d := *h.Down
+	return waitLive(ctx, func(r daemonrecord.Record) bool {
+		return r.Program == d.Program && daemonrecord.SameHome(r.Home, d.Home)
+	})
+}
+
+// waitLive is the first live record keep accepts within StartWait; nil:
+// none, or ctx ended.
+func waitLive(ctx context.Context, keep func(daemonrecord.Record) bool) *daemonrecord.Record {
 	for deadline := time.Now().Add(StartWait); ; {
 		if live, err := daemonrecord.Live(ctx, keep); err == nil && len(live) > 0 {
 			return &live[0]

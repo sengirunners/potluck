@@ -296,8 +296,12 @@ func (c *Client) send(ctx context.Context, method, path string, in any, hdr http
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		return nil, &api.Error{Code: api.CodeUnavailable, Message: config.Program + " daemon not running at " + c.Socket + " and it did not start: " + serr.Error(),
-			Hint:  "start it by hand to see why: " + config.Command("daemon"),
+		why, hint := serr.Error(), "start it by hand to see why: "+config.Command("daemon")
+		if e := (*api.Error)(nil); errors.As(serr, &e) && e.Hint != "" { // the starter knows better (another program's daemon to start)
+			why, hint = e.Message, e.Hint
+		}
+		return nil, &api.Error{Code: api.CodeUnavailable, Message: config.Program + " daemon not running at " + c.Socket + " and it did not start: " + why,
+			Hint:  hint,
 			Plain: cmp.Or(api.PlainForm(serr), "Potluck isn't running on this Mac and didn't start. Try again in a minute.")}
 	}
 	return c.sendOnce(ctx, method, path, body, in != nil, hdr)

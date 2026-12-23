@@ -565,8 +565,9 @@ unsetenv("POTLUCK_UPDATE_KEY")
 // lives, else potluck's own, daemon or not; either way there is a Potluck here.
 let recs = tmp + "/daemons"
 setenv("POTLUCK_DAEMONS_DIR", recs, 1)
-func record(_ program: String, _ exe: String, _ pid: Int32) {
-    try! "{\"program\":\"\(program)\",\"exe\":\"\(exe)\",\"pid\":\(pid)}".write(toFile: recs + "/\(program).json", atomically: true, encoding: .utf8)
+func record(_ program: String, _ exe: String, _ pid: Int32, stopped: Bool = false) {
+    let mark = stopped ? ",\"stopped\":\"2026-12-22T09:00:00Z\"" : ""
+    try! "{\"program\":\"\(program)\",\"exe\":\"\(exe)\",\"pid\":\(pid)\(mark)}".write(toFile: recs + "/\(program).json", atomically: true, encoding: .utf8)
     chmod(recs + "/\(program).json", 0o600)
 }
 try! fm.createDirectory(atPath: recs, withIntermediateDirectories: true)
@@ -576,6 +577,8 @@ record("gone", tmp + "/nowhere", getpid())
 expect(daemonRecords().isEmpty, "records: a program that is not there")
 record("supper", "/bin/ls", Int32.max)
 expect(daemonRecords().count == 1 && recordedProgram() == nil, "records: a stopped daemon's program is there, and not run")
+record("supper", "/bin/ls", getpid(), stopped: true)
+expect(daemonRecords().count == 1 && recordedProgram() == nil, "records: a daemon marked stopped is not run, though its pid is alive")
 record("supper", "/bin/ls", getpid())
 expect(recordedProgram() == "/bin/ls", "records: a live daemon's program")
 record("potluck", "/bin/cat", getpid())

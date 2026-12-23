@@ -358,3 +358,26 @@ func TestNotCountedSaysWhy(t *testing.T) {
 		}
 	}
 }
+
+// The machine's daemon is another program's and is down (Facts.Owner): the
+// menu says to start that program, and the checklist offers no Start
+// Potluck, not even by itself on a Mac set up to lend (potluck starts no
+// daemon beside that program's).
+func TestDaemonOfAnotherProgramDown(t *testing.T) {
+	f := Facts{Cores: 4, Daemon: "this machine's Potluck daemon is supper's, and it is not running", Start: "potluck daemon --detach", Share: "potluck host",
+		Owner: "supper", Host: &protocol.HostStatus{Mode: "open", State: "accepting"}, Setup: statusFixtures()["status-lending.json"].Setup}
+	f.Setup.AutoStart = true
+	st := Build(f)
+	if st.Menu.Title != "Potluck is not running" || st.Menu.Note != "start supper, which Potluck on this Mac is part of" {
+		t.Errorf("menu: %q %q", st.Menu.Title, st.Menu.Note)
+	}
+	for _, c := range st.Setup.Checks {
+		if c.ID == "daemon" && (c.Do != nil || c.Action != "start supper, which Potluck on this Mac is part of" || !strings.Contains(c.Detail, "supper's")) {
+			t.Errorf("daemon check: %+v (do %+v)", c, c.Do)
+		}
+	}
+	f.Running = []vmhost.Job{{Handle: "box:m/a", Kind: "box", CPU: 2}}
+	if st := Build(f); st.Menu.Note != "the driver runs it on its own; no new work starts until Potluck runs again; start supper, which Potluck on this Mac is part of" {
+		t.Errorf("a job runs on: %q", st.Menu.Note)
+	}
+}

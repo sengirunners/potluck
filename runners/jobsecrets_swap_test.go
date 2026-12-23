@@ -730,7 +730,7 @@ func TestJobGrantBounceRerunKeepsItsGrantAfterMainMoves(t *testing.T) {
 	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
 	eventuallyBox(t, "A's new box", func() bool { return len(df.guards()) >= 2 && df.svc.Undone(ctx) == 0 })
-	if r := df.svc.BounceReruns(ctx, "acme/app", 941); len(r) != 1 || !r[1] {
+	if r := df.svc.Reruns(ctx, "acme/app", 941, true); len(r) != 1 || !r[1] {
 		t.Fatalf("run 941's bounce re-runs %v, want attempt 1's, asked", r)
 	}
 
@@ -814,6 +814,66 @@ func TestJobGrantBounceRerunKeepsItsGrantAfterMainMoves(t *testing.T) {
 	}
 }
 
+// The lending machine takes back the box of a granted run's job (941, y.yml)
+// while the job runs; GitHub fails it and the broker re-runs it, and main
+// moves on before the re-run is served: the re-run's job, attempt 2 of a
+// commit no longer main's tip, is still guarded to its run and gets its own
+// grant (zm-3tkd2), as a bounce re-run does. A person's re-run of an attempt
+// the broker re-ran after host loss gets none.
+func TestJobGrantHostLossRerunKeepsItsGrantAfterMainMoves(t *testing.T) {
+	df := noReguardFixture(t)
+	ctx := context.Background()
+	old := strings.Repeat("c", 40)
+	if g := df.served(t, 9411, 941, 1); g.Run == nil || g.Run.ID != 941 {
+		t.Fatalf("job 9411's guard %+v, want run 941's", g.Run)
+	}
+	df.deliver(t, "workflow_job", df.startOn(9411, 941, "acme/app", "potluck-a1-9411"))
+	df.issuedFor(t, 9411)
+
+	df.takeBack(t, 9411)
+	eventually(t, "the loss recorded while GitHub still has the job running", func() bool {
+		df.svc.Watch(ctx)
+		return df.jobs(t)[9411].State == "lost"
+	})
+	df.failedOnGitHub(9411, 941)
+	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9411"))
+	eventually(t, "9411 re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
+	eventually(t, "the re-run recorded", func() bool {
+		return strings.Contains(df.jobs(t)[9411].Why, "re-queued: attempt 2 of 3") && df.svc.Undone(ctx) == 0
+	})
+	if r := df.svc.Reruns(ctx, "acme/app", 941, false); len(r) != 1 || !r[1] {
+		t.Fatalf("run 941's host-loss re-runs %v, want attempt 1's, asked", r)
+	}
+	if r := df.svc.Reruns(ctx, "acme/app", 941, true); len(r) != 0 {
+		t.Fatalf("run 941's bounce re-runs %v, want none", r)
+	}
+
+	// Main moved on: run 941's commit is behind its tip, on attempt 2.
+	df.set(func(d *doorGitHub) {
+		d.compare[old] = "behind"
+		d.runs[941] = doorRun{event: "push", branch: "main", sha: old, path: ".github/workflows/y.yml", attempt: 2}
+	})
+	if g := df.served(t, 9412, 941, 2); g.Run == nil || g.Run.ID != 941 || !strings.Contains(g.Run.WorkflowRef, "/y.yml@") {
+		t.Fatalf("the host-loss re-run's guard %+v, want run 941's y.yml", g.Run)
+	}
+	df.deliver(t, "workflow_job", df.startOn(9412, 941, "acme/app", "potluck-a1-9412"))
+	df.issuedFor(t, 9412)
+	if all, _ := df.issued(); len(all) != 2 || all[1].perms != permsB {
+		t.Fatalf("issued %+v, want run 941's issues token twice", all)
+	}
+	df.noGrantCrosses(t)
+
+	// A person re-ran run 948 after the broker's host-loss re-run of its
+	// attempt 1: attempt 3, one short in the chain, gets no run in the guard.
+	df.svc.SeedRerun(ctx, "acme/app", 948, 1, true, false)
+	df.set(func(d *doorGitHub) {
+		d.runs[948] = doorRun{event: "push", branch: "main", sha: old, path: ".github/workflows/y.yml", attempt: 3}
+	})
+	if g := df.served(t, 9481, 948, 3); g.Run != nil {
+		t.Fatalf("a person's re-run of a host-loss re-run is guarded to %+v, want no run", g.Run)
+	}
+}
+
 // GitHub refuses the broker's bounce re-run (a person re-ran the run just
 // before it asked): the broker's record of it is dropped, so the person's
 // attempt 2 of a commit no longer main's tip gets no grant, and the broker
@@ -846,7 +906,7 @@ func TestJobGrantRefusedBounceRerunWidensNothing(t *testing.T) {
 	if g := df.served(t, 9412, 941, 3); g.Run != nil {
 		t.Fatalf("a person's re-run after a refused bounce re-run is guarded to %+v, want no run", g.Run)
 	}
-	if r := df.svc.BounceReruns(ctx, "acme/app", 941); len(r) != 0 {
+	if r := df.svc.Reruns(ctx, "acme/app", 941, true); len(r) != 0 {
 		t.Fatalf("run 941's bounce re-runs %v, want none", r)
 	}
 	if all, _ := df.issued(); len(all) != 0 || len(df.boxWrites()) != 0 {
@@ -871,7 +931,7 @@ func TestJobGrantBounceRerunNotRecordedWhenAnotherAttemptRacedIt(t *testing.T) {
 	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
 	eventually(t, "the re-run closed", func() bool { return df.svc.Undone(ctx) == 0 })
-	if r := df.svc.BounceReruns(ctx, "acme/app", 941); len(r) != 0 {
+	if r := df.svc.Reruns(ctx, "acme/app", 941, true); len(r) != 0 {
 		t.Fatalf("run 941's bounce re-runs %v, want none: its run was two attempts on", r)
 	}
 }
@@ -888,7 +948,7 @@ func TestJobGrantBounceRerunRecordedWhenGitHubLagsBehindItsAnswer(t *testing.T) 
 	df.failedOnGitHub(9411, 941)
 	df.applied(t, endOn(9411, 941, "failure", 1, "potluck-a1-9401"))
 	eventually(t, "B re-run", func() bool { return slices.Contains(df.reruns(), "job 9411") })
-	eventually(t, "the re-run recorded", func() bool { r := df.svc.BounceReruns(ctx, "acme/app", 941); return len(r) == 1 && r[1] })
+	eventually(t, "the re-run recorded", func() bool { r := df.svc.Reruns(ctx, "acme/app", 941, true); return len(r) == 1 && r[1] })
 }
 
 // A's newest row is of an earlier box: B (run 941) took A's runner, A's box

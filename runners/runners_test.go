@@ -100,8 +100,12 @@ type fakeGitHub struct {
 	busy     map[string]bool // runner name -> GitHub lists it busy (given a job)
 	// mintRefused counts mints refused for a name a runner already has.
 	mintRefused int
-	// deleteFails is how many runner deletes to answer 502 (GitHub failing).
-	deleteFails int
+	// deleteFails is how many runner deletes to answer 502 (GitHub failing);
+	// failDelete, the runners (by name) whose every delete it answers 502;
+	// failedDeletes counts the deletes it answered 502.
+	deleteFails   int
+	failDelete    map[string]bool
+	failedDeletes int
 	// Re-runs (requeue_test.go): the runner a job runs on and how it ended, a
 	// run's status (default in_progress) and attempt (default 1), the re-runs
 	// asked ("job <id>", "run <id>"), and the repositories whose installation
@@ -154,7 +158,7 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 		runnerOf: map[int64]string{}, conclusion: map[int64]string{}, jobRun: map[int64]int64{}, runStatus: map[int64]string{},
 		attempt: map[int64]int{}, noWrite: map[string]bool{}, runEnd: map[int64]string{},
 		publicRepo: map[string]bool{"acme/site": true}, visibility: map[string]string{}, approval: map[string]string{}, repoIDs: map[string]int64{}, gone: map[string]bool{},
-		busy: map[string]bool{}}
+		busy: map[string]bool{}, failDelete: map[string]bool{}}
 	rerunRe := regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/(jobs|runs)/(\d+)/(rerun|rerun-failed-jobs)$`)
 	runRe := regexp.MustCompile(`^/repos/([^/]+/[^/]+)/actions/runs/(\d+)$`)
 	jobRe := regexp.MustCompile(`^/repos/[^/]+/[^/]+/actions/jobs/(\d+)$`)
@@ -406,8 +410,11 @@ func newFakeGitHub(t *testing.T) *fakeGitHub {
 			m := delRe.FindStringSubmatch(p)
 			for n, x := range g.runners {
 				if fmt.Sprint(x.id) == m[2] && x.scope == m[1] {
-					if g.deleteFails > 0 {
-						g.deleteFails--
+					if g.deleteFails > 0 || g.failDelete[n] {
+						if !g.failDelete[n] {
+							g.deleteFails--
+						}
+						g.failedDeletes++
 						w.WriteHeader(502)
 						fmt.Fprint(w, `{"message":"Server Error"}`)
 						return

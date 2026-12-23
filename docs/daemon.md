@@ -34,10 +34,14 @@ protocol and version, and the modules its routes come from:
 }
 ```
 
-The daemon removes its record when it stops. A record counts only while its process is this user's and alive and
-its socket is there and does not answer as another process (a daemon too slow to answer, or on another protocol major, counts as up); a crashed daemon's record is ignored, and the next daemon of that program replaces it. A
-second daemon of the same program on another home leaves a live record alone. The code is `kit/daemonrecord`;
-`kit/server` writes it.
+The daemon keeps its record when it stops and marks it stopped (`"stopped": "<time>"`), so that while no daemon of
+the program runs (a restart, an upgrade's swap, a stop, a crash) the machine still says whose daemon is its. A record
+is live only while it is not marked stopped, its process is this user's and alive and its socket is there and does not
+answer as another process (a daemon too slow to answer, or on another protocol major, counts as up). A record that is
+not live is down while its program is still on this machine (its binary an executable file, its home a directory); a
+record whose binary or home is gone counts as a removed program and is ignored. The next daemon of that program
+replaces it. A second daemon of the same program on another home leaves a live record alone. `potluck uninstall`
+forgets potluck's own record when it removes the home. The code is `kit/daemonrecord`; `kit/server` writes it.
 
 **Which daemon `potluck` uses**, decided once per command (the rule is package `attach`; `cli/attach.go` applies it):
 
@@ -54,8 +58,21 @@ second daemon of the same program on another home leaves a live record alone. Th
    made it, for instance while that daemon was restarting, and nothing used it since). Two or more: potluck refuses
    and names them; choose one with `POTLUCK_HOME=<its home>`. With an own home that holds nothing, two or more, or
    records it cannot read, mean potluck's own daemon, as before.
-5. Else potluck's own home, made on first use. Where a daemon built on Potluck has run before (the records
-   directory exists), the command that would make that home first waits up to 3 seconds for one restarting.
+5. No such daemon runs, and the records keep exactly one that is down (its program still installed): that one is
+   the machine's daemon, also when potluck's own home exists but holds nothing. A command that needs the daemon
+   waits up to 3 seconds for it to run again and then uses it; else it says which program to start (its name and
+   binary) and starts nothing. `potluck daemon` (also `--detach`, which the menu bar item's Start Potluck runs)
+   refuses the same way, `potluck status` says so (exit 3), and `potluck host status` names that program and offers
+   no Start Potluck. Each refusal says that `POTLUCK_HOME=~/.potluck` is how to use potluck on its own instead; that of
+   a command and of `potluck status` also names a potluck daemon still running on the own home that was passed over,
+   with `potluck daemon stop`. Two or
+   more down: as in 4. `potluck uninstall` goes on as on a machine with no other program, on potluck's own home (one
+   that holds nothing goes), also with two or more down; it leaves the drivers beside a down program's binary, which
+   that program runs and pins.
+6. Else potluck's own home, made on first use. Where a daemon built on Potluck has run before (the records
+   directory exists), the command that would make that home, and `potluck daemon`, first wait up to 3 seconds for a
+   daemon of another program to appear: one starting for the first time, or one built on a Potluck that removed its
+   record when it stopped.
 
 Using another program's daemon, potluck sends every call over that daemon's socket and reads that home's
 `config.json`. It writes none of that daemon's files there (its database, config, locks or log); what it does write
@@ -64,7 +81,7 @@ there is its own record of a run, read back from the same home: a host run's loc
 (`menubar-seen.json`). It never starts that program, and never starts `potluck daemon` on that
 home. `potluck status` says whose daemon it uses. These refuse, saying which program owns the daemon: `potluck
 daemon` (in the foreground or with `--detach`), `daemon stop`, `daemon preflight`, `driver pin`, `isolation test`,
-`host shelf` and `uninstall`. When potluck's own home was passed over for holding nothing and a potluck daemon still
+`host shelf` and `uninstall` (`uninstall` only while that daemon runs: rule 5). When potluck's own home was passed over for holding nothing and a potluck daemon still
 runs there, `potluck status` names it and `potluck daemon stop` stops that one instead; nothing stops it on its own.
 `potluck upgrade` installs potluck's own programs and leaves the daemon, its home and its driver pins as they are, and
 says that the program named in the daemon's machine record (zm, say) keeps them and updates them its own way (Potluck
@@ -2023,7 +2040,8 @@ A box lost while its job ran:
   by a person, or by a newer run under `concurrency: cancel-in-progress`, which a re-run could cancel in turn): the job
   alone (`POST .../actions/jobs/{id}/rerun`) when it is the run's only lost job, else the run's failed jobs (`POST
   .../actions/runs/{id}/rerun-failed-jobs`, which also re-runs jobs of that run that failed on their own). The job comes
-  back `queued` under a new id and is served like any other.
+  back `queued` under a new id and is served like any other; the broker records its re-run, so a job grant still
+  names the new attempt once the default branch has moved on (job grants, below).
 - A run is re-run this way while its attempt (GitHub's `run_attempt`, so a person's re-runs count) is below 3: two
   re-runs at most, however often a host takes boxes back.
 - The job's row and the daemon's log say what happened: "the lending machine took its box back while the job ran
@@ -2077,8 +2095,12 @@ Other runs taking the runner:
 - `completed` releases the box the job ran on (the one whose runner it took, recorded at `in_progress`) and deletes
   that runner; the job that runner was minted for is served again if GitHub still has it queued. The completed job's
   own box goes too unless another job runs on it: then it stays, renewed, until that job ends (the sweep follows the
-  job on the box the same way). For a pool job not yet served it records the job done, so a serve still checking it
-  mints nothing.
+  job on the box the same way). An own box no job is known to run on goes only once GitHub deletes its runner (or
+  says it is gone): GitHub may have just given that runner to another job whose `in_progress` has not come yet. A
+  runner GitHub has busy with that job keeps the box for it; a delete GitHub does not answer (a 5xx, a timeout) keeps
+  it too, and the end is applied again (the delivery, else the sweep) until GitHub says. The same holds for a job
+  ended at its time limit, or by the program (`EndJob`). For a pool job not yet served it records the job done, so a
+  serve still checking it mints nothing.
 
 Tokens and sweeps:
 
@@ -2108,9 +2130,14 @@ broker has its own App, its own pool and its own boxes; they share nothing.
   hears `in_progress` naming a runner that is not its own and stands down (`runners/elsewhere.go`): it deletes its
   idle runner first, then releases its box, and the job's record says `GitHub gave it to another runner, <name>:
   box released`. If GitHub refuses the delete because it has just given that runner to another queued job of the
-  repository, the box is kept for that job (a swap, as above). A box still booting is released as it comes up. A
-  broker that polls (no `public_url`) stands down within its poll: the poll stores an `in_progress` on another
-  runner for a job it still waits for with a box. The sweep is the backstop. Each stand-down logs one line
+  repository, the box is kept for that job (a swap, as above). A box still booting is released as it comes up, its
+  runner deleted first the same way: if GitHub has already given that runner to another job (or the delete fails),
+  the box is kept until the delete goes through, and that job's `in_progress`, if it came while the box booted, is
+  applied once the box is kept (a swap). A box the broker cannot record as kept (its database write fails) is
+  released only if a second delete of its runner goes through (no job is on it); while GitHub has the runner busy,
+  or does not answer, the box is left to run out its lease, so a job on it is never stopped. A broker that polls (no `public_url`) stands down within its poll:
+  the poll stores an `in_progress` on another runner for a job it still waits for with a box. The sweep is the
+  backstop. Each stand-down logs one line
   (`job N started on another broker's runner X: box released`), so the duplicate boots can be counted.
 - The cost: with both machines up and idle, each job boots one box on the losing machine, released once the job
   has started on the other. Under load nothing is wasted: GitHub gives any idle runner to any queued job of the
@@ -2563,8 +2590,8 @@ box, and nothing is minted before GitHub says the right job holds it.
   on the default branch, so the repository's other jobs never wait on them. A re-run (`run_attempt` above 1)
   gets the ref only while its head commit is still the branch's tip: anyone who can re-run could otherwise run an old
   commit's workflow file, one since fixed, with a fresh credential. The one exception is an attempt the broker itself
-  started by re-running bounced jobs (see "Bounce" below), when every attempt before it was such a re-run too: it
-  counts as attempt 1. A run that called a reusable workflow from anywhere but its own repository at its own commit gets nothing.
+  started by re-running bounced jobs (see "Bounce" below) or jobs whose host took their box back, when every attempt
+  before it was such a re-run too: it counts as attempt 1. A run that called a reusable workflow from anywhere but its own repository at its own commit gets nothing.
   Two more checks, asked only then, from GitHub with read-only tokens: the default branch counts as reviewed only
   when an active ruleset requires a pull request on it with at least one approval of its last push
   by someone other than its pusher (`require_last_push_approval`; dismissing stale reviews alone lets a pusher
@@ -2577,14 +2604,14 @@ box, and nothing is minted before GitHub says the right job holds it.
   (`docker://...@sha256:<64 hex>`), or a local path, and every image the job or an action runs (`container`,
   `services.*.image`, an action's `runs.image`) must be named by digest. A tag, a branch, an expression, another
   repository's reusable workflow (its own `uses:` are not read), a Dockerfile action, a file of several YAML
-  documents or a file that is not there gets no ref. A re-run (`run_attempt` above 1, the broker's own re-runs of
-  jobs whose host took their box back included) gets a ref only while its commit is still the branch's tip: once the
-  branch moved on, it runs without its grants' tokens. A bounce re-run is not: the broker records it
-  (`runners_bounce_reruns`) before it asks GitHub, marks it taken once GitHub answers, and drops it when GitHub refuses
-  or the answer is lost. An attempt counts as attempt 1 only when each attempt before it has such a record that
-  GitHub took. A serve that finds a record still waiting for GitHub's answer waits too, for 2 minutes at most; after
-  that the record counts as unanswered. A person's re-run anywhere in the chain, a host-loss re-run, or an unrecorded
-  one breaks it. The attempt is the later of the run's (GitHub's API) and the job delivery's `run_attempt`. The broker logs which check a run failed.
+  documents or a file that is not there gets no ref. A re-run (`run_attempt` above 1) gets a ref only while its
+  commit is still the branch's tip: once the branch moved on, it runs without its grants' tokens. A re-run the broker
+  itself asked for (a bounce re-run, or a re-run of jobs whose host took their box back) is not: the broker records it
+  (`runners_reruns`) before it asks GitHub, marks it taken once GitHub's run is on the very next attempt, and drops it
+  when GitHub refuses, the answer is lost, or another attempt raced it. An attempt counts as attempt 1 only when each
+  attempt before it has such a record that GitHub took. A serve that finds a record still waiting for GitHub's answer
+  waits too, for 2 minutes at most; after that the record counts as unanswered. A person's or the API's re-run
+  anywhere in the chain, or an unrecorded one, breaks it. The attempt is the later of the run's (GitHub's API) and the job delivery's `run_attempt`. The broker logs which check a run failed.
   If a grant names the run (`jobrule`: own repository, default branch, an event the grant lists, its workflow file),
   the box's `jit_guard` gains `run` (`docs/protocol.md`): the hook stops any job of another run, workflow or ref,
   and holds this one until the ready marker (300 s). Nothing is minted. A target whose driver cannot hold a job refuses the

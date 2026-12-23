@@ -150,14 +150,9 @@ func (r *run) sealUnsealedGone(owner, released, expired string) error {
 	return r.freshBuild(owner, expired, "an expired build")
 }
 
-// expiringTries bounds expiringBuild's attempts: its last ttl is the short
-// ttl times 2^(expiringTries-1), at most longTTL.
-const expiringTries = 4
-
 // expiringBuild acquires a build box for name with the short ttl and writes v
-// into its volume, answering the box and its expires_at. The deadline runs
-// from acquire, so on a loaded host the write can arrive after it. That is the
-// setup losing a race, not the driver failing, only when the write came back
+// into its volume, answering the box and its expires_at. The write can arrive
+// after the deadline (expiringTries). That is the race lost only when it came back
 // at or past expires_at and the box then reads expired by the deadline and
 // grace; then the build is made again (same name: the expired one must have
 // left nothing) with twice the ttl. A write refused before expires_at, or a
@@ -190,8 +185,8 @@ func (r *run) expiringBuild(owner, name, v string) (held, time.Time, error) {
 			}
 		}
 		r.endHeld(b)
-		next := min(ttl*2, r.longTTL())
-		if !late || try == expiringTries || next <= ttl {
+		next := r.retryTTL(ttl, try)
+		if !late || next == 0 {
 			return held{}, time.Time{}, failed
 		}
 		ttl = next

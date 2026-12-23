@@ -2,14 +2,18 @@ package runners_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/config"
+	"github.com/sengirunners/potluck/runners"
 	"github.com/sengirunners/potluck/wiring"
 )
 
@@ -179,6 +183,182 @@ func TestStandDownWhileTheBoxBoots(t *testing.T) {
 	eventuallyBox(t, "the box released, the runner deleted", func() bool {
 		return f.svc.Undone(ctx) == 0 && f.readyBoxes(t) == 0 && slices.Equal(f.deleted(), []string{"potluck-a1-9201"})
 	})
+}
+
+// The same while the box boots, but GitHub gives our runner to another job
+// before launch records the box: the runner's delete is refused as busy, so
+// the box is kept and the record serves again with it, and that job's
+// in_progress records a swap on it. Releasing it would kill that job.
+func TestStandDownWhileTheBoxBootsKeepsATakenRunner(t *testing.T) {
+	f := linkedFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(f.gate) })
+	f.deliver(t, "workflow_job", jobEvent("queued", 9251, 925, "acme/app", true, sengi...))
+	eventually(t, "the acquire", func() bool {
+		b, _ := os.ReadFile(f.seen)
+		return strings.Contains(string(b), `"verb":"acquire"`)
+	})
+	f.deliver(t, "workflow_job", startEvent(9251, 925, "acme/app", "potluck-a2-9251"))
+	eventually(t, "the record ended", func() bool { return f.jobs(t)[9251].State == "done" })
+	f.gh.mu.Lock()
+	f.gh.busy["potluck-a1-9251"] = true
+	f.gh.mu.Unlock()
+	if err := os.Remove(f.gate); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyBox(t, "the box up and kept", func() bool {
+		return f.svc.Undone(ctx) == 0 && f.readyBoxes(t) == 1
+	})
+	if j := f.jobs(t)[9251]; j.State != "serving" || len(f.deleted()) != 0 {
+		t.Fatalf("a busy runner's box: state %s, deleted %v; want serving, none deleted", j.State, f.deleted())
+	}
+	f.deliver(t, "workflow_job", startEvent(9252, 926, "acme/app", "potluck-a1-9251"))
+	eventually(t, "the swap: the taker carries the box", func() bool {
+		j := f.jobs(t)[9252]
+		return f.svc.Undone(ctx) == 0 && j.State == "serving" && j.Runner == "potluck-a1-9251" && j.StartedAt != 0
+	})
+	if f.readyBoxes(t) != 1 || len(f.deleted()) != 0 {
+		t.Errorf("after the swap: %d boxes up, deleted %v; want the box kept", f.readyBoxes(t), f.deleted())
+	}
+}
+
+// The same, but the taker's in_progress comes while the box still boots,
+// before launch keeps it: it is applied once launch has decided the box, so
+// the taker carries the box with its own clock.
+func TestTakerStartedWhileTheBoxBootsIsAppliedOnceKept(t *testing.T) {
+	f := linkedFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(f.gate) })
+	f.deliver(t, "workflow_job", jobEvent("queued", 9261, 927, "acme/app", true, sengi...))
+	eventually(t, "the acquire", func() bool {
+		b, _ := os.ReadFile(f.seen)
+		return strings.Contains(string(b), `"verb":"acquire"`)
+	})
+	f.deliver(t, "workflow_job", startEvent(9261, 927, "acme/app", "potluck-a2-9261"))
+	eventually(t, "the record ended", func() bool { return f.jobs(t)[9261].State == "done" })
+	f.gh.mu.Lock()
+	f.gh.busy["potluck-a1-9261"] = true
+	f.gh.runnerOf[9262] = "potluck-a1-9261"
+	f.gh.mu.Unlock()
+	f.deliver(t, "workflow_job", startEvent(9262, 928, "acme/app", "potluck-a1-9261"))
+	taker := fmt.Sprintf("d-%d", delivery)
+	eventually(t, "the taker's in_progress tried", func() bool { return f.svc.Tried(ctx, taker) })
+	if err := os.Remove(f.gate); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the swap: the taker carries the box", func() bool {
+		j := f.jobs(t)[9262]
+		return f.svc.Undone(ctx) == 0 && j.State == "serving" && j.Runner == "potluck-a1-9261" && j.StartedAt != 0
+	})
+	if f.readyBoxes(t) != 1 || len(f.deleted()) != 0 {
+		t.Errorf("after the swap: %d boxes up, deleted %v; want the box kept", f.readyBoxes(t), f.deleted())
+	}
+}
+
+// The same, but launch keeps the box after started read that it still boots
+// and before that try was settled: the try is due again at once, not at its
+// backoff (an hour here).
+func TestTakerStartedKeptBeforeItsTryIsSettled(t *testing.T) {
+	f := linkedFixture(t)
+	ctx := context.Background()
+	f.svc.Retry, f.svc.WaitMax = time.Hour, time.Hour
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(f.gate) })
+	f.deliver(t, "workflow_job", jobEvent("queued", 9281, 931, "acme/app", true, sengi...))
+	eventually(t, "the acquire", func() bool {
+		b, _ := os.ReadFile(f.seen)
+		return strings.Contains(string(b), `"verb":"acquire"`)
+	})
+	f.deliver(t, "workflow_job", startEvent(9281, 931, "acme/app", "potluck-a2-9281"))
+	eventually(t, "the record ended", func() bool { return f.jobs(t)[9281].State == "done" })
+	f.gh.mu.Lock()
+	f.gh.busy["potluck-a1-9281"] = true
+	f.gh.runnerOf[9282] = "potluck-a1-9281"
+	f.gh.mu.Unlock()
+	var once sync.Once
+	taker := fmt.Sprintf("d-%d", delivery+1)
+	t.Cleanup(runners.WhenApplied(func(d string) {
+		if d != taker {
+			return
+		}
+		once.Do(func() { // its first try: the box still boots
+			if err := os.Remove(f.gate); err != nil {
+				t.Error(err)
+			}
+			eventuallyBox(t, "the box kept", func() bool { return f.logged("busy with another job: its box is kept") })
+		})
+	}))
+	f.deliver(t, "workflow_job", startEvent(9282, 932, "acme/app", "potluck-a1-9281"))
+	eventuallyBox(t, "the swap: the taker carries the box", func() bool {
+		j := f.jobs(t)[9282]
+		return f.svc.Undone(ctx) == 0 && j.State == "serving" && j.Runner == "potluck-a1-9281" && j.StartedAt != 0
+	})
+}
+
+// The same, but the write that keeps the box fails: once, and it is kept at
+// the next try; every time, and the box, recorded nowhere, is released only
+// once GitHub deletes its runner (idle: no job is on it). While GitHub has
+// the runner busy, or does not answer, it is left to its lease: releasing it
+// would kill the job that may run on it.
+func TestKeepingATakenRunnersBoxThatCannotBeRecorded(t *testing.T) {
+	for _, c := range []struct {
+		name        string
+		refuse      int
+		busy        bool
+		deleteFails int // runner deletes GitHub fails (502) after the record ended
+		kept        bool
+		boxesUp     int
+		line        string
+	}{
+		{"once", 1, true, 0, true, 1, ""},
+		{"always, busy", -1, true, 0, false, 1, "left to its lease"},
+		{"always, no answer", -1, false, 2, false, 1, "left to its lease"},
+		{"always, idle", -1, false, 1, false, 0, "GitHub deleted its idle runner potluck-a1-9271, box released"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := linkedFixture(t)
+			ctx := context.Background()
+			if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Remove(f.gate) })
+			f.deliver(t, "workflow_job", jobEvent("queued", 9271, 929, "acme/app", true, sengi...))
+			eventually(t, "the acquire", func() bool {
+				b, _ := os.ReadFile(f.seen)
+				return strings.Contains(string(b), `"verb":"acquire"`)
+			})
+			f.deliver(t, "workflow_job", startEvent(9271, 929, "acme/app", "potluck-a2-9271"))
+			eventually(t, "the record ended", func() bool { return f.jobs(t)[9271].State == "done" })
+			f.gh.mu.Lock()
+			f.gh.busy["potluck-a1-9271"] = c.busy
+			f.gh.deleteFails = c.deleteFails
+			f.gh.mu.Unlock()
+			if err := f.svc.RefuseKeep(ctx, c.refuse); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(f.gate); err != nil {
+				t.Fatal(err)
+			}
+			eventuallyBox(t, "the box decided", func() bool {
+				return f.svc.Undone(ctx) == 0 && f.readyBoxes(t) == c.boxesUp && f.liveOn(t, "small") == c.boxesUp &&
+					(c.line == "" || f.logged(c.line))
+			})
+			if j := f.jobs(t)[9271]; (j.State == "serving") != c.kept {
+				t.Fatalf("record %s; want kept %v", j.State, c.kept)
+			}
+			if deleted := slices.Contains(f.deleted(), "potluck-a1-9271"); deleted != (c.boxesUp == 0) {
+				t.Errorf("runner deleted %v with %d boxes up", deleted, c.boxesUp)
+			}
+		})
+	}
 }
 
 // A queued delivery for a job GitHub already has running on another App's

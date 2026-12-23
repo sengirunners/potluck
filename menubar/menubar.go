@@ -42,6 +42,11 @@ type Facts struct {
 	// share this machine, as the program that answers spells them
 	// ("potluck daemon --detach", "potluck host"; cli renders them).
 	Start, Share string
+	// Owner is the program, not potluck, whose daemon this machine's is
+	// while it is down ("": potluck's own): the menu says to start that
+	// program and offers no Start Potluck, since potluck starts no daemon
+	// beside it.
+	Owner string
 	// Background is a host run going on in the background, or the last
 	// one's end (nil: none).
 	Background *Background
@@ -349,16 +354,16 @@ func Build(f Facts) Status {
 	switch {
 	case f.Daemon != "" && l.Jobs > 0 && st.Mode == protocol.HostClosed: // a person's switch keeps its words
 		m.Title = "Paused: lending nothing"
-		m.Note = runsOnAlone(l.Jobs, f.Start, false)
+		m.Note = runsOnAlone(l.Jobs, f, false)
 	case f.Daemon != "" && l.Jobs > 0 && st.Mode == protocol.HostDrain:
 		m.Title = "Winding down: " + plural(l.Jobs, "job") + " running"
-		m.Note = runsOnAlone(l.Jobs, f.Start, false)
+		m.Note = runsOnAlone(l.Jobs, f, false)
 	case f.Daemon != "" && l.Jobs > 0: // nothing new can start, so it does not read as lending
 		m.Title = plural(l.Jobs, "job") + " running; Potluck is off"
-		m.Note = runsOnAlone(l.Jobs, f.Start, true)
+		m.Note = runsOnAlone(l.Jobs, f, true)
 	case f.Daemon != "": // before the switch, as in needsAttention
 		m.Title = "Potluck is not running"
-		m.Note = "start it: " + f.Start
+		m.Note = f.startNote("start it: ")
 	case f.Host == nil || st.Mode == protocol.HostUnreadable:
 		m.Title = "Held: the host switch cannot be read"
 		m.Note = cmp.Or(f.HostErr, "no new jobs start until it can")
@@ -561,19 +566,28 @@ func inUse(l Lending) string {
 }
 
 // runsOnAlone is the note of a Mac whose daemon is down while n jobs run:
-// their driver runs them on its own (start is the command that starts the
-// daemon). takes: the switch takes new work, so none starts only until the
+// their driver runs them on its own (f says how to start the daemon:
+// startNote). takes: the switch takes new work, so none starts only until the
 // daemon runs again; under a person's Stop now or Wind down it is the
 // switch that holds new work, so the note does not say so.
-func runsOnAlone(n int, start string, takes bool) string {
+func runsOnAlone(n int, f Facts, takes bool) string {
 	them := "them"
 	if n == 1 {
 		them = "it"
 	}
 	if takes {
-		return fmt.Sprintf("the driver runs %s on its own; no new work starts until Potluck runs again; start it: %s", them, start)
+		return fmt.Sprintf("the driver runs %s on its own; no new work starts until Potluck runs again; %s", them, f.startNote("start it: "))
 	}
-	return fmt.Sprintf("the driver runs %s on its own; start Potluck: %s", them, start)
+	return fmt.Sprintf("the driver runs %s on its own; %s", them, f.startNote("start Potluck: "))
+}
+
+// startNote says how to start this machine's daemon: lead and potluck's
+// command, or the program whose daemon it is (Owner).
+func (f Facts) startNote(lead string) string {
+	if f.Owner != "" {
+		return "start " + f.Owner + ", which Potluck on this Mac is part of"
+	}
+	return lead + f.Start
 }
 
 func plural(n int, word string) string {

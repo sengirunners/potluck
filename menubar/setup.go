@@ -446,13 +446,17 @@ func buildSetup(f Facts, st Status) Setup {
 		// stopped it; one never set up waits for a press.
 		c := Check{ID: "daemon", State: Todo, Detail: "the Potluck daemon is not running: " + f.Daemon, Action: f.Start, Do: &Do{Label: "Start Potluck", Args: startArgs, Auto: out.State != SetupNone && s.AutoStart && !notInstalled(s)}}.
 			say("Potluck isn't running", "Potluck runs quietly in the background. Start it to go on.")
+		if f.Owner != "" { // potluck starts no daemon beside that program's
+			c.Action, c.Do = f.startNote(""), nil
+			c = c.say(f.Owner+" isn't running", "Potluck on this Mac is part of "+f.Owner+". Start "+f.Owner+" to go on.")
+		}
 		if n := st.Lending.Jobs; n > 0 { // a driver runs them on without it (Facts.Running)
 			goes := plural(n, "job") + " running on this Mac go on without it"
 			if n == 1 {
 				goes = "1 job running on this Mac goes on without it"
 			}
 			c.Detail += "; " + goes
-			c.help = "What runs now goes on without it. Start Potluck to keep lending after that."
+			c.help = "What runs now goes on without it. Start " + cmp.Or(f.Owner, "Potluck") + " to keep lending after that."
 		}
 		add(c)
 	} else {

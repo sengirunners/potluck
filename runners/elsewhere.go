@@ -20,13 +20,15 @@ import (
 // served here is stood down only while it waits on its own runner: not
 // started, its runner taken by no job, and not on runner. Before its box is
 // recorded (launch still booting it, in the serve lane) the row ends, and
-// launch's own record step, finding the row no longer serving, releases the
-// box and deletes the runner. Once its box is recorded, our runner is deleted
-// first and the box released only after GitHub confirmed the delete: GitHub
-// refuses it when it has just given the runner to another job, whose
-// in_progress then records a swap on this box (started), and any other
-// failure is retried (the delivery, else the sweep) with the box kept. Do
-// not reorder: releasing first would kill that job.
+// launch's own record step, finding the row no longer serving, deletes the
+// runner and releases the box, or, if GitHub has the runner busy with another
+// job by then (or the delete fails), serves again with the box (keepTaken).
+// Once its box is recorded, our runner is deleted first and the box released
+// only after GitHub confirmed the delete: GitHub refuses it when it has just
+// given the runner to another job, whose in_progress then records a swap on
+// this box (started), and any other failure is retried (the delivery, else
+// the sweep) with the box kept. Do not reorder: releasing first would kill
+// that job.
 //
 // One log line per stand-down, so duplicate boots can be counted from the
 // log.

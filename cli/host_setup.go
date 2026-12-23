@@ -249,7 +249,7 @@ func (a *app) setupFacts() menubar.SetupFacts {
 	if setupGOOS == "darwin" {
 		s.Menu = menuApp(home)
 	}
-	if home != "" && a.attachedTo() == nil {
+	if h, err := a.home(); home != "" && err == nil && h.Owner == "" { // potluck's own home: its daemon is potluck's to start
 		_, err := os.Lstat(filepath.Join(home, stoppedName))
 		s.AutoStart, s.Stopped = errors.Is(err, fs.ErrNotExist), err == nil
 	}

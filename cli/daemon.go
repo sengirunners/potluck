@@ -38,6 +38,10 @@ func (a *app) daemonCmd() *cobra.Command {
 			if err := a.refuseBesideOther(); err != nil {
 				return err
 			}
+			if o := a.otherStarting(cmd.Context()); o != nil {
+				return fmt.Errorf("this machine already has a Potluck daemon: %s's (home %s, pid %d), which has just started, and potluck's commands use it; "+
+					"to run a separate "+programName+" daemon on purpose, set %s=<dir>", o.Program, attach.Tilde(o.Home), o.PID, EnvHome)
+			}
 			cfg, err := config.Load()
 			if err != nil {
 				return err

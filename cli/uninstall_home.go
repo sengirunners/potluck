@@ -13,8 +13,10 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/sengirunners/potluck/attach"
 	"github.com/sengirunners/potluck/hostsetup"
 	"github.com/sengirunners/potluck/kit/config"
+	"github.com/sengirunners/potluck/kit/daemonrecord"
 	"github.com/sengirunners/potluck/kit/release"
 	"github.com/sengirunners/potluck/kit/swap"
 )
@@ -36,9 +38,44 @@ func homeLeftover(home string) string {
 	return d
 }
 
+// ownBesideDown makes this run's home potluck's own (there or not) when the
+// machine's daemon is another program's and down (attach.Home.Down), or when
+// the rule refused because two or more are down (attach.Many): removing
+// potluck changes nothing of theirs, so only a running one refuses it
+// (notWhileAttached). It returns those daemons: the drivers beside their
+// binaries are theirs while they are down too, and stay
+// (withoutAttachedDrivers).
+func (a *app) ownBesideDown() ([]daemonrecord.Record, error) {
+	if !a.own || os.Getenv(EnvHome) != "" {
+		return nil, nil
+	}
+	h, err := a.home()
+	var many *attach.Many
+	var down []daemonrecord.Record
+	switch {
+	case err == nil && h.Down != nil:
+		down = []daemonrecord.Record{*h.Down}
+	case errors.As(err, &many) && many.Down:
+		down = many.Daemons
+	default:
+		return nil, nil
+	}
+	own, err := config.HomeDir()
+	if err != nil {
+		return nil, err
+	}
+	cfg, err := config.LoadClientFrom(own)
+	oh := daemonHome{Cfg: cfg, Existed: isDir(own)}
+	if o := config.HomeOwner(own); o != "" && o != config.Program {
+		oh.Owner = o
+	}
+	a.homeV, a.homeErr = oh, err
+	return down, err
+}
+
 // ownLeftover makes this run's home potluck's own when a removal of that was
-// cut off and the run would use another program's daemon: the rest is still
-// potluck's to remove.
+// cut off and the run would use another program's running daemon: the rest
+// is still potluck's to remove.
 func (a *app) ownLeftover() error {
 	if !a.own || os.Getenv(EnvHome) != "" {
 		return nil

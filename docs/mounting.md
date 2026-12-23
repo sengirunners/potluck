@@ -140,6 +140,8 @@ rt.From(d).OnBoxRequest(func(ctx context.Context, project, area string, req rt.B
   reason (its time limit), is `conflict`. A release the host does not answer is the error, and the job is as it
   was until the program asks again (if the host did release the box, the broker then takes its end for a loss and
   re-runs the job). A job that ran on a runner minted for another job leaves that job queued, served on a new box.
+  Its own box, kept while GitHub may have given its runner to another job, goes to that job or is released later;
+  the job's row keeps `why` either way.
 
 ## Kit's messages
 

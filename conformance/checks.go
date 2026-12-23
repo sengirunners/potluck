@@ -41,6 +41,22 @@ func (r *run) longTTL() int {
 	return min(max(600, int(r.opt.RunWait/time.Second)+60), r.ttlMax())
 }
 
+// expiringTries bounds the tries of a check whose short ttl can run out before
+// its own setup is done (expiry, expiringBuild): a deadline runs from acquire,
+// so on a loaded host the acquire can use most of it. That is the suite losing
+// a race, not the driver failing.
+const expiringTries = 4
+
+// retryTTL is the ttl of the try after try number try, whose ttl lost that
+// race: twice it, at most longTTL. It answers 0 when there is no next try.
+func (r *run) retryTTL(ttl, try int) int {
+	next := min(ttl*2, r.longTTL())
+	if try >= expiringTries || next <= ttl {
+		return 0
+	}
+	return next
+}
+
 func (r *run) has(verb string) bool { return slices.Contains(r.desc.Verbs, verb) }
 
 func (r *run) describe() bool {
@@ -945,30 +961,76 @@ func (r *run) end(h string) {
 // list included, still passes it.
 const boxGone = "a short ttl ends a box with no call to the driver: list, the first call after the deadline and grace, shows it expired"
 
+// endSlack is how long before expires_at a run's heartbeat may stop and still
+// count as ended by its deadline: a loaded machine skips beats.
+const endSlack = 2 * time.Second
+
+// lostRace tells whether a resource whose alive check failed lost the race to
+// its deadline rather than failed it: the deadline has passed and ended it
+// (status expired by the deadline and grace), and the resource lived until
+// then, as far as the suite can tell: a heartbeat seen growing kept on until
+// endSlack before expires_at; a resource never seen alive (no heartbeat yet,
+// or none to see) was answered with under half its ttl left. A target that
+// ends a resource early, or a run that cannot reach the suite's files, is no
+// race and fails at once.
+func (r *run) lostRace(h held, ttl int, exp, answered time.Time) bool {
+	if time.Now().Before(exp) {
+		return false
+	}
+	if h.beat != "" && size(h.beat) > 0 {
+		if lastBeat(h.beat).Before(exp.Add(-endSlack)) {
+			return false
+		}
+	} else if exp.Sub(answered) >= time.Duration(ttl)*time.Second/2 {
+		return false
+	}
+	st, err := r.pollState(h.Handle, exp.Add(r.opt.Grace), "expired", "ended", "lost", "released")
+	return err == nil && st.State == "expired"
+}
+
 // expiry leaves a resource to its deadline. From after the first status until
 // the resource is gone the suite does not call the driver at all: a target
 // that only ends a resource when asked fails here.
+//
+// A resource not seen alive before its deadline may have lost the race to it
+// (expiringTries, lostRace): then the check starts over with twice the ttl.
 func (r *run) expiry() {
 	ttl := r.shortTTL()
-	h, err := r.acquireAny(ttl)
-	if !r.add("acquire with a short ttl", err) {
-		return
+	var h held
+	var exp time.Time
+	for try := 1; ; try++ {
+		var err error
+		h, err = r.acquireAny(ttl)
+		answered := time.Now()
+		if try > 1 && err != nil {
+			err = fmt.Errorf("with a %d s ttl, after a shorter one ran out before the resource was seen alive: %v", ttl, err)
+		}
+		if (try == 1 || err != nil) && !r.add("acquire with a short ttl", err) {
+			return
+		}
+		exp, _ = wireTime(h.ExpiresAt)
+		if h.beat != "" {
+			err = r.waitBeat(h.beat)
+		}
+		if err == nil {
+			err = r.alive(h)
+		}
+		next := r.retryTTL(ttl, try)
+		if err == nil || next == 0 || !r.lostRace(h, ttl, exp, answered) {
+			r.add("alive before its deadline", err)
+			break
+		}
+		r.endHeld(h)
+		ttl = next
 	}
-	exp, _ := wireTime(h.ExpiresAt)
-	if h.beat != "" {
-		err = r.waitBeat(h.beat)
-	}
-	if err == nil {
-		err = r.alive(h)
-	}
-	r.add("alive before its deadline", err)
+	var err error
 	const gone = "a short ttl ends the resource with no release and no call to the driver"
 	deadline := exp.Add(r.opt.Grace)
 	switch {
 	case h.beat != "":
 		r.sleep(time.Until(exp))
 		err = r.waitStopped(deadline, h.beat)
-		if last := lastBeat(h.beat); err == nil && last.Before(exp.Add(-2*time.Second)) {
+		if last := lastBeat(h.beat); err == nil && last.Before(exp.Add(-endSlack)) {
 			err = fmt.Errorf("ended at %s, before expires_at %s", last.UTC().Format(time.RFC3339), h.ExpiresAt)
 		}
 		r.add(gone, err)

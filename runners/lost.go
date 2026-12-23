@@ -33,6 +33,8 @@ package runners
 //  4. A run is re-run this way while its attempt is below maxAttempts (3):
 //     two re-runs at most, counted by GitHub's own run_attempt, so a host that
 //     keeps taking boxes back ends the loop, and a person's re-runs count too.
+//     Each re-run the broker asks for is recorded (runners_reruns), so the
+//     attempt it starts keeps the job grants attempt 1 had (brokerRerunsOnly).
 //  5. Without Actions: write on the App the loss is recorded and logged, the
 //     job stays failed as before, and nothing retries.
 //
@@ -54,8 +56,18 @@ import (
 
 	"github.com/sengirunners/potluck/ghapp"
 	"github.com/sengirunners/potluck/kit/authz"
+	"github.com/sengirunners/potluck/kit/store"
 	"github.com/sengirunners/potluck/runtarget/rt"
 )
+
+// lostMigrations: runners_reruns holds every re-run the broker asked GitHub
+// for (rerun), one row per attempt it re-ran; bounced says whether that
+// re-run was for bounces alone (maxBounceReruns) or for a host that took its
+// box back (maxAttempts). Rows from before were all bounce re-runs.
+var lostMigrations = []store.Migration{
+	{Kind: store.KindRegistry, Name: "runners/0019_reruns", Script: `ALTER TABLE runners_bounce_reruns RENAME TO runners_reruns;
+ALTER TABLE runners_reruns ADD COLUMN bounced INTEGER NOT NULL DEFAULT 1;`},
+}
 
 const (
 	maxAttempts = 3 // attempts of one run: a job that lost its box is re-run on attempts 1 and 2
@@ -282,10 +294,10 @@ func (s *Service) rerun(ctx context.Context, body []byte) error {
 	if json.Unmarshal(body, &q) != nil {
 		return nil
 	}
-	// A bounce re-run an earlier try left asking (a process gone between its
-	// record and GitHub's answer) is dropped first, whatever this try does:
-	// its answer is not known, so the next attempt is not the broker's.
-	if err := s.bounceRerunUnasked(ctx, q.Repo, q.Run, q.Attempt); err != nil {
+	// A re-run an earlier try left asking (a process gone between its record
+	// and GitHub's answer) is dropped first, whatever this try does: its
+	// answer is not known, so the next attempt is not the broker's.
+	if err := s.rerunUnasked(ctx, q.Repo, q.Run, q.Attempt); err != nil {
 		return err
 	}
 	// Read once, before GitHub is asked: a lost job recorded by now that GitHub
@@ -307,7 +319,7 @@ func (s *Service) rerun(ctx context.Context, body []byte) error {
 		return err
 	}
 	var bounceReruns int
-	if err := s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_bounce_reruns WHERE run = ? AND repo = ? AND attempt < ? AND asked = 1`,
+	if err := s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_reruns WHERE run = ? AND repo = ? AND attempt < ? AND asked = 1 AND bounced = 1`,
 		q.Run, q.Repo, q.Attempt).Scan(&bounceReruns); err != nil {
 		return err
 	}
@@ -350,24 +362,23 @@ func (s *Service) rerun(ctx context.Context, body []byte) error {
 	} else if why != "" {
 		return s.closeLost(ctx, jobs, jobLost, "; not re-run: "+why)
 	}
-	// A bounce re-run is recorded asking before GitHub is asked, so the next
+	// The re-run is recorded asking before GitHub is asked, so the next
 	// attempt's serve, which may come before this returns, waits for the
-	// answer (bounceRerunsOnly) instead of being served without its grants.
-	if bounces {
-		if _, err := s.db().ExecContext(ctx, `INSERT INTO runners_bounce_reruns (repo, run, attempt, updated, asked) VALUES (?, ?, ?, ?, 0)
-			ON CONFLICT(repo, run, attempt) DO UPDATE SET updated = excluded.updated WHERE asked = 0`, q.Repo, q.Run, q.Attempt, s.now().Unix()); err != nil {
-			return fmt.Errorf("recording the bounce re-run of run %d: %w", q.Run, err)
-		}
+	// answer (brokerRerunsOnly) instead of being served without its grants.
+	if _, err := s.db().ExecContext(ctx, `INSERT INTO runners_reruns (repo, run, attempt, updated, asked, bounced) VALUES (?, ?, ?, ?, 0, ?)
+		ON CONFLICT(repo, run, attempt) DO UPDATE SET updated = excluded.updated, bounced = excluded.bounced WHERE asked = 0`,
+		q.Repo, q.Run, q.Attempt, s.now().Unix(), bounces); err != nil {
+		return fmt.Errorf("recording the re-run of run %d: %w", q.Run, err)
 	}
 	if len(jobs) == 1 {
 		err = cl.RerunJob(ctx, q.Installation, q.Repo, jobs[0].job)
 	} else {
 		err = cl.RerunFailedJobs(ctx, q.Installation, q.Repo, q.Run)
 	}
-	if err != nil && bounces {
+	if err != nil {
 		// GitHub took no re-run, or its answer was lost: either way the next
 		// attempt is not recorded as the broker's.
-		if uerr := s.bounceRerunUnasked(ctx, q.Repo, q.Run, q.Attempt); uerr != nil {
+		if uerr := s.rerunUnasked(ctx, q.Repo, q.Run, q.Attempt); uerr != nil {
 			s.logf("runners: run %d of %s: %v", q.Run, q.Repo, uerr)
 		}
 	}
@@ -378,31 +389,31 @@ func (s *Service) rerun(ctx context.Context, body []byte) error {
 	case err != nil:
 		return err
 	}
+	// Only a run now on the very next attempt is the broker's: another
+	// attempt in between (a person's, racing the call) means the record
+	// would vouch for an attempt the broker did not start.
+	after, err := s.attemptAfterRerun(ctx, cl, q.Installation, q.Repo, q.Run, q.Attempt)
+	if err != nil {
+		return err
+	}
+	if after != q.Attempt+1 {
+		if uerr := s.rerunUnasked(ctx, q.Repo, q.Run, q.Attempt); uerr != nil {
+			return uerr
+		}
+		return s.closeLost(ctx, jobs, jobDone, fmt.Sprintf("; re-queued, but its run is on attempt %d, not %d: not recorded as the broker's re-run", after, q.Attempt+1))
+	}
+	// GitHub took a re-run the broker asked for: one more attempt of the run
+	// is the broker's. Which one does not matter here: an attempt counts as
+	// the broker's only when every attempt before it has such a record
+	// (brokerRerunsOnly), and each record is one attempt GitHub started for
+	// the broker, so a person's attempt in between always leaves one short.
+	// Not recorded asked (an error): the delivery is applied again and drops
+	// the record first.
+	if _, err := s.db().ExecContext(ctx, `UPDATE runners_reruns SET asked = 1, updated = ? WHERE repo = ? AND run = ? AND attempt = ?`,
+		s.now().Unix(), q.Repo, q.Run, q.Attempt); err != nil {
+		return fmt.Errorf("recording the re-run of run %d asked: %w", q.Run, err)
+	}
 	if bounces {
-		// Only a run now on the very next attempt is the broker's: another
-		// attempt in between (a person's, racing the call) means the record
-		// would vouch for an attempt the broker did not start.
-		after, err := s.attemptAfterRerun(ctx, cl, q.Installation, q.Repo, q.Run, q.Attempt)
-		if err != nil {
-			return err
-		}
-		if after != q.Attempt+1 {
-			if uerr := s.bounceRerunUnasked(ctx, q.Repo, q.Run, q.Attempt); uerr != nil {
-				return uerr
-			}
-			return s.closeLost(ctx, jobs, jobDone, fmt.Sprintf("; re-queued, but its run is on attempt %d, not %d: not recorded as a bounce re-run", after, q.Attempt+1))
-		}
-		// GitHub took a re-run the broker asked for: one more attempt of the
-		// run is the broker's. Which one does not matter here: an attempt
-		// counts as the broker's only when every attempt before it has such
-		// a record (bounceRerunsOnly), and each record is one attempt GitHub
-		// started for the broker, so a person's attempt in between always
-		// leaves one short. Not recorded asked (an error): the delivery is
-		// applied again and drops the record first.
-		if _, err := s.db().ExecContext(ctx, `UPDATE runners_bounce_reruns SET asked = 1, updated = ? WHERE repo = ? AND run = ? AND attempt = ?`,
-			s.now().Unix(), q.Repo, q.Run, q.Attempt); err != nil {
-			return fmt.Errorf("recording the bounce re-run of run %d asked: %w", q.Run, err)
-		}
 		return s.closeLost(ctx, jobs, jobDone, fmt.Sprintf("; re-queued: bounce re-run %d of %d", bounceReruns+1, maxBounceReruns))
 	}
 	return s.closeLost(ctx, jobs, jobDone, fmt.Sprintf("; re-queued: attempt %d of %d", q.Attempt-bounceReruns+1, maxAttempts))
@@ -446,7 +457,7 @@ func (s *Service) rerunDropped(ctx context.Context, it item, what string) {
 	if it.event != eventRerun || json.Unmarshal(it.body, &q) != nil {
 		return
 	}
-	if err := s.bounceRerunUnasked(ctx, q.Repo, q.Run, q.Attempt); err != nil {
+	if err := s.rerunUnasked(ctx, q.Repo, q.Run, q.Attempt); err != nil {
 		s.logf("runners: run %d of %s: %v", q.Run, q.Repo, err)
 	}
 	if jobs, _, err := s.lostOf(ctx, q.Repo, q.Run, q.Attempt); err == nil {
@@ -454,33 +465,33 @@ func (s *Service) rerunDropped(ctx context.Context, it item, what string) {
 	}
 }
 
-// bounceRerunUnasked drops the bounce re-run of attempt of run left asking
+// rerunUnasked drops the broker's re-run of attempt of run left asking
 // (rerun): GitHub did not take it, or its answer is not known, so the next
 // attempt is not the broker's as far as grants go.
-func (s *Service) bounceRerunUnasked(ctx context.Context, repo string, run int64, attempt int) error {
-	if _, err := s.db().ExecContext(context.WithoutCancel(ctx), `DELETE FROM runners_bounce_reruns WHERE repo = ? AND run = ? AND attempt = ? AND asked = 0`,
+func (s *Service) rerunUnasked(ctx context.Context, repo string, run int64, attempt int) error {
+	if _, err := s.db().ExecContext(context.WithoutCancel(ctx), `DELETE FROM runners_reruns WHERE repo = ? AND run = ? AND attempt = ? AND asked = 0`,
 		repo, run, attempt); err != nil {
-		return fmt.Errorf("dropping the unanswered bounce re-run of attempt %d: %w", attempt, err)
+		return fmt.Errorf("dropping the unanswered re-run of attempt %d: %w", attempt, err)
 	}
 	return nil
 }
 
-// bounceRerunsOnly is whether attempt of run (of repo) exists only through
-// the broker's own bounce re-runs: GitHub took a re-run of each attempt
-// before it, 1 to attempt-1, that the broker asked for because its jobs were
-// bounced (runners_bounce_reruns, asked). Such an attempt is the broker's
-// recovery of attempt 1, not a person's re-run. Any attempt in between that
-// a person (or the API, or a host-loss re-run) started breaks the chain. A
-// re-run of one of them still being asked of GitHub makes the caller wait
-// for its answer (a waitErr), for askingLimit at most.
-func (s *Service) bounceRerunsOnly(ctx context.Context, repo string, run int64, attempt int) (bool, error) {
+// brokerRerunsOnly is whether attempt of run (of repo) exists only through
+// the broker's own re-runs: GitHub took a re-run of each attempt before it,
+// 1 to attempt-1, that the broker asked for because its jobs were bounced or
+// lost their box to the host (runners_reruns, asked). Such an attempt is the
+// broker's recovery of attempt 1, not a person's re-run. Any attempt in
+// between that a person (or the API) started breaks the chain. A re-run of
+// one of them still being asked of GitHub makes the caller wait for its
+// answer (a waitErr), for askingLimit at most.
+func (s *Service) brokerRerunsOnly(ctx context.Context, repo string, run int64, attempt int) (bool, error) {
 	if attempt < 2 {
 		return false, nil
 	}
 	var n, asked int
 	var asking int64 // when the newest record still asking was written
 	if err := s.db().QueryRowContext(ctx, `SELECT count(*), coalesce(sum(asked), 0), coalesce(max(CASE WHEN asked = 0 THEN updated END), 0)
-		FROM runners_bounce_reruns WHERE repo = ? AND run = ? AND attempt BETWEEN 1 AND ?`,
+		FROM runners_reruns WHERE repo = ? AND run = ? AND attempt BETWEEN 1 AND ?`,
 		repo, run, attempt-1).Scan(&n, &asked, &asking); err != nil {
 		return false, err
 	}
@@ -492,10 +503,10 @@ func (s *Service) bounceRerunsOnly(ctx context.Context, repo string, run int64, 
 	case s.now().Sub(time.Unix(asking, 0)) > askingLimit:
 		return false, nil // left asking by a process gone: not known to be the broker's
 	}
-	return false, &waitErr{why: "the broker's bounce re-run of run " + itoa(run) + " waits for GitHub's answer"}
+	return false, &waitErr{why: "the broker's re-run of run " + itoa(run) + " waits for GitHub's answer"}
 }
 
-// askingLimit is how long a bounce re-run may stay asking (recorded, GitHub's
+// askingLimit is how long the broker's re-run may stay asking (recorded, GitHub's
 // answer not yet) before it counts as unanswered: a call to GitHub takes
 // 15 s at most (ghapp), and the re-run and its reads (rerunReadTries, with
 // rerunReadWait between) take about 64 s in the worst case, so a record older

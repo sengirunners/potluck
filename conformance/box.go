@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -390,14 +391,27 @@ cat /proc/[0-9]*/environ 2>/dev/null | tr '\0' '\n' | awk -v f="$f" 'BEGIN { get
 	}
 	r.add(name, err)
 
-	res, err = r.exec2(h, with(map[string]string{"ZMCONF_A": val}, "sh", "-c", `printf '%s' "${POTLUCK_SECRETS:-$ZM_SECRETS}" > "$HOME/zmconf-sdir"; sleep 8`), 1)
-	if err == nil && *res.Exit != exitExpired {
-		err = fmt.Errorf("exit %d, want %d", *res.Exit, exitExpired)
-	}
-	if err == nil {
-		if err = r.execExit(h, 0, "sh", "-c", `d=$(cat "$HOME/zmconf-sdir") && [ -n "$d" ] && test ! -e "$d"`); err != nil {
+	// The command notes its directory before it is cut off. One cut off before
+	// it did (a busy machine) shows nothing: it is run again with more time.
+	for _, cut := range []int{1, 5, 20} {
+		if err = r.execExit(h, 0, "sh", "-c", `rm -f "$HOME/zmconf-sdir"`); err != nil {
+			break
+		}
+		res, err = r.exec2(h, with(map[string]string{"ZMCONF_A": val}, "sh", "-c", `printf '%s' "${POTLUCK_SECRETS:-$ZM_SECRETS}" > "$HOME/zmconf-sdir"; sleep `+strconv.Itoa(cut+7)), cut)
+		if err == nil && *res.Exit != exitExpired {
+			err = fmt.Errorf("exit %d, want %d", *res.Exit, exitExpired)
+		}
+		if err != nil {
+			break
+		}
+		if err = r.execExit(h, 0, "sh", "-c", `[ -s "$HOME/zmconf-sdir" ]`); err != nil {
+			err = fmt.Errorf("the command noted no directory within %d s: %v", cut, err)
+			continue
+		}
+		if err = r.execExit(h, 0, "sh", "-c", `test ! -e "$(cat "$HOME/zmconf-sdir")"`); err != nil {
 			err = fmt.Errorf("the directory outlived the timeout: %v", err)
 		}
+		break
 	}
 	r.add("a timed-out command's secrets are gone", err)
 

@@ -149,6 +149,9 @@ func (a *app) hostFacts(ctx context.Context) menubar.Facts {
 	switch {
 	case !running:
 		f.Daemon, f.Running = err.Error(), a.runningBoxJobs()
+		if h, herr := a.home(); herr == nil && h.Down != nil { // another program's daemon: that program is the one to start
+			f.Daemon, f.Owner = othersHome(h), h.Down.Program
+		}
 	case err != nil:
 		f.ListErr = err.Error()
 	}

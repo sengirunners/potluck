@@ -30,6 +30,9 @@ struct DaemonRecord: Decodable {
     let program: String
     let exe: String
     let pid: Int32
+    /// When the daemon stopped cleanly (nil while it runs, or after a
+    /// crash): the record stays, and its pid is no longer the daemon's.
+    var stopped: String? = nil
 }
 
 /// isPrivate: path is this user's alone (owned by this user, no group or
@@ -61,11 +64,12 @@ func daemonRecords() -> [DaemonRecord] {
 }
 
 /// The program records name: the one other than potluck whose daemon's
-/// process is this user's and alive; else potluck's own (installed in a
-/// place of its own), whether or not its daemon runs. Unlike the potluck
-/// command, this does not ask the daemon's socket.
+/// process is this user's and alive (its record not marked stopped); else
+/// potluck's own (installed in a place of its own), whether or not its
+/// daemon runs. Unlike the potluck command, this does not ask the daemon's
+/// socket.
 func recordedProgram(_ records: [DaemonRecord] = daemonRecords()) -> String? {
-    let live = records.filter { $0.program != "potluck" && $0.pid > 0 && kill($0.pid, 0) == 0 }
+    let live = records.filter { $0.program != "potluck" && $0.stopped == nil && $0.pid > 0 && kill($0.pid, 0) == 0 }
     return live.count == 1 ? live[0].exe : records.first { $0.program == "potluck" }?.exe
 }
 

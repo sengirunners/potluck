@@ -85,8 +85,8 @@ func record(program, home, sock string, pid int) daemonrecord.Record {
 }
 
 // A record is written whole, private, one file per program; read back as
-// written; removed only by the daemon it names.
-func TestWriteReadRemove(t *testing.T) {
+// written; marked stopped only by the daemon it names, and kept.
+func TestWriteReadMarkStopped(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "daemons")
 	ctx := context.Background()
 	r := record("supper", "/h/supper", "/h/supper/supper.sock", os.Getpid())
@@ -111,17 +111,18 @@ func TestWriteReadRemove(t *testing.T) {
 	}
 	other := r
 	other.PID++
-	if err := daemonrecord.Remove(dir, other); err != nil {
+	if err := daemonrecord.MarkStopped(dir, other, time.Now()); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := daemonrecord.Read(dir); len(got) != 1 {
-		t.Fatal("removed another process's record")
+	if got, _ := daemonrecord.Read(dir); len(got) != 1 || !got[0].Stopped.IsZero() {
+		t.Fatalf("marked another process's record stopped: %+v", got)
 	}
-	if err := daemonrecord.Remove(dir, r); err != nil {
+	at := time.Date(2026, 12, 22, 9, 0, 0, 0, time.UTC)
+	if err := daemonrecord.MarkStopped(dir, r, at); err != nil {
 		t.Fatal(err)
 	}
-	if got, _ := daemonrecord.Read(dir); len(got) != 0 {
-		t.Fatalf("kept its own record: %+v", got)
+	if got, _ := daemonrecord.Read(dir); len(got) != 1 || !got[0].Stopped.Equal(at) || got[0].PID != r.PID || got[0].Home != r.Home {
+		t.Fatalf("its own record, stopped: %+v", got)
 	}
 	if _, err := daemonrecord.Write(ctx, dir, record("../x", "/h", "/h/s", 1)); err == nil {
 		t.Fatal("a program name that is a path wrote a record")
@@ -259,5 +260,86 @@ func TestRecordsAreThisUsersAlone(t *testing.T) {
 	}
 	if live, _ := daemonrecord.Live(ctx, func(r daemonrecord.Record) bool { return r.Program == "init" }); len(live) != 0 {
 		t.Fatalf("another user's process counted as live: %+v", live)
+	}
+}
+
+// A daemon's record outlives it: a daemon that stopped (marked) or crashed
+// (its process gone) is down while its program is still on this machine,
+// and in neither list once its binary or its home is gone. A record marked
+// stopped is not live even when its pid is a live process that answers as
+// it (a pid reused). Forget takes a down record of a home, never a live one.
+func TestProbeLiveAndDown(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "daemons")
+	t.Setenv(daemonrecord.EnvDir, dir)
+	ctx := context.Background()
+	inst := t.TempDir()
+	exe, home := filepath.Join(inst, "supper"), filepath.Join(inst, "home")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sock, _ := answer(t, os.Getpid())
+	r := record("supper", home, sock, os.Getpid())
+	r.Exe = exe
+	if _, err := daemonrecord.Write(ctx, dir, r); err != nil {
+		t.Fatal(err)
+	}
+	crashed := record("crashed", home, sock, deadPID(t))
+	crashed.Exe = exe
+	if _, err := daemonrecord.Write(ctx, dir, crashed); err != nil {
+		t.Fatal(err)
+	}
+	gone := record("gone", home, sock, deadPID(t)) // its binary, /bin/gone, is not there
+	if _, err := daemonrecord.Write(ctx, dir, gone); err != nil {
+		t.Fatal(err)
+	}
+	programs := func(rs []daemonrecord.Record) (out []string) {
+		for _, r := range rs {
+			out = append(out, r.Program)
+		}
+		return out
+	}
+	probe := func(want, wantDown string) {
+		t.Helper()
+		live, down, err := daemonrecord.Probe(ctx, nil)
+		if err != nil || strings.Join(programs(live), ",") != want || strings.Join(programs(down), ",") != wantDown {
+			t.Fatalf("live %v, down %v (%v); want live %q, down %q", programs(live), programs(down), err, want, wantDown)
+		}
+	}
+	probe("supper", "crashed")
+	if err := daemonrecord.Forget(ctx, dir, "supper", home); err != nil {
+		t.Fatal(err)
+	}
+	probe("supper", "crashed") // a live daemon's record is never forgotten
+	if err := daemonrecord.MarkStopped(dir, r, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "crashed,supper") // stopped, though its pid lives and its socket answers as it
+	if err := os.Chmod(exe, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "") // a binary that cannot run is no program to start
+	if err := os.Chmod(exe, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(home); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "")
+	if err := os.Mkdir(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemonrecord.Forget(ctx, dir, "supper", filepath.Join(inst, "elsewhere")); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "crashed,supper") // another home's: kept
+	if err := daemonrecord.Forget(ctx, dir, "supper", home); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "crashed")
+	if all, _ := daemonrecord.Read(dir); len(all) != 2 {
+		t.Fatalf("records after Forget: %+v", all)
 	}
 }

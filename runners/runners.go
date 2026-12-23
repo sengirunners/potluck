@@ -159,7 +159,7 @@ const (
 	jobIgnored     = "ignored" // not ours to serve; why says so
 	jobRunning     = "running" // a trusted job observed on another job's runner, with no box of its own
 	jobServing     = "serving" // a box holds its runner
-	jobDone        = "done"    // completed: box released, runner deleted
+	jobDone        = "done"    // completed: box released, runner deleted (keepTaken serves one again whose box came up after)
 	jobFailed      = "failed"  // given up on; why says so (a redelivery of queued serves it again)
 	jobWaiting     = "waiting" // to be served, retried while GitHub has it queued; why says what it waits for
 	jobTaken       = "taken"   // its runner was taken, or its box failed before the job started: box released, to be served again (counts against maxServes)
@@ -253,7 +253,7 @@ type publicListener struct {
 }
 
 // Migrations are the broker's tables in registry.db (New adds them).
-var Migrations = slices.Concat(baseMigrations, repoMigrations, checkMigrations, doctorMigrations, jobSecretMigrations, preselectMigrations, embedMigrations, jobGrantMigrations)
+var Migrations = slices.Concat(baseMigrations, repoMigrations, checkMigrations, doctorMigrations, jobSecretMigrations, preselectMigrations, embedMigrations, jobGrantMigrations, lostMigrations)
 
 // New makes the broker; it serves nothing until config.json has runners.
 func New(d *core.Deps) *Service {

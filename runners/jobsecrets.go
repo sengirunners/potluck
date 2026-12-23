@@ -114,7 +114,7 @@ CREATE TABLE runners_bounce_reruns (
 );`},
 	// asked: GitHub took the bounce re-run (rerun). A row is written asking
 	// (0) before GitHub is asked, so the attempt it starts waits for the
-	// answer before its grants are decided (bounceRerunsOnly). Rows from
+	// answer before its grants are decided (brokerRerunsOnly). Rows from
 	// before were written only once GitHub took the re-run.
 	{Kind: store.KindRegistry, Name: "runners/0015_bounce_reruns_asked", Script: `ALTER TABLE runners_bounce_reruns ADD COLUMN asked INTEGER NOT NULL DEFAULT 1;`},
 }
@@ -172,8 +172,9 @@ func dropServes(ctx context.Context, db interface {
 // re-run (run_attempt above 1) gets one only while its commit is still the
 // branch's tip: anyone who can re-run could otherwise run an old commit's
 // workflow file, one since fixed, with a fresh credential. An attempt the
-// broker started by re-running bounced jobs, every attempt before it too,
-// counts as attempt 1 (bounceRerunsOnly). A run that called a reusable workflow from anywhere but its own repository
+// broker started by re-running jobs that were bounced or whose host took
+// their box back, every attempt before it too, counts as attempt 1
+// (brokerRerunsOnly). A run that called a reusable workflow from anywhere but its own repository
 // at its own commit gets none either: a grant naming a workflow file
 // trusts only that file's commit. jobrule.Check then refuses whatever is
 // missing or wrong. The ref is asked about only when one of candidates
@@ -217,11 +218,11 @@ func (s *Service) jobOf(ctx context.Context, cl *ghapp.Client, d delivery, candi
 	attempt := max(run.Attempt, d.Job.RunAttempt)
 	if attempt > 1 && !tip {
 		// A re-run of an older commit: its workflow file may be one since
-		// fixed. An attempt the broker itself started by bouncing every
-		// attempt before it is attempt 1 recovered, not a re-run anyone
-		// chose (bounceRerunsOnly); the broker's re-runs of jobs whose host
-		// took their box back are re-runs.
-		ours, err := s.bounceRerunsOnly(ctx, d.Repo.FullName, run.ID, attempt)
+		// fixed. An attempt the broker itself started by re-running every
+		// attempt before it (bounced jobs, or jobs whose host took their box
+		// back) is attempt 1 recovered, not a re-run anyone chose
+		// (brokerRerunsOnly).
+		ours, err := s.brokerRerunsOnly(ctx, d.Repo.FullName, run.ID, attempt)
 		if err != nil {
 			return j, err
 		}
@@ -946,7 +947,7 @@ func (s *Service) bareGuard(ctx context.Context, cl *ghapp.Client, d delivery, j
 // grants), owner is served again, and an ALERT is logged. Unlike a bounce
 // off a guarded box, no hook holds d here: its steps may start, without any
 // secrets, until the release ends it. It is still counted as a bounce
-// (maxBounceReruns, bounceRerunsOnly), because d already passed every grant
+// (maxBounceReruns, brokerRerunsOnly), because d already passed every grant
 // check a serve makes and only lost its box. The guard is never lowered and
 // nothing is issued here: no job gets another run's tokens. A d that no
 // grant names, or that GitHub does not show on this box, is left as it is.

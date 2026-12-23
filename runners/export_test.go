@@ -395,7 +395,7 @@ func (s *Service) RefusedBy(target string, retry time.Duration) { s.refusedBy(ta
 func (s *Service) Cooling(target string) bool                   { return s.cooling()[target] != "" }
 
 // SeedBounceReruns records that run of repo was re-run for bounces alone on
-// its attempts 1..n (runners_bounce_reruns).
+// its attempts 1..n (runners_reruns).
 func (s *Service) SeedBounceReruns(ctx context.Context, repo string, run int64, n int) {
 	for a := 1; a <= n; a++ {
 		s.SeedBounceRerun(ctx, repo, run, a, true)
@@ -405,14 +405,22 @@ func (s *Service) SeedBounceReruns(ctx context.Context, repo string, run int64, 
 // SeedBounceRerun records that the broker asked GitHub to re-run attempt of
 // run of repo for bounces alone; asked, that GitHub took it.
 func (s *Service) SeedBounceRerun(ctx context.Context, repo string, run int64, attempt int, asked bool) {
-	_, _ = s.db().ExecContext(ctx, `INSERT OR REPLACE INTO runners_bounce_reruns (repo, run, attempt, updated, asked) VALUES (?, ?, ?, ?, ?)`,
-		repo, run, attempt, s.now().Unix(), asked)
+	s.SeedRerun(ctx, repo, run, attempt, asked, true)
 }
 
-// BounceReruns is run of repo's bounce re-run records: attempt -> asked.
-func (s *Service) BounceReruns(ctx context.Context, repo string, run int64) map[int]bool {
+// SeedRerun records that the broker asked GitHub to re-run attempt of run of
+// repo, for bounces alone or (not bounced) for a host that took a box back;
+// asked, that GitHub took it.
+func (s *Service) SeedRerun(ctx context.Context, repo string, run int64, attempt int, asked, bounced bool) {
+	_, _ = s.db().ExecContext(ctx, `INSERT OR REPLACE INTO runners_reruns (repo, run, attempt, updated, asked, bounced) VALUES (?, ?, ?, ?, ?, ?)`,
+		repo, run, attempt, s.now().Unix(), asked, bounced)
+}
+
+// Reruns is run of repo's records of the broker's re-runs for bounces alone
+// (bounced) or for host loss (not): attempt -> asked.
+func (s *Service) Reruns(ctx context.Context, repo string, run int64, bounced bool) map[int]bool {
 	out := map[int]bool{}
-	rows, err := s.db().QueryContext(ctx, `SELECT attempt, asked FROM runners_bounce_reruns WHERE repo = ? AND run = ?`, repo, run)
+	rows, err := s.db().QueryContext(ctx, `SELECT attempt, asked FROM runners_reruns WHERE repo = ? AND run = ? AND bounced = ?`, repo, run, bounced)
 	if err != nil {
 		return out
 	}
@@ -547,4 +555,38 @@ func (s *Service) Delivered(ctx context.Context, id string) bool {
 	var n int
 	_ = s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_inbox WHERE delivery = ?`, id).Scan(&n)
 	return n > 0
+}
+
+// Tried is whether delivery id was applied at least once: settled, or due
+// again after a try.
+func (s *Service) Tried(ctx context.Context, id string) bool {
+	var n int
+	_ = s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_inbox WHERE delivery = ? AND (done != 0 OR attempts > 0)`, id).Scan(&n)
+	return n > 0
+}
+
+// RefuseKeep makes the next n writes that serve an ended record again (done
+// to serving: keepTaken's) fail; n < 0: every one.
+func (s *Service) RefuseKeep(ctx context.Context, n int) error {
+	if _, err := s.db().ExecContext(ctx, `CREATE TABLE IF NOT EXISTS test_refuse_keep (n INTEGER NOT NULL)`); err != nil {
+		return err
+	}
+	if _, err := s.db().ExecContext(ctx, `DELETE FROM test_refuse_keep`); err != nil {
+		return err
+	}
+	if _, err := s.db().ExecContext(ctx, `INSERT INTO test_refuse_keep (n) VALUES (?)`, n); err != nil {
+		return err
+	}
+	_, err := s.db().ExecContext(ctx, `CREATE TRIGGER IF NOT EXISTS test_refuse_keep BEFORE UPDATE OF state ON runners_jobs
+		WHEN OLD.state = 'done' AND NEW.state = 'serving' AND (SELECT n FROM test_refuse_keep) != 0
+		BEGIN UPDATE test_refuse_keep SET n = n - 1; SELECT RAISE(FAIL, 'keep refused'); END`)
+	return err
+}
+
+// WhenApplied has f called with each delivery a worker applied, before it is
+// settled. It answers the restore.
+func WhenApplied(f func(delivery string)) (restore func()) {
+	old := applied
+	applied = f
+	return func() { applied = old }
 }

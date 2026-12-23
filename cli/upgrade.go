@@ -401,7 +401,7 @@ func ownHomeExists() bool {
 // restarted.
 func (a *app) upgradeFilesOnly(ctx context.Context, dir, stage string, st upgrade.Staged, note string, dryRun bool) error {
 	m := st.Manifest
-	names, held := withoutAttachedDrivers(st.Names, dir, a.attachedTo())
+	names, held := withoutAttachedDrivers(st.Names, dir, a.othersDaemon())
 	if dryRun {
 		a.say("would install %s into %s (each old one kept as <name>%s)", strings.Join(names, ", "), attach.Tilde(dir), swap.PrevSuffix)
 		a.say("%s", note)
@@ -440,7 +440,7 @@ func programLast(names []string) []string {
 // still runs the potluck it replaced there or was not started again, or a
 // driver it placed was not re-pinned (with filesOnly neither is potluck's own to tell).
 func (a *app) upgradeCutOff(ctx context.Context, cfg *config.Config, dir string, st upgrade.Staged, filesOnly bool) bool {
-	names, _ := withoutAttachedDrivers(st.Names, dir, a.attachedTo())
+	names, _ := withoutAttachedDrivers(st.Names, dir, a.othersDaemon())
 	if swap.Placing(dir) || slices.ContainsFunc(names, func(n string) bool { return !lexists(filepath.Join(dir, n)) }) {
 		return true
 	}
@@ -491,9 +491,10 @@ func unpinnedDrivers(home, dir string, st upgrade.Staged) bool {
 	return false
 }
 
-// withoutAttachedDrivers drops the driver binaries from names when dir is a
-// directory another program's daemon runs its drivers from: that daemon pins
-// each driver by checksum, so replacing one under it would make it refuse the
+// withoutAttachedDrivers drops the driver binaries from names (file names
+// or paths in dir) when dir is a directory another program's daemon
+// (running or down) runs its drivers from: that daemon pins each driver by
+// checksum, so replacing or removing one under it would make it refuse the
 // driver until it is re-pinned with that program's own command.
 func withoutAttachedDrivers(names []string, dir string, other *daemonrecord.Record) (place, held []string) {
 	if other == nil {
@@ -508,7 +509,7 @@ func withoutAttachedDrivers(names []string, dir string, other *daemonrecord.Reco
 			continue
 		}
 		for _, n := range names {
-			if strings.HasPrefix(n, "potluck-driver-") {
+			if strings.HasPrefix(filepath.Base(n), "potluck-driver-") {
 				held = append(held, n)
 			} else {
 				place = append(place, n)

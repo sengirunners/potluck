@@ -154,7 +154,9 @@ func (s *Service) drain(ctx context.Context, lane int) {
 		if !ok {
 			return
 		}
-		s.settle(ctx, lane, it, s.apply(ctx, it.event, it.body))
+		err := s.apply(ctx, it.event, it.body)
+		applied(it.delivery)
+		s.settle(ctx, lane, it, err)
 		s.flight.Lock()
 		delete(s.taking[lane], it.delivery)
 		if lane == laneServe {
@@ -166,6 +168,10 @@ func (s *Service) drain(ctx context.Context, lane int) {
 		}
 	}
 }
+
+// applied is called between applying a delivery and settling it (a test
+// replaces it, to change what the delivery acts on there).
+var applied = func(delivery string) {}
 
 // next takes the oldest due delivery of lane no worker holds, one never
 // tried before any retry: serves waiting for a size no box has are made due
@@ -197,6 +203,16 @@ func (s *Service) next(ctx context.Context, lane int) (item, bool) {
 		return it, true
 	}
 	return item{}, false
+}
+
+// launching reports whether a serve-lane worker is applying a delivery of
+// the job runner was minted for: a launch of it may be booting a box for
+// runner and not have recorded it yet.
+func (s *Service) launching(runner string) bool {
+	job, _, ok := s.parseRunner(runner)
+	s.flight.Lock()
+	defer s.flight.Unlock()
+	return ok && s.jobsOn[job]
 }
 
 // jobOf is the job a delivery is about (0: none).
@@ -268,8 +284,9 @@ func (s *Service) settle(ctx context.Context, lane int, it item, err error) {
 			s.rerunDropped(ctx, it, fmt.Sprintf("GitHub did not take the re-run in %d tries: %s", it.fails, oneLine(err.Error())))
 		}
 	}
-	_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET attempts = ?, fails = ?, next_at = ?, done = CASE WHEN gen = ? THEN ? ELSE 0 END WHERE delivery = ?`,
-		it.tries, it.fails, now.Add(gap).UnixNano(), it.gen, done, it.delivery)
+	_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET attempts = ?, fails = ?, next_at = CASE WHEN gen = ? THEN ? ELSE 0 END,
+		done = CASE WHEN gen = ? THEN ? ELSE 0 END WHERE delivery = ?`,
+		it.tries, it.fails, it.gen, now.Add(gap).UnixNano(), it.gen, done, it.delivery)
 }
 
 // giveUp fails a job still to be served, saying why.
@@ -619,12 +636,7 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 			h.Handle, ttl, leased, s.now().Unix(), d.Job.ID, jobServing, name)
 		if err == nil {
 			if rows, _ := res.RowsAffected(); rows == 0 {
-				// It ended, or a refused job took the runner, while the box
-				// started (the other lane): the box and runner are no one's now.
-				if _, err := svc.Release(ctx, sub, l.project, target, handleID(h.Handle)); err != nil && !api.IsCode(err, api.CodeNotFound) {
-					return true, "", err
-				}
-				_ = cl.DeleteRunner(ctx, d.Installation.ID, scope, id) // else the sweep's, once idle
+				return true, "", s.unrecorded(ctx, cl, sub, svc, l, d, target, id, name, h.Handle, ttl, leased)
 			}
 			return true, "", nil
 		}
@@ -633,6 +645,91 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+}
+
+// unrecordedLimit bounds what unrecorded does once launch's ctx is gone
+// (shutdown): its GitHub calls, its writes and the box's release.
+const unrecordedLimit = time.Minute
+
+// unrecorded decides the box launch just started for job d on its runner name
+// (GitHub's runner id), whose record ended, or whose runner a refused job
+// took, while the box started (the other lane): the box and runner are no
+// one's now. The runner goes first, as in ranElsewhere: GitHub refuses the
+// delete when it has just given the runner to another job, which must keep
+// the box. A record that ended before its job started serves again with the
+// box until GitHub confirms the delete (keepTaken); any other is released as
+// before. One that cannot be kept (its write failed) is recorded nowhere: it
+// is released only once GitHub deletes its runner (no job is on it); while
+// GitHub has the runner busy, or does not answer, it is left to its lease
+// (ttl), which bounds it, rather than kill the job that may run on it. None
+// of this is cut short by ctx: a box decided halfway would be no one's.
+func (s *Service) unrecorded(ctx context.Context, cl *ghapp.Client, sub *authz.Subject, svc rt.Service, l link, d delivery,
+	target string, id int64, name, handle string, ttl int, leased int64) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), unrecordedLimit)
+	defer cancel()
+	scope := scopeOf(d.Repo.FullName)
+	if derr := cl.DeleteRunner(ctx, d.Installation.ID, scope, id); derr != nil {
+		kept, kerr := s.keepTaken(ctx, d.Job.ID, name, handle, ttl, leased, derr)
+		if kept {
+			return nil
+		}
+		if kerr != nil {
+			if derr := cl.DeleteRunner(ctx, d.Installation.ID, scope, id); derr != nil {
+				s.logf("runners: job %d ended while its box started, its box could not be kept (%s), and GitHub did not delete its runner %s (%s): left to its lease (%d s) with any job on it",
+					d.Job.ID, oneLine(kerr.Error()), name, oneLine(derr.Error()), ttl)
+				return nil
+			}
+			s.logf("runners: job %d ended while its box started, and its box could not be kept (%s): GitHub deleted its idle runner %s, box released",
+				d.Job.ID, oneLine(kerr.Error()), name)
+		}
+	}
+	if _, err := svc.Release(ctx, sub, l.project, target, handleID(handle)); err != nil && !api.IsCode(err, api.CodeNotFound) {
+		return err
+	}
+	return nil
+}
+
+// keepTaken records the box launch just started for job id on its runner
+// name, whose delete GitHub did not confirm (derr), though the record ended
+// while the box started and before its job started on it (ranElsewhere's
+// stand-down, a completion, or stopRunning's victim): the record serves again
+// with the box. If GitHub has given the runner to another job, that job's
+// in_progress applies as a swap (followTaker): one that came while the box
+// booted waited for this (started) and is made due now. A sweep or a
+// completion that finds the runner still busy keeps the box; once the delete
+// goes through, they release it. Releasing it here would kill that job. It
+// reports whether the box was kept; a record that started, was taken or
+// refused, or holds another box is left as it is. Its write is tried as
+// launch's record is: an error is a box recorded nowhere (unrecorded).
+func (s *Service) keepTaken(ctx context.Context, id int64, name, handle string, ttl int, leased int64, derr error) (bool, error) {
+	var res sql.Result
+	var err error
+	for try := 0; ; try++ {
+		res, err = s.db().ExecContext(ctx, `UPDATE runners_jobs SET state = ?, why = '', handle = ?, ttl = ?, leased = ?, updated = ?
+			WHERE job = ? AND state = ? AND runner = ? AND handle = '' AND started = 0 AND runs = 0`,
+			jobServing, handle, ttl, leased, s.now().Unix(), id, jobDone, name)
+		if err == nil {
+			break
+		}
+		if try == 4 {
+			return false, err
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if rows, _ := res.RowsAffected(); rows == 0 {
+		return false, nil
+	}
+	// Not due now, it is still applied at its next try. Its gen moves too: one
+	// a worker is applying now, past started's read, stays due (settle).
+	_, _ = s.db().ExecContext(ctx, `UPDATE runners_inbox SET next_at = 0, gen = gen + 1 WHERE done = 0 AND lane = ? AND event = 'workflow_job'
+		AND json_extract(body, '$.action') = 'in_progress' AND json_extract(body, '$.workflow_job.runner_name') = ?`, laneEnds, name)
+	s.kick(laneEnds)
+	if ghapp.RunnerBusy(derr) {
+		s.logf("runners: job %d ended while its box started, and GitHub has its runner %s busy with another job: its box is kept", id, name)
+	} else {
+		s.logf("runners: job %d ended while its box started, and GitHub did not delete its runner %s (%s): its box is kept until it does", id, name, oneLine(derr.Error()))
+	}
+	return true, nil
 }
 
 // giveUpIf fails a job still to be served that has had maxMints runners.
@@ -829,6 +926,9 @@ func (s *Service) started(ctx context.Context, d delivery) error {
 	var taken string
 	var open bool
 	var level int
+	// Read before the record: a launch of the runner's job that ends after
+	// this has decided its box (kept it, keepTaken, or released it) by then.
+	booting := s.launching(name)
 	// A job served again keeps its last runner's name for a moment after it is
 	// serving again (launch names the new one next): the record a job started
 	// on, which carries that runner's box now, is the one meant.
@@ -836,6 +936,11 @@ func (s *Service) started(ctx context.Context, d delivery) error {
 		ORDER BY started DESC LIMIT 1`,
 		name, jobServing, jobTaken, d.Installation.ID, d.Repo.FullName).Scan(&owner, &taken, &open, &level)
 	if errors.Is(err, sql.ErrNoRows) {
+		if booting {
+			// Its record ended while launch boots its box: launch may yet keep
+			// the box for this job (keepTaken), which then applies here.
+			return &waitErr{why: "the box of runner " + name + " is still starting: applied once it is kept or released"}
+		}
 		return nil // not a runner of ours, or already ended
 	}
 	if err != nil {
@@ -898,14 +1003,33 @@ func (s *Service) requeue(ctx context.Context, job int64, from string) error {
 // item for from that is still to be applied is kept; one already settled is
 // due again: a serve that ended is never left without its requeue. The
 // caller kicks the serve lane.
+//
+// A job stopped for good (stop_cause: its time limit, GitHub's, or the
+// program's end) is never served again: nothing is queued, and its row,
+// which the caller has just set to be served again, ends instead, saying why
+// the job was stopped (stopReason), not what became of its box. So ends the
+// row of a job stopped while its own box was kept for a job on its runner,
+// once that job takes the box (followTaker) or is refused it (started).
 func (s *Service) queueAgain(ctx context.Context, db interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
-}, job int64, from string) error {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, id int64, from string) error {
 	if from == "" {
-		return errors.New("requeue of job " + itoa(job) + " without its runner")
+		return errors.New("requeue of job " + itoa(id) + " without its runner")
 	}
-	b, _ := json.Marshal(map[string]any{"job": job, "from": from})
-	_, err := db.ExecContext(ctx, `INSERT INTO runners_inbox (delivery, event, body, next_at, received, lane) VALUES (?, ?, ?, 0, ?, ?)
+	j := job{id: id}
+	err := db.QueryRowContext(ctx, `SELECT stop_cause, stop_why, limit_s, limit_source FROM runners_jobs WHERE job = ?`, id).
+		Scan(&j.stopCause, &j.stopWhy, &j.limit, &j.limitSource)
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if j.stopCause != "" {
+		_, err = db.ExecContext(ctx, `UPDATE runners_jobs SET state = ?, why = ?, updated = ? WHERE job = ? AND state IN (?, ?, ?)`,
+			jobDone, clip(stopReason(j)), s.now().Unix(), id, toServe[0], toServe[1], toServe[2])
+		return err
+	}
+	b, _ := json.Marshal(map[string]any{"job": id, "from": from})
+	_, err = db.ExecContext(ctx, `INSERT INTO runners_inbox (delivery, event, body, next_at, received, lane) VALUES (?, ?, ?, 0, ?, ?)
 		ON CONFLICT(delivery) DO UPDATE SET body = excluded.body, next_at = 0, received = excluded.received, attempts = 0, fails = 0, done = 0
 		WHERE runners_inbox.done != 0`,
 		"requeue-"+from, eventRequeue, b, s.now().UnixNano(), laneServe)
@@ -1056,16 +1180,16 @@ type job struct {
 	limit                    int   // this job's selected runtime, independent of its box's actual occupant
 	limitSource              string
 	startedAt, deadline      int64 // this actual job's execution clock; runs identifies the job on its box
-	stopCause                string
+	stopCause, stopWhy       string
 }
 
 func (s *Service) job(ctx context.Context, id int64) (job, error) {
 	j := job{id: id}
 	var labels string
 	err := s.db().QueryRowContext(ctx, `SELECT installation, run, repo, state, target, why, handle, runner, labels, updated, checked, mints,
-		reserves, started, trusted, runs, ttl, leased, limit_s, limit_source, started_at, deadline, stop_cause, open_guard FROM runners_jobs WHERE job = ?`, id).
+		reserves, started, trusted, runs, ttl, leased, limit_s, limit_source, started_at, deadline, stop_cause, stop_why, open_guard FROM runners_jobs WHERE job = ?`, id).
 		Scan(&j.installation, &j.run, &j.repo, &j.state, &j.target, &j.why, &j.handle, &j.runner, &labels, &j.updated, &j.checked, &j.mints,
-			&j.reserves, &j.started, &j.trusted, &j.runs, &j.ttl, &j.leased, &j.limit, &j.limitSource, &j.startedAt, &j.deadline, &j.stopCause, &j.openGuard)
+			&j.reserves, &j.started, &j.trusted, &j.runs, &j.ttl, &j.leased, &j.limit, &j.limitSource, &j.startedAt, &j.deadline, &j.stopCause, &j.stopWhy, &j.openGuard)
 	_ = json.Unmarshal([]byte(labels), &j.labels)
 	return j, err
 }
@@ -1164,7 +1288,13 @@ func (s *Service) jobEnded(ctx context.Context, id int64, ranOn string) error {
 // runnerTaken deletes the runner of job j, which ended and is not known to
 // have run on it, before j's box goes: GitHub refuses when it has just given
 // the runner to another job, whose in_progress is not applied yet, and that
-// job must keep the box. A runner busy with j's own last moments is not
+// job must keep the box. Only GitHub's word that the runner is gone (deleted,
+// or not found) lets the box go: any other answer (a 5xx, no answer, an
+// error before the delete) says nothing of a job on it, so the box is kept
+// and the error returned, for the delivery, else the sweep (GitHub saying
+// j completed), to try again; while GitHub answers nothing, the sweep does
+// not renew a box whose job has not started, so its lease bounds it. A
+// runner busy with j's own last moments is not
 // taken: ranOn, the runner GitHub said j ran on, tells the two apart, and GitHub
 // is asked when it has not said (""). One GitHub does not say whose is (errRunnerUnknown) keeps its box,
 // and is asked about again soon: a waiting job may need that box.
@@ -1173,8 +1303,13 @@ func (s *Service) runnerTaken(ctx context.Context, j job, ranOn string) (bool, e
 	if err != nil {
 		return false, nil
 	}
-	if !ghapp.RunnerBusy(s.deleteRunner(ctx, l, j)) {
-		return false, nil // gone, or finish meets the same error
+	derr := s.deleteRunner(ctx, l, j)
+	if derr == nil {
+		return false, nil // gone: no job is on it
+	}
+	if !ghapp.RunnerBusy(derr) {
+		s.logf("runners: job %d ended and GitHub did not delete its runner %s (%s): its box is kept until it does", j.id, j.runner, oneLine(derr.Error()))
+		return true, derr
 	}
 	if ranOn == "" {
 		cl, err := s.client(ctx)
@@ -1401,7 +1536,7 @@ func (s *Service) Sweep(ctx context.Context) {
 	_, _ = s.db().ExecContext(ctx, `DELETE FROM runners_pending WHERE expires <= ?`, now.Unix())
 	_, _ = s.db().ExecContext(ctx, `DELETE FROM runners_jobs WHERE state != ? AND updated < ?`, jobServing, now.Add(-jobsKept).Unix())
 	_, _ = s.db().ExecContext(ctx, `DELETE FROM runners_lost WHERE updated < ?`, now.Add(-jobsKept).Unix())
-	_, _ = s.db().ExecContext(ctx, `DELETE FROM runners_bounce_reruns WHERE updated < ?`, now.Add(-jobsKept).Unix())
+	_, _ = s.db().ExecContext(ctx, `DELETE FROM runners_reruns WHERE updated < ?`, now.Add(-jobsKept).Unix())
 	s.forgetJobSecrets(ctx, now.Add(-jobsKept))
 }
 

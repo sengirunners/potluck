@@ -81,7 +81,7 @@ func dial(state, project string) (string, *client.Client, error) {
 // daemon it serves from, chosen by the one-daemon rule (package attach): on
 // a machine whose Potluck daemon is another program's, and where this
 // program has no home that holds something, that daemon (also one that is
-// restarting: attach.Starting). It writes nothing under another program's
+// down, attach.Home.Down, or restarting, attach.Starting). It writes nothing under another program's
 // home: its state stays in this program's own home when that exists (passed
 // over for holding no pool, attach.Home.PassedOver); else the gateway makes
 // no home, its state goes where --state says, and without it the gateway

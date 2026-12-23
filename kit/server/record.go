@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"time"
 
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/daemonrecord"
@@ -13,8 +14,8 @@ import (
 
 // writeRecord writes this daemon's machine record (daemonrecord), listening
 // on sock: its program, binary, home, socket, process, build and the
-// modules its routes come from. ok: written (Serve removes it on the way
-// out). A record that cannot be written is logged: the daemon serves on,
+// modules its routes come from. ok: written (Serve marks it stopped on the
+// way out). A record that cannot be written is logged: the daemon serves on,
 // and clients with no home of their own do not find it.
 func (dm *Daemon) writeRecord(ctx context.Context, sock string) (daemonrecord.Record, bool) {
 	d := dm.Deps
@@ -36,10 +37,12 @@ func (dm *Daemon) writeRecord(ctx context.Context, sock string) (daemonrecord.Re
 	return rec, written && err == nil
 }
 
-// removeRecord removes rec if it is still this daemon's.
-func (dm *Daemon) removeRecord(rec daemonrecord.Record) {
-	if err := daemonrecord.Remove(daemonrecord.Dir(), rec); err != nil {
-		dm.Deps.Log.Warn("could not remove this daemon's machine record", "err", err)
+// markRecordStopped marks rec stopped if it is still this daemon's: the
+// record stays, so while no daemon of this program runs (a restart, a stop)
+// a client still finds whose daemon the machine's is and starts no other.
+func (dm *Daemon) markRecordStopped(rec daemonrecord.Record) {
+	if err := daemonrecord.MarkStopped(daemonrecord.Dir(), rec, time.Now()); err != nil {
+		dm.Deps.Log.Warn("could not mark this daemon's machine record stopped", "err", err)
 	}
 }
 

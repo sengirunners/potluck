@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -10,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sengirunners/potluck/kit/config"
+	"github.com/sengirunners/potluck/kit/daemonrecord"
 	"github.com/sengirunners/potluck/kit/tailnet/tailnettest"
+	"github.com/sengirunners/potluck/wiring"
 )
 
 // potluckHome makes a home with a registry and files files at dir.
@@ -286,5 +290,93 @@ func TestUninstallLeftoverBesideAnotherProgramsDaemon(t *testing.T) {
 	potluckHome(t, left, 1)
 	if out, code := l.uninstall("", "--yes"); code != 0 || l.exists(left) || !l.exists(filepath.Join(p.home, "registry.db")) {
 		t.Fatalf("exit %d, leftover %v, theirs %v\n%s", code, l.exists(left), l.exists(filepath.Join(p.home, "registry.db")), out)
+	}
+}
+
+// While the machine's daemon is another program's and down (its record kept,
+// marked stopped), potluck's removal goes on as where no other program is:
+// with no home of potluck's, and with one that holds nothing, which goes.
+// The drivers beside that program's binary are its own (it pins them) and
+// stay. Two programs down: the same. While one runs, uninstall refuses
+// (TestUninstallLeftoverBesideAnotherProgramsDaemon).
+func TestUninstallBesideADownDaemon(t *testing.T) {
+	l := newLender(t)
+	t.Setenv(EnvHome, "")
+	t.Setenv(EnvBoxCredential, "")
+	records := os.Getenv(daemonrecord.EnvDir)
+	down := func(program, exe string) daemonrecord.Record {
+		t.Helper()
+		home := filepath.Join(l.home, "."+program)
+		if err := os.MkdirAll(home, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !l.exists(exe) {
+			if err := os.MkdirAll(filepath.Dir(exe), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := daemonrecord.Record{Program: program, Exe: exe, Home: home, Socket: filepath.Join(home, program+".sock"),
+			PID: os.Getpid(), Modules: wiring.ComputeModules}
+		if _, err := daemonrecord.Write(context.Background(), records, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := daemonrecord.MarkStopped(records, r, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	supper := down("supper", filepath.Join(l.bin, "supper")) // installed beside potluck
+	own := filepath.Join(l.home, HomeDir)
+	drivers := []string{filepath.Join(l.bin, "potluck-driver-tart"), filepath.Join(l.bin, "potluck-driver-local"), filepath.Join(l.bin, "potluck-driver-tart.prev")}
+
+	plan := func(what string) {
+		t.Helper()
+		ans, code := l.uninstallJSON("--dry-run")
+		if code != 0 || ans.Error != "" {
+			t.Fatalf("%s: exit %d %+v", what, code, ans)
+		}
+		all := strings.Join(ans.Left, "\n")
+		if !strings.Contains(all, "remove the programs in") || strings.Contains(all, "potluck-driver-") {
+			t.Errorf("%s: the plan takes the drivers supper runs, or not potluck:\n%s", what, all)
+		}
+		if kept := strings.Join(ans.NotRemoved, "\n"); !strings.Contains(kept, "potluck-driver-local, potluck-driver-tart") || !strings.Contains(kept, "supper's daemon runs its drivers from there") {
+			t.Errorf("%s: the plan does not say supper's drivers stay:\n%s", what, kept)
+		}
+		if strings.Contains(all, "remove the home") != isDir(own) {
+			t.Errorf("%s: the plan and potluck's home (there: %v):\n%s", what, isDir(own), all)
+		}
+	}
+
+	// No home of potluck's.
+	plan("no home")
+	// Two programs down: the rule refuses to choose, and potluck's removal
+	// keeps the drivers of both.
+	other := down("other", filepath.Join(t.TempDir(), "other"))
+	plan("two programs down")
+	if err := daemonrecord.Forget(context.Background(), records, other.Program, other.Home); err != nil {
+		t.Fatal(err)
+	}
+	// An own home that holds nothing (an earlier stray start's): it goes,
+	// and supper's home, record and drivers stay.
+	if err := os.MkdirAll(filepath.Join(own, "projects"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ClaimHome(own, config.Program); err != nil {
+		t.Fatal(err)
+	}
+	plan("an empty home")
+	if out, code := l.uninstall("", "--yes"); code != 0 || l.exists(own) || l.exists(filepath.Join(l.bin, "potluck")) {
+		t.Fatalf("exit %d, home %v, potluck %v\n%s", code, l.exists(own), l.exists(filepath.Join(l.bin, "potluck")), out)
+	}
+	for _, p := range append(drivers, supper.Exe, supper.Home) {
+		if !l.exists(p) {
+			t.Errorf("%s is gone", p)
+		}
+	}
+	if rs, err := daemonrecord.Read(records); err != nil || len(rs) != 1 || rs[0].Program != "supper" {
+		t.Errorf("records after the removal: %+v %v", rs, err)
 	}
 }
