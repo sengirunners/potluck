@@ -488,12 +488,7 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 			if o.Commit != a.Commit || o.Script != a.Script || !slices.Equal(o.Args, a.Args) {
 				return refuse("conflict", "request_id %s was used for a different run", a.RequestID)
 			}
-			r, p = o, d.file(o.Handle)
-			if r.State == "starting" && r.Supervisor == 0 && !supAlive(r) {
-				if prep = hold(filepath.Join(runDir(r), "prep.lock")); prep != nil {
-					prepare = true // its preparer died: take it over
-				}
-			}
+			r, p = o, d.file(o.Handle) // the wait below takes it over if its preparer died
 			return nil
 		}
 		publishFile, err := publishFileFromEnv() // a repeat of an acquire keeps its run's: only a new run is judged by it
@@ -526,17 +521,34 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 			return nil, err
 		}
 	}
-	// Answer once the script has started (or already ended).
+	// Answer once the script has started (or already ended). A repeat of the
+	// request looks for a dead preparer on every pass, not only the first: the
+	// lock a preparer or a supervisor on its way out holds frees a moment later.
 	for deadline := time.Now().Add(startWait); ; time.Sleep(20 * time.Millisecond) {
 		var cur record
+		var took *os.File
 		err := locked(stateLock(d.cfg.Dir), func() error {
 			var err error
-			if cur, err = load(p); err == nil {
-				cur = settle(p, cur)
+			if cur, err = load(p); err != nil {
+				return err
 			}
-			return err
+			if !prepare && time.Now().Before(by) { // before settle, which ends a long-stranded record
+				if took = takeOver(cur); took != nil {
+					return nil
+				}
+			}
+			cur = settle(p, cur)
+			return nil
 		})
 		cleanup()
+		if took != nil {
+			prep, prepare = took, true
+			if err := d.start(p, cur, by); err != nil {
+				return nil, err
+			}
+			deadline = time.Now().Add(startWait)
+			continue
+		}
 		switch {
 		case errors.Is(err, fs.ErrNotExist): // its start was refused meanwhile, and the record dropped
 			return nil, refuse("unavailable", "the run with this request_id did not start; acquire again")
@@ -553,6 +565,16 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 			return nil, refuse("unavailable", "the run with this request_id is still being prepared; try again")
 		}
 	}
+}
+
+// takeOver answers prep.lock, held, when r is still preparing and nobody is
+// preparing or supervising it (its acquire died); nil otherwise. The state
+// lock is held.
+func takeOver(r record) *os.File {
+	if r.State != "starting" || r.Supervisor != 0 || supAlive(r) {
+		return nil
+	}
+	return hold(filepath.Join(runDir(r), "prep.lock"))
 }
 
 // start makes a record's checkout and its supervisor. A refusal (the commit,
@@ -964,7 +986,11 @@ func supervise(p string) int {
 	if run == nil {
 		return 1
 	}
-	_, _ = ready.Write([]byte{1})
+	if _, err := ready.Write([]byte{1}); err != nil {
+		// Its acquire died before it held sup.lock: a repeat of the request may
+		// have taken the run over (and be making the checkout) meanwhile.
+		return 1
+	}
 	ready.Close() // never inherited by the script
 	// Name itself in the record (the acquire does too, unless it dies first).
 	if err := locked(lock, func() error {

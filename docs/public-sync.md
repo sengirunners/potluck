@@ -66,6 +66,10 @@ was already staged, even your first `--push` can promote it. Keep `release-stagi
 Never open a public release PR, force-push or use an admin bypass. Verify that public `main` contains the
 checked SHA and that the release workflow publishes the intended version.
 
+If ci failed on public `main` and you re-ran it to green, nothing releases that commit by itself: the release
+workflow waits only for the push's own run, then releases the newest main that was green at the time. Start it by
+hand with `gh workflow run release.yml -R sengirunners/potluck --ref main`.
+
 ### Concurrent releases
 
 The script fetches private main and checks that the script running matches the one in the selected commit.

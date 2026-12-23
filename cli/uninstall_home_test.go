@@ -14,6 +14,7 @@ import (
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/daemonrecord"
 	"github.com/sengirunners/potluck/kit/tailnet/tailnettest"
+	"github.com/sengirunners/potluck/softnet"
 	"github.com/sengirunners/potluck/wiring"
 )
 
@@ -297,8 +298,10 @@ func TestUninstallLeftoverBesideAnotherProgramsDaemon(t *testing.T) {
 // marked stopped), potluck's removal goes on as where no other program is:
 // with no home of potluck's, and with one that holds nothing, which goes.
 // The drivers beside that program's binary are its own (it pins them) and
-// stay. Two programs down: the same. While one runs, uninstall refuses
-// (TestUninstallLeftoverBesideAnotherProgramsDaemon).
+// stay, whichever home uninstall takes: none, one that holds nothing or
+// something, one POTLUCK_HOME names; with two programs down too. While one
+// runs, uninstall refuses (TestUninstallLeftoverBesideAnotherProgramsDaemon)
+// unless it takes potluck's own home (TestUninstallBesideARunningDaemon).
 func TestUninstallBesideADownDaemon(t *testing.T) {
 	l := newLender(t)
 	t.Setenv(EnvHome, "")
@@ -329,6 +332,7 @@ func TestUninstallBesideADownDaemon(t *testing.T) {
 		return r
 	}
 	supper := down("supper", filepath.Join(l.bin, "supper")) // installed beside potluck
+	shared, keepsShared := machineShared(t)
 	own := filepath.Join(l.home, HomeDir)
 	drivers := []string{filepath.Join(l.bin, "potluck-driver-tart"), filepath.Join(l.bin, "potluck-driver-local"), filepath.Join(l.bin, "potluck-driver-tart.prev")}
 
@@ -348,6 +352,7 @@ func TestUninstallBesideADownDaemon(t *testing.T) {
 		if strings.Contains(all, "remove the home") != isDir(own) {
 			t.Errorf("%s: the plan and potluck's home (there: %v):\n%s", what, isDir(own), all)
 		}
+		keepsShared(what, ans)
 	}
 
 	// No home of potluck's.
@@ -356,27 +361,128 @@ func TestUninstallBesideADownDaemon(t *testing.T) {
 	// keeps the drivers of both.
 	other := down("other", filepath.Join(t.TempDir(), "other"))
 	plan("two programs down")
-	if err := daemonrecord.Forget(context.Background(), records, other.Program, other.Home); err != nil {
-		t.Fatal(err)
-	}
-	// An own home that holds nothing (an earlier stray start's): it goes,
-	// and supper's home, record and drivers stay.
+	// An own home that holds nothing (an earlier stray start's): the rule
+	// takes it rather than refuse, and supper's drivers stay all the same.
 	if err := os.MkdirAll(filepath.Join(own, "projects"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := config.ClaimHome(own, config.Program); err != nil {
 		t.Fatal(err)
 	}
+	plan("two programs down, an empty home")
+	// An own home that holds something, or one POTLUCK_HOME names: the rule
+	// takes potluck's own, and supper's drivers stay.
+	pool := filepath.Join(own, "projects", "friends")
+	if err := os.MkdirAll(pool, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	plan("a home that holds a pool")
+	if err := os.Remove(pool); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvHome, own)
+	plan("POTLUCK_HOME set")
+	t.Setenv(EnvHome, "")
+	if err := daemonrecord.Forget(context.Background(), records, other.Program, other.Home); err != nil {
+		t.Fatal(err)
+	}
+	// One program down and an empty home: it goes, and supper's home,
+	// record and drivers stay.
 	plan("an empty home")
 	if out, code := l.uninstall("", "--yes"); code != 0 || l.exists(own) || l.exists(filepath.Join(l.bin, "potluck")) {
 		t.Fatalf("exit %d, home %v, potluck %v\n%s", code, l.exists(own), l.exists(filepath.Join(l.bin, "potluck")), out)
 	}
-	for _, p := range append(drivers, supper.Exe, supper.Home) {
+	for _, p := range append(append(drivers, shared...), supper.Exe, supper.Home) {
 		if !l.exists(p) {
 			t.Errorf("%s is gone", p)
 		}
 	}
 	if rs, err := daemonrecord.Read(records); err != nil || len(rs) != 1 || rs[0].Program != "supper" {
 		t.Errorf("records after the removal: %+v %v", rs, err)
+	}
+}
+
+// While another program's daemon runs from potluck's directory and potluck's
+// commands use a home of potluck's own (one that holds a pool, or one
+// POTLUCK_HOME names), uninstall goes on and keeps the drivers that daemon
+// runs and pins.
+func TestUninstallBesideARunningDaemon(t *testing.T) {
+	l := newLender(t)
+	t.Setenv(EnvHome, "")
+	t.Setenv(EnvBoxCredential, "")
+	tmp, err := os.MkdirTemp("", "pl") // sockets have short paths
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(tmp)
+	startProgram(t, tailnettest.New(), filepath.Join(tmp, ".supper"))
+	// supper is installed beside potluck: its record names a binary there.
+	records := os.Getenv(daemonrecord.EnvDir)
+	rs, err := daemonrecord.Read(records)
+	if err != nil || len(rs) != 1 {
+		t.Fatalf("records: %+v %v", rs, err)
+	}
+	supper := rs[0]
+	supper.Exe = filepath.Join(l.bin, "supper")
+	if err := os.WriteFile(supper.Exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := daemonrecord.Write(context.Background(), records, supper); err != nil {
+		t.Fatal(err)
+	}
+	_, keepsShared := machineShared(t)
+	own := filepath.Join(l.home, HomeDir)
+	if err := os.MkdirAll(filepath.Join(own, "projects", "friends"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.ClaimHome(own, config.Program); err != nil {
+		t.Fatal(err)
+	}
+	plan := func(what string) {
+		t.Helper()
+		ans, code := l.uninstallJSON("--dry-run")
+		if code != 0 || ans.Error != "" {
+			t.Fatalf("%s: exit %d %+v", what, code, ans)
+		}
+		all := strings.Join(ans.Left, "\n")
+		if !strings.Contains(all, "remove the programs in") || !strings.Contains(all, "remove the home") || strings.Contains(all, "potluck-driver-") {
+			t.Errorf("%s: the plan takes the drivers supper runs, or not potluck and its home:\n%s", what, all)
+		}
+		if kept := strings.Join(ans.NotRemoved, "\n"); !strings.Contains(kept, "potluck-driver-local, potluck-driver-tart") || !strings.Contains(kept, "supper's daemon runs its drivers from there") {
+			t.Errorf("%s: the plan does not say supper's drivers stay:\n%s", what, kept)
+		}
+		keepsShared(what, ans)
+	}
+	plan("a home that holds a pool")
+	t.Setenv(EnvHome, own)
+	plan("POTLUCK_HOME set")
+}
+
+// machineShared makes the managed Softnet and the host override file, which
+// every Potluck daemon on the Mac uses, and returns a check that a plan keeps
+// both, saying so.
+func machineShared(t *testing.T) (paths []string, kept func(what string, ans uninstallAnswer)) {
+	t.Helper()
+	store := softnet.Store{Dir: filepath.Join(t.TempDir(), "Softnet")}
+	old := softnetStore
+	softnetStore = func() softnet.Store { return store }
+	t.Cleanup(func() { softnetStore = old })
+	if err := os.MkdirAll(store.Dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(hostOverrideFile(), []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return []string{store.Dir, hostOverrideFile()}, func(what string, ans uninstallAnswer) {
+		t.Helper()
+		all, kept := strings.Join(ans.Left, "\n"), strings.Join(ans.NotRemoved, "\n")
+		for _, p := range []string{store.Dir, hostOverrideFile()} {
+			if strings.Contains(all, p) || !strings.Contains(kept, p) {
+				t.Errorf("%s: the plan takes %s, which supper uses, or does not say it stays:\n%s\n--\n%s", what, p, all, kept)
+			}
+		}
+		if !strings.Contains(kept, "supper uses it too") && !strings.Contains(kept, "and supper use it too") {
+			t.Errorf("%s: the plan does not say who uses them:\n%s", what, kept)
+		}
 	}
 }

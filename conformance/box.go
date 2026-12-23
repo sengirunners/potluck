@@ -131,22 +131,36 @@ func (r *run) lifecycleBox() {
 	r.add("the box keeps its files across exec", err)
 
 	// The command's child holds the output open: a driver killing only the
-	// leader answers late, or leaves the child running.
-	start := time.Now()
-	res, err = r.exec(h.Handle, []string{"sh", "-c", `sleep 8 & echo $! > "$HOME/zmconf-pid"; wait`}, "", 1)
-	switch {
-	case err != nil:
-	case *res.Exit != exitExpired:
-		err = fmt.Errorf("exit %d, want %d", *res.Exit, exitExpired)
-	case time.Since(start) > 6*time.Second:
-		err = fmt.Errorf("answered after %s for timeout_s 1", time.Since(start).Round(time.Second))
-	default:
+	// leader answers late, or leaves the child running. One cut off before it
+	// noted its child (a busy machine) shows nothing: it is run again with more
+	// time.
+	for _, cut := range []int{1, 5, 20} {
+		if err = r.execExit(h.Handle, 0, "sh", "-c", `rm -f "$HOME/zmconf-pid"`); err != nil {
+			break
+		}
+		start := time.Now()
+		res, err = r.exec(h.Handle, []string{"sh", "-c", `sleep ` + strconv.Itoa(cut+7) + ` & echo $! > "$HOME/zmconf-pid"; wait`}, "", cut)
+		switch {
+		case err != nil:
+		case *res.Exit != exitExpired:
+			err = fmt.Errorf("exit %d, want %d", *res.Exit, exitExpired)
+		case time.Since(start) > time.Duration(cut+5)*time.Second:
+			err = fmt.Errorf("answered after %s for timeout_s %d", time.Since(start).Round(time.Second), cut)
+		}
+		if err != nil {
+			break
+		}
+		if err = r.execExit(h.Handle, 0, "sh", "-c", `[ -s "$HOME/zmconf-pid" ]`); err != nil {
+			err = fmt.Errorf("the command noted no child within %d s: %v", cut, err)
+			continue
+		}
 		// One ps read per try: the child may be reaped between two commands, or
 		// still exiting on a loaded host, so it gets up to 2 s to be gone or a zombie.
 		err = r.execExit(h.Handle, 0, "sh", "-c", `p=$(cat "$HOME/zmconf-pid"); i=0; while [ "$i" -lt 20 ]; do s=$(ps -o stat= -p "$p" 2>/dev/null); case "$s" in ""|Z*) exit 0 ;; esac; sleep 0.1; i=$((i + 1)); done; exit 1`)
 		if err != nil {
 			err = fmt.Errorf("the timed-out command's child is still running: %v", err)
 		}
+		break
 	}
 	r.add("exec past timeout_s answers exit 124 in time and ends what the command started", err)
 

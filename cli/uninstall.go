@@ -218,8 +218,7 @@ type uninstallPlan struct {
 }
 
 func (a *app) uninstall(ctx context.Context, f uninstallFlags) error {
-	down, err := a.ownBesideDown()
-	if err != nil {
+	if err := a.ownBesideDown(); err != nil {
 		return err
 	}
 	if err := a.ownLeftover(); err != nil {
@@ -228,8 +227,12 @@ func (a *app) uninstall(ctx context.Context, f uninstallFlags) error {
 	if err := a.notWhileAttached(a.cmd("uninstall")); err != nil {
 		return err
 	}
+	others, err := attach.Others(ctx)
+	if err != nil {
+		return fmt.Errorf("%w: they say which other program uses potluck's drivers and the files this Mac shares; nothing was removed", err)
+	}
 	var ans uninstallAnswer
-	err = a.wordsAside(func() (err error) { ans, err = a.runUninstall(ctx, f, down); return err })
+	err = a.wordsAside(func() (err error) { ans, err = a.runUninstall(ctx, f, others); return err })
 	switch {
 	case !a.asJSON():
 		return err
@@ -245,14 +248,14 @@ func (a *app) uninstall(ctx context.Context, f uninstallFlags) error {
 }
 
 // runUninstall plans and runs uninstall's steps, saying each for people.
-// down are other programs' daemons that are down (ownBesideDown).
-func (a *app) runUninstall(ctx context.Context, f uninstallFlags, down []daemonrecord.Record) (uninstallAnswer, error) {
+// others are other programs' daemons, running or down (attach.Others).
+func (a *app) runUninstall(ctx context.Context, f uninstallFlags, others []daemonrecord.Record) (uninstallAnswer, error) {
 	ans := uninstallAnswer{Done: []string{}, Left: []string{}, NotRemoved: []string{}, PoolsRun: []string{}}
 	cfg, err := a.loadClient()
 	if err != nil {
 		return ans, err
 	}
-	p, err := a.planUninstall(ctx, cfg, f, down)
+	p, err := a.planUninstall(ctx, cfg, f, others)
 	if err != nil {
 		return ans, err
 	}
@@ -440,10 +443,12 @@ func (a *app) confirmYes(prompt, done string) error {
 var uninstallHealthWait = 10 * time.Second
 
 // planUninstall reads this machine (changing nothing) and returns what
-// uninstall does, in order, and what the person should know of it. The
-// drivers beside the binary of a daemon in down (another program's, not
-// running) are that program's, and stay.
-func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstallFlags, down []daemonrecord.Record) (p uninstallPlan, err error) {
+// uninstall does, in order, and what the person should know of it. others
+// are the daemons of other programs on this machine, running or down
+// (attach.Others): the drivers beside each one's binary are that program's,
+// and the managed Softnet and the host override file, which every Potluck
+// daemon on the Mac uses, are theirs too; all of those stay.
+func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstallFlags, others []daemonrecord.Record) (p uninstallPlan, err error) {
 	var steps []uninstallStep
 	var left []string
 	p.notes, p.said, p.kept = new([]string), new(string), new(string)
@@ -565,7 +570,30 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 		p.warning = "This deletes for good what an earlier uninstall did not: it may hold this machine's identity and the pools it ran."
 	}
 
-	if store := softnetStore(); softnetGOOS == "darwin" && lexists(store.Dir) {
+	// Every Potluck daemon on the Mac runs Tart's network through the managed
+	// Softnet and reads the host override file: another program's, running
+	// or down, still uses them.
+	var users []string
+	for _, d := range others {
+		if !slices.Contains(users, d.Program) {
+			users = append(users, d.Program)
+		}
+	}
+	keepShared := func(what, plain string) bool {
+		if len(users) == 0 {
+			return false
+		}
+		who := strings.Join(users, " and ")
+		uses := "the Potluck daemon of " + who + " uses"
+		if len(users) > 1 {
+			uses = "the Potluck daemons of " + who + " use"
+		}
+		left = append(left, fmt.Sprintf("%s: %s it too, so it stays", what, uses))
+		stays = append(stays, plain+", which "+who+" uses too")
+		return true
+	}
+
+	if store := softnetStore(); softnetGOOS == "darwin" && lexists(store.Dir) && !keepShared("the managed Softnet in "+store.Dir, "The network helper") {
 		steps = append(steps, uninstallStep{
 			id: "helper", will: "Remove the network helper (macOS asks for this Mac's password)", did: "Removed the network helper",
 			plan: "remove the managed Softnet in " + store.Dir + " (the one root step: asks for your Mac password)",
@@ -615,7 +643,7 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 		})
 	}
 
-	if p := hostOverrideFile(); lexists(p) {
+	if p := hostOverrideFile(); lexists(p) && !keepShared("the host override file "+p+" (what "+a.cmd("host set")+" and "+a.cmd("host pause")+" write)", "Your lending settings") {
 		steps = append(steps, uninstallStep{
 			id: "limits", will: "Remove your lending settings", did: "Removed your lending settings",
 			plan: "remove the host override file " + p + " (what " + a.cmd("host set") + " and " + a.cmd("host pause") + " write)",
@@ -733,7 +761,7 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 	}
 
 	dir, names := installedProgramFiles()
-	for _, d := range down {
+	for _, d := range others {
 		var held []string
 		if names, held = withoutAttachedDrivers(names, dir, &d); len(held) > 0 {
 			left = append(left, fmt.Sprintf("the drivers in %s (%s): %s's daemon runs its drivers from there and pins them, so they go with %s",

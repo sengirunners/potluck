@@ -342,8 +342,10 @@ const (
 )
 
 // programReason is what the row of a job the program ended (EndJob) says,
-// why being the program's words.
-func programReason(why string) string { return clip("ended: " + why + "; not re-run") }
+// why being the program's words. A stop requested, as a time limit's
+// (timeoutReason): the row may say it while the job still runs, its box's
+// release not yet done (queueAgain ends a row flagged stopped).
+func programReason(why string) string { return clip("stop requested: " + why + "; not re-run") }
 
 // stopReason is what the row of job j, stopped for good (stop_cause), says
 // once it ends: the program's reason, or its time limit's; "" for a job not
@@ -361,6 +363,14 @@ func (s *Service) releaseCarrier(ctx context.Context, j job) error {
 	if err != nil {
 		return err
 	}
+	return s.releaseBox(ctx, l, j)
+}
+
+// releaseBox releases job j's box through link l (one already gone counts as
+// released). Not acting for l (poolSubject: run targets off, its token
+// revoked) is a release not done, as a host not answering is: the box may
+// live on.
+func (s *Service) releaseBox(ctx context.Context, l link, j job) error {
 	sub, svc, err := s.poolSubject(ctx, l)
 	if err != nil {
 		return err
@@ -441,6 +451,19 @@ func (s *Service) stopRunning(ctx context.Context, j job, victim int64, cause, w
 // failure or cancellation alone does not establish that a time limit fired.
 // ranOn is the runner GitHub says the job ran on, "" when it has not said.
 func (s *Service) githubEnded(ctx context.Context, id int64, conclusion, ranOn string) error {
+	if err := s.recordEnd(ctx, id, conclusion); err != nil {
+		return err
+	}
+	_, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET state = ?, updated = ? WHERE job = ? AND state = ?`, jobDone, s.now().Unix(), id, jobRunning)
+	if err != nil {
+		return err
+	}
+	return s.jobEnded(ctx, id, ranOn)
+}
+
+// recordEnd records when and why GitHub ended the job, and ends nothing: its
+// run time stops here even while its record is kept (Sweep, errOwnerKept).
+func (s *Service) recordEnd(ctx context.Context, id int64, conclusion string) error {
 	if conclusion == "timed_out" {
 		_, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET stop_cause = ? WHERE job = ? AND stop_cause = ''`, causeGitHubTimeout, id)
 		if err != nil {
@@ -449,14 +472,8 @@ func (s *Service) githubEnded(ctx context.Context, id int64, conclusion, ranOn s
 	}
 	// GitHub's completed_at, when a delivery brought it (markEnded), else when
 	// the broker saw the end.
-	if _, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET ended_at = ? WHERE job = ? AND ended_at = 0`, s.now().Unix(), id); err != nil {
-		return err
-	}
-	_, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET state = ?, updated = ? WHERE job = ? AND state = ?`, jobDone, s.now().Unix(), id, jobRunning)
-	if err != nil {
-		return err
-	}
-	return s.jobEnded(ctx, id, ranOn)
+	_, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET ended_at = ? WHERE job = ? AND ended_at = 0`, s.now().Unix(), id)
+	return err
 }
 
 // timeoutReason derives the user-visible cause from the actual job's first

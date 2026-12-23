@@ -271,6 +271,7 @@ func New(d *core.Deps) *Service {
 		}, teamlink.RouteRule{
 			Pattern: "GET /v0/runners/job_grants", Kind: teamlink.KindWrite, Hedge: teamlink.Hedged,
 		})
+		link.RegisterRoutes("runners", namedReads()...)
 	}
 	s := &Service{d: d, Command: DefaultCommand, Now: time.Now, HTTP: &http.Client{Timeout: 15 * time.Second}, Secrets: secrets.Default(),
 		SweepEvery: 5 * time.Minute, Retry: 30 * time.Second, OrphanAge: 10 * time.Minute, WaitMax: 5 * time.Minute,
@@ -372,9 +373,9 @@ func (s *Service) Routes(r *core.Router) {
 	r = r.For("runners")
 	r.HandleFunc("POST /v0/runners/hook", core.Public, "the App's webhook secret signs the body (X-Hub-Signature-256); answers nothing scoped", s.hook)
 	r.HandleFunc("POST /v0/runners/links", core.Authed, "admin of the area in the runner pool project", s.handle(s.linkStart))
-	r.HandleFunc("GET /v0/runners/links", core.Authed, "links in the caller's readable areas of the pool project", s.handle(s.links))
+	r.HandleFunc("GET /v0/runners/links", core.Authed, "links in the caller's readable areas of the pool project; ?project= names the pool and is refused for any other", s.handle(s.links))
 	r.HandleFunc("DELETE /v0/runners/links/{installation}", core.Authed, "admin of the link's area", s.handle(s.unlink))
-	r.HandleFunc("GET /v0/runners/jobs", core.Authed, "jobs of links in the caller's readable areas of the pool project", s.handle(s.jobs))
+	r.HandleFunc("GET /v0/runners/jobs", core.Authed, "jobs of links in the caller's readable areas of the pool project; ?project= names the pool and is refused for any other", s.handle(s.jobs))
 	r.HandleFunc("GET /v0/runners/oauth", core.Public, "a single-use state minted by POST /v0/runners/links or GET /v0/runners/app/installed; answers a confirmation page, nothing scoped; without one, an install return (installation_id or setup_action) is GET /v0/runners/app/installed", getOnly(s.oauth))
 	r.HandleFunc("POST /v0/runners/oauth", core.Public, "a single-use state from the confirmation page (the signed-in person's yes); answers nothing scoped", s.confirm)
 	r.HandleFunc("POST /v0/runners/app", core.Authed, "owner of the runner pool project", s.handle(s.appStart))
@@ -390,10 +391,10 @@ func (s *Service) Routes(r *core.Router) {
 	r.HandleFunc("POST /v0/runners/job_grants/plan", core.Authed, "operators of the pool project who can read the token's project (the grants step: admin of the link's area); what POST /v0/runners/job_grants would do, changing nothing", s.handle(s.jobGrantPlan))
 	r.HandleFunc("GET /v0/runners/job_grants", core.Authed, "operators of the pool project; the job grant requests kept (waiting for the App's repository access, and how each ended)", s.handle(s.jobGrantWaits))
 	r.HandleFunc("DELETE /v0/runners/job_grants/{id}", core.Local, "local: the machine's owner, also owner of the pool project; cancels a waiting job grant request", s.handle(s.jobGrantCancel))
-	r.HandleFunc("GET /v0/runners/repos", core.Authed, "connected repositories of links in the caller's readable areas of the pool project", s.handle(s.repos))
+	r.HandleFunc("GET /v0/runners/repos", core.Authed, "connected repositories of links in the caller's readable areas of the pool project; ?project= names the pool and is refused for any other", s.handle(s.repos))
 	r.HandleFunc("PUT /v0/runners/capacity/{host}", core.Authed, "the named host's own machine (its node-bound token, a reader of the pool project) or the authority's owner on its socket; replaces the host's capacity report", s.handle(s.capacityPut))
 	r.HandleFunc("GET /v0/runners/capacity/{host}", core.Public, "none: a host's capacity report as it published it, for routers on cloud runners; nothing scoped", s.capacityGet)
-	r.HandleFunc("GET /v0/runners/setup", core.Local, "local: the machine's owner; the broker's config and listener (secret references only, never values)", s.handle(s.setupStatus))
+	r.HandleFunc("GET /v0/runners/setup", core.Local, "local: the machine's owner; the broker's config and listener (secret references only, never values); ?project= names the pool and is refused for any other", s.handle(s.setupStatus))
 }
 
 // getOnly refuses HEAD on a page that consumes a one-time state (a link

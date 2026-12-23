@@ -309,6 +309,8 @@ a `program` file naming `potluck` (unless it holds nothing but the files of a `p
 first started, or nothing), and your own home folder. It does not remove files it did not make: a file such as
 `potluck-mine` beside the programs stays, and a symbolic link to `potluck` is removed without touching where it
 leads (it takes the programs from the folder of the `potluck` on your PATH when that is the one running). `potluck softnet uninstall` removes only the managed Softnet.
+While another program built on Potluck has a daemon on this Mac, running or stopped ([daemon.md](daemon.md)), it keeps
+what that daemon uses: the drivers beside that program, the managed Softnet and the host override file, and says so.
 
 ### What is left, and how to remove it
 

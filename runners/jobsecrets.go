@@ -996,7 +996,9 @@ func (s *Service) unguardedTaker(ctx context.Context, d delivery, owner int64) {
 	s.recordBounce(ctx, d.Installation.ID, d.Repo.FullName, d.Job.ID, d.Job.RunID, d.Job.RunAttempt,
 		"it took the runner of job "+itoa(owner)+", whose box is not guarded to any run and cannot hold it for its secrets: its box was released, ending it there before it could be served")
 	if carrier == owner {
-		s.reserveOwner(ctx, owner, d.Job.ID, runner, true)
+		if err := s.reserveOwner(ctx, owner, d.Job.ID, runner, true); err != nil {
+			s.logf("runners: %v; tried again when job %d ends", err, d.Job.ID)
+		}
 	} else if err := s.finishAs(context.WithoutCancel(ctx), carrier, jobTaken); err != nil {
 		s.logf("runners: ALERT: job %d: releasing its unguarded box: %v; it runs there until its box ends", d.Job.ID, err)
 	}
@@ -1011,7 +1013,9 @@ func (s *Service) unguardedTaker(ctx context.Context, d delivery, owner int64) {
 // whose runner is gone, is served again now.
 func (s *Service) bounce(ctx context.Context, d delivery, owner int64, why string) {
 	s.recordBounce(ctx, d.Installation.ID, d.Repo.FullName, d.Job.ID, d.Job.RunID, d.Job.RunAttempt, guardedBounceWhy(owner, why))
-	s.reserveOwner(ctx, owner, d.Job.ID, d.Job.RunnerName, true)
+	if err := s.reserveOwner(ctx, owner, d.Job.ID, d.Job.RunnerName, true); err != nil {
+		s.logf("runners: %v; tried again when job %d ends", err, d.Job.ID)
+	}
 }
 
 // recordBounce is bounce's record (INSERT OR IGNORE: redeliveries, and the
@@ -1041,15 +1045,20 @@ func guardedBounceWhy(owner int64, why string) string {
 // while owner's row still has that runner and no other job on it. admitted:
 // the broker would serve taker (started decided it, or a job grant names
 // it), so it uses up none of owner's serves.
-func (s *Service) reserveOwner(ctx context.Context, owner, taker int64, runner string, admitted bool) {
+//
+// A release not done (finishAs: the link not read, the broker unable to act
+// for it, the host or GitHub not answering) is errOwnerKept: owner keeps its
+// row and box, and the caller tries again (a completion's delivery, the
+// sweep). On an in_progress (bounce, unguardedTaker) the taker's completion
+// tries again.
+func (s *Service) reserveOwner(ctx context.Context, owner, taker int64, runner string, admitted bool) error {
 	ctx = context.WithoutCancel(ctx)
 	o, err := s.job(ctx, owner)
 	if err != nil || o.state != jobServing || o.runner != runner || (o.runs != 0 && o.runs != taker) {
-		return
+		return nil
 	}
 	if err := s.finishAs(ctx, owner, jobTaken); err != nil {
-		s.logf("runners: job %d: releasing its box, whose runner job %d took: %v", owner, taker, err)
-		return
+		return fmt.Errorf("%w: job %d, whose runner job %d took: %w", errOwnerKept, owner, taker, err)
 	}
 	why := clip("its runner " + runner + " was taken by job " + itoa(taker) + " of another run, stopped there: box released, served again")
 	if admitted {
@@ -1060,7 +1069,12 @@ func (s *Service) reserveOwner(ctx context.Context, owner, taker int64, runner s
 	if err := s.requeue(ctx, owner, runner); err != nil {
 		s.logf("runners: job %d: queueing it again: %v", owner, err)
 	}
+	return nil
 }
+
+// errOwnerKept: reserveOwner did not release the box of the job whose runner
+// was taken, so that job is not served again yet.
+var errOwnerKept = errors.New("runners: the box of a job whose runner was taken is not released yet")
 
 // endedOnGuardedBox is GitHub saying job (of run, attempt) completed on
 // runner: if that runner is of another job's box guarded to another run, not
@@ -1072,7 +1086,8 @@ func (s *Service) reserveOwner(ctx context.Context, owner, taker int64, runner s
 // guard's too: it ran there without them (unguardedTaker; with no such row,
 // a job never served, only the in_progress route catches it). A box guarded
 // to job's own run (a swap within the run), or to no run for a job no grant
-// names, is not.
+// names, is not. The owner of that runner is served again (reserveOwner);
+// its box not released is errOwnerKept, for the caller to apply this again.
 func (s *Service) endedOnGuardedBox(ctx context.Context, installation int64, repo string, job, run int64, attempt int, runner, conclusion string) error {
 	minted, _, ok := s.parseRunner(runner) // the job it was minted for
 	if !ok || run == 0 {
@@ -1119,16 +1134,21 @@ func (s *Service) endedOnGuardedBox(ctx context.Context, installation int64, rep
 		if !named {
 			return nil
 		}
+		// Owner first: once job is recorded lost this case no longer
+		// applies, so a release that fails returns before the record, and
+		// the retry asks again.
+		if err := s.reserveOwner(ctx, owner, job, runner, true); err != nil {
+			return err
+		}
 		if s.recordBounce(ctx, installation, repo, job, run, attempt, unguardedWhy) {
 			s.logf("runners: ALERT: job %d of %s, which a job grant names, ran on the runner %s of job %d, whose box is not guarded to any run and could not hold it for its secrets: it is re-run on a box of its own",
 				job, repo, runner, owner)
 		}
-		granted = 1
+		return nil
 	default:
 		return nil
 	}
-	s.reserveOwner(ctx, owner, job, runner, granted > 0)
-	return nil
+	return s.reserveOwner(ctx, owner, job, runner, granted > 0)
 }
 
 // grantLimit bounds grantNamesNow's GitHub reads.

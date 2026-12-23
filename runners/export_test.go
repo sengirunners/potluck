@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -394,6 +396,15 @@ func (s *Service) SettleTry(ctx context.Context, delivery string, attempts, fail
 func (s *Service) RefusedBy(target string, retry time.Duration) { s.refusedBy(target, "no", retry) }
 func (s *Service) Cooling(target string) bool                   { return s.cooling()[target] != "" }
 
+// Reserves is how many of job's serves were used up (maxServes counts them).
+func (s *Service) Reserves(ctx context.Context, job int64) int {
+	j, err := s.job(ctx, job)
+	if err != nil {
+		return -1
+	}
+	return j.reserves
+}
+
 // SeedBounceReruns records that run of repo was re-run for bounces alone on
 // its attempts 1..n (runners_reruns).
 func (s *Service) SeedBounceReruns(ctx context.Context, repo string, run int64, n int) {
@@ -589,4 +600,63 @@ func WhenApplied(f func(delivery string)) (restore func()) {
 	old := applied
 	applied = f
 	return func() { applied = old }
+}
+
+// FailLinkReadsIn makes the first n reads of a link (s.link) made from
+// within the broker's function fn (its name, a method's without its
+// receiver) fail as the database failing; every other read is as before. It
+// returns the reads it failed so far and a restore.
+func FailLinkReadsIn(fn string, n int) (failed func() int, restore func()) {
+	return alterLinkReadsIn(fn, n, func(link, error) (link, error) {
+		return link{}, errors.New("database is locked (5) (SQLITE_BUSY)")
+	})
+}
+
+// UnsubscribedLinkReadsIn is FailLinkReadsIn with the link read but its
+// token one no subscription holds, as a link whose token was revoked: the
+// broker cannot act for the link on its boxes (poolSubject fails).
+func UnsubscribedLinkReadsIn(fn string, n int) (altered func() int, restore func()) {
+	return alterLinkReadsIn(fn, n, func(l link, err error) (link, error) {
+		l.tokenID = "no-such-token"
+		return l, err
+	})
+}
+
+// alterLinkReadsIn passes the first n link reads made from within fn
+// through alter.
+func alterLinkReadsIn(fn string, n int, alter func(link, error) (link, error)) (altered func() int, restore func()) {
+	old := readLink
+	var mu sync.Mutex
+	count := 0
+	readLink = func(ctx context.Context, db *sql.DB, installation int64) (link, error) {
+		pcs := make([]uintptr, 32)
+		frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+		for {
+			f, more := frames.Next()
+			if strings.HasSuffix(f.Function, "."+fn) {
+				mu.Lock()
+				hit := count < n
+				if hit {
+					count++
+				}
+				mu.Unlock()
+				if hit {
+					return alter(old(ctx, db, installation))
+				}
+				break
+			}
+			if !more {
+				break
+			}
+		}
+		return old(ctx, db, installation)
+	}
+	return func() int { mu.Lock(); defer mu.Unlock(); return count }, func() { readLink = old }
+}
+
+// EndRecorded is whether job's end is recorded (Job.Ended).
+func (s *Service) EndRecorded(ctx context.Context, job int64) bool {
+	var n int
+	err := s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_jobs WHERE job = ? AND ended_at != 0`, job).Scan(&n)
+	return err == nil && n == 1
 }

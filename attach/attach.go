@@ -99,7 +99,7 @@ func Choose(f Facts, probe ProbeFunc) (other *daemonrecord.Record, down bool, er
 		return nil, false, nil
 	}
 	live, downs, err := probe(func(r daemonrecord.Record) bool {
-		return r.Program != config.Program && r.Serves(wiring.ComputeModules...) && (f.HomeEnv == "" || daemonrecord.SameHome(r.Home, f.HomeEnv))
+		return othersCompute(r) && (f.HomeEnv == "" || daemonrecord.SameHome(r.Home, f.HomeEnv))
 	})
 	switch {
 	case err != nil && (f.HomeEnv != "" || f.OwnHome):
@@ -233,9 +233,28 @@ func Starting(ctx context.Context, v Vars, h Home) *daemonrecord.Record {
 	if fi, err := os.Stat(daemonrecord.Dir()); err != nil || !fi.IsDir() {
 		return nil
 	}
-	return waitLive(ctx, func(r daemonrecord.Record) bool {
-		return r.Program != config.Program && r.Serves(wiring.ComputeModules...)
-	})
+	return waitLive(ctx, othersCompute)
+}
+
+// othersCompute reports that r is a daemon of another program than potluck
+// that serves compute: one that could be the machine's Potluck daemon, and
+// that runs drivers.
+func othersCompute(r daemonrecord.Record) bool {
+	return r.Program != config.Program && r.Serves(wiring.ComputeModules...)
+}
+
+// Others is every daemon of another program that serves compute, running or
+// down while its program is still on this machine (daemonrecord.Probe),
+// whichever daemon Choose picks for this run: what is machine-wide or sits
+// beside such a program's binary (the drivers it runs and pins) is in use by
+// it, also while potluck's commands use a home of potluck's own. An error:
+// the records could not be read, so who uses those is not known.
+func Others(ctx context.Context) ([]daemonrecord.Record, error) {
+	live, down, err := daemonrecord.Probe(ctx, othersCompute)
+	if err != nil {
+		return nil, fmt.Errorf("read this machine's daemon records: %w", err)
+	}
+	return append(live, down...), nil
 }
 
 // Back waits up to StartWait for h.Down's daemon to run again on its home

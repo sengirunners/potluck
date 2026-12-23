@@ -146,7 +146,7 @@ func (s *Service) doctor(ctx context.Context, repo string, full bool) DoctorRepo
 		err = cl.CheckApp(ctx)
 	}
 	switch {
-	case isOff(err):
+	case IsOff(err):
 		out.set(1, "fail", "Your machine has no GitHub connection configured.", s.cmd("runners setup <pool>"))
 	case err != nil:
 		out.set(1, "warn", "unavailable: the configured GitHub connection could not be checked", "check GitHub connectivity and the configured App key; keep the existing App")

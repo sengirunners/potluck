@@ -210,7 +210,7 @@ func TestEndedTakersRowKeepsItsStopReasonWhenItsBoxGoesToTheJobOnIt(t *testing.T
 		c := f.jobs(t)[99193]
 		return f.svc.Undone(ctx) == 0 && c.State == "serving" && c.Runner == "potluck-a1-99192"
 	})
-	if b, want := f.jobs(t)[99192], "ended: over budget; not re-run"; b.State != "done" || b.Why != want {
+	if b, want := f.jobs(t)[99192], "stop requested: over budget; not re-run"; b.State != "done" || b.Why != want {
 		t.Errorf("B: %s, %q; want done, %q", b.State, b.Why, want)
 	}
 	if n := f.liveOn(t, "b"); n != 1 || slices.Contains(f.deleted(), "potluck-a1-99192") {

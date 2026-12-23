@@ -16,7 +16,6 @@ import (
 	"github.com/sengirunners/potluck/attach"
 	"github.com/sengirunners/potluck/hostsetup"
 	"github.com/sengirunners/potluck/kit/config"
-	"github.com/sengirunners/potluck/kit/daemonrecord"
 	"github.com/sengirunners/potluck/kit/release"
 	"github.com/sengirunners/potluck/kit/swap"
 )
@@ -40,29 +39,24 @@ func homeLeftover(home string) string {
 
 // ownBesideDown makes this run's home potluck's own (there or not) when the
 // machine's daemon is another program's and down (attach.Home.Down), or when
-// the rule refused because two or more are down (attach.Many): removing
-// potluck changes nothing of theirs, so only a running one refuses it
-// (notWhileAttached). It returns those daemons: the drivers beside their
-// binaries are theirs while they are down too, and stay
-// (withoutAttachedDrivers).
-func (a *app) ownBesideDown() ([]daemonrecord.Record, error) {
+// the rule refused because two or more are down (attach.Many): uninstall
+// takes nothing from such a daemon's home, so only a running one refuses it
+// (notWhileAttached). What else such a program uses (the drivers beside its
+// binary, the managed Softnet, the host override file) uninstall keeps
+// whatever home it takes, for every other program's daemon, running or down
+// (attach.Others, planUninstall).
+func (a *app) ownBesideDown() error {
 	if !a.own || os.Getenv(EnvHome) != "" {
-		return nil, nil
+		return nil
 	}
 	h, err := a.home()
 	var many *attach.Many
-	var down []daemonrecord.Record
-	switch {
-	case err == nil && h.Down != nil:
-		down = []daemonrecord.Record{*h.Down}
-	case errors.As(err, &many) && many.Down:
-		down = many.Daemons
-	default:
-		return nil, nil
+	if !(err == nil && h.Down != nil) && !(errors.As(err, &many) && many.Down) {
+		return nil
 	}
 	own, err := config.HomeDir()
 	if err != nil {
-		return nil, err
+		return err
 	}
 	cfg, err := config.LoadClientFrom(own)
 	oh := daemonHome{Cfg: cfg, Existed: isDir(own)}
@@ -70,7 +64,7 @@ func (a *app) ownBesideDown() ([]daemonrecord.Record, error) {
 		oh.Owner = o
 	}
 	a.homeV, a.homeErr = oh, err
-	return down, err
+	return err
 }
 
 // ownLeftover makes this run's home potluck's own when a removal of that was

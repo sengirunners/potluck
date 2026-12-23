@@ -20,6 +20,9 @@ import (
 	"github.com/sengirunners/potluck/boxproc"
 )
 
+// errTimedOut is the cause of an exec's cancel when its timeout_s passed.
+var errTimedOut = errors.New("timeout_s passed")
+
 // exec runs one command in a ready box: literal argv, the box's directory as
 // HOME and (unless cwd says otherwise) as its working directory, or the box's
 // checkout when it has one. Output is capped; a timeout is exit 124.
@@ -101,12 +104,11 @@ func (d *drv) exec(req request) (any, error) {
 	if left := time.Until(r.Deadline); time.Duration(a.Timeout)*time.Second > left {
 		a.Timeout = max(1, int(left/time.Second))
 	}
-	timeout := time.Duration(a.Timeout) * time.Second
-	if d.is("box-no-timeout") {
-		timeout = time.Hour
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
+	// Cancelled with errTimedOut once timeout_s has run from the command's
+	// start (below).
+	ctx, cancel := context.WithCancelCause(context.Background())
+	defer cancel(nil)
+	timedOut := func() bool { return errors.Is(context.Cause(ctx), errTimedOut) }
 	argv = d.ownTmp(r, argv) // hosttmp.go
 	if d.is("box-serve-stops") {
 		argv = d.serveStops(argv) // servestops.go
@@ -137,7 +139,7 @@ func (d *drv) exec(req request) (any, error) {
 		}
 		if !d.is("secrets-left") {
 			defer func() {
-				if !d.is("secrets-left-on-timeout") || ctx.Err() == nil {
+				if !d.is("secrets-left-on-timeout") || !timedOut() {
 					_ = os.RemoveAll(dir) // before the answer, also after a timeout
 				}
 			}()
@@ -167,10 +169,36 @@ func (d *drv) exec(req request) (any, error) {
 	if d.is("box-serve-late") && slices.Contains(argv, "serve") { // a listener that starts after the scan
 		time.Sleep(20 * time.Second)
 	}
+	// Config exec_setup_ms stands in for a loaded host: the setup before a
+	// command whose timeout is shorter than that (fence, shelf, secrets) takes
+	// that long.
+	if slow := time.Duration(atoi(d.cfg["exec_setup_ms"])) * time.Millisecond; slow > time.Duration(a.Timeout)*time.Second {
+		time.Sleep(slow)
+	}
 	stdout := &capWriter{max: limit, tail: d.is("box-cap-tail")}
 	stderr := &capWriter{max: errLimit}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
+	// timeout_s runs from the command's start, not from the setup above: on a
+	// loaded host that alone can outlast a 1 s timeout_s. It is cut to the
+	// box's deadline as it stands now, and gives the command at least 1 s.
+	timeout := time.Duration(a.Timeout) * time.Second
+	if left := time.Until(r.Deadline); timeout > left {
+		timeout = max(time.Second, left)
+	}
+	if d.is("box-no-timeout") {
+		timeout = time.Hour
+	}
+	timer := time.AfterFunc(timeout, func() { cancel(errTimedOut) })
+	defer timer.Stop()
+	// Config exec_start_ms stands in for a slow guest: a command whose timeout
+	// is shorter than that is cut off before it starts.
+	if late := time.Duration(atoi(d.cfg["exec_start_ms"])) * time.Millisecond; late > timeout {
+		time.Sleep(late)
+	}
 	if err := cmd.Start(); err != nil {
+		if timedOut() { // the timeout passed before the command could start
+			return map[string]any{"exit": 124, "stdout": "", "stderr": "", "truncated": false, "timed_out": true, "timeout_s": a.Timeout}, nil
+		}
 		return map[string]any{"exit": 127, "stdout": "", "stderr": err.Error(), "truncated": false}, nil
 	}
 	// end kills what is still running in the box: it finds each exec here.
@@ -181,8 +209,8 @@ func (d *drv) exec(req request) (any, error) {
 	_ = cmd.Wait()
 	_ = os.Remove(mark)
 	code := cmd.ProcessState.ExitCode()
-	timedOut := errors.Is(ctx.Err(), context.DeadlineExceeded)
-	if timedOut {
+	stopped := timedOut()
+	if stopped {
 		code = 124
 	}
 	enc := a.Enc
@@ -194,7 +222,7 @@ func (d *drv) exec(req request) (any, error) {
 	if enc != "" {
 		res["encoding"] = enc
 	}
-	if timedOut { // the protocol's optional fact: stopped at timeout_s, not its own 124
+	if stopped { // the protocol's optional fact: stopped at timeout_s, not its own 124
 		res["timed_out"], res["timeout_s"] = true, a.Timeout
 	}
 	return res, nil

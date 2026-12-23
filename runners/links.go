@@ -39,9 +39,14 @@ type link struct {
 }
 
 func (s *Service) link(ctx context.Context, installation int64) (link, error) {
+	return readLink(ctx, s.db(), installation)
+}
+
+// readLink reads installation's link from db (a test replaces it).
+var readLink = func(ctx context.Context, db *sql.DB, installation int64) (link, error) {
 	var l link
 	var created int64
-	err := s.db().QueryRowContext(ctx, `SELECT installation, account, account_type, project, area, linked_by, token_id, created
+	err := db.QueryRowContext(ctx, `SELECT installation, account, account_type, project, area, linked_by, token_id, created
 		FROM runners_links WHERE installation = ?`, installation).Scan(&l.Installation, &l.Account, &l.AccountType, &l.project,
 		&l.Area, &l.LinkedBy, &l.tokenID, &created)
 	l.Created = time.Unix(created, 0).UTC().Format(time.RFC3339)
@@ -352,7 +357,7 @@ func (s *Service) doLink(ctx context.Context, p pending) (link, error) {
 // links is GET /v0/runners/links: the caller's readable areas only.
 func (s *Service) links(r *http.Request) (any, error) {
 	ctx := r.Context()
-	p, err := s.readablePool(r)
+	p, err := s.readPool(r, s.readablePool)
 	if err != nil {
 		return nil, err
 	}
@@ -377,7 +382,7 @@ func (s *Service) links(r *http.Request) (any, error) {
 			out = append(out, l.Link)
 		}
 	}
-	return map[string]any{"links": out}, nil
+	return poolAnswer(r, p, "links", out), nil
 }
 
 // unlink is DELETE /v0/runners/links/{installation}.

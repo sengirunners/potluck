@@ -300,7 +300,7 @@ func (s *Service) disallow(r *http.Request) (any, error) {
 // caller's readable areas of the pool project.
 func (s *Service) repos(r *http.Request) (any, error) {
 	ctx := r.Context()
-	p, err := s.pool()
+	p, err := s.readPool(r, func(*http.Request) (api.ProjectRef, error) { return s.pool() })
 	if err != nil {
 		return nil, err
 	}
@@ -319,7 +319,7 @@ func (s *Service) repos(r *http.Request) (any, error) {
 		}
 		out = append(out, v)
 	}
-	return map[string]any{"repos": out}, rows.Err()
+	return poolAnswer(r, p, "repos", out), rows.Err()
 }
 
 const repoCols = `r.repo, r.installation, r.public, r.by, r.created, r.visibility, r.approval, r.approval_err, r.checked`

@@ -25,7 +25,7 @@ func (s *Service) cmd(words string) string {
 const offMessage = "the runner broker is not set up on this machine"
 
 // errOff is the broker not being set up. It is returned through off, which
-// adds the hint (it names a command), so test it with isOff.
+// adds the hint (it names a command), so test it with IsOff.
 var errOff = api.Errorf(api.CodeUnavailable, "%s", offMessage)
 
 // off is errOff with the command that sets the broker up.
@@ -33,8 +33,8 @@ func (s *Service) off() error {
 	return errOff.WithHint(s.cmd("runners setup <pool>") + " on the pool's machine (SPEC 20 \"GitHub runner broker\")")
 }
 
-// isOff reports whether err is errOff, with or without its hint.
-func isOff(err error) bool {
+// IsOff reports whether err is errOff, with or without its hint.
+func IsOff(err error) bool {
 	var e *api.Error
 	return errors.As(err, &e) && e.Code == errOff.Code && e.Message == errOff.Message
 }

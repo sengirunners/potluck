@@ -1298,10 +1298,22 @@ func (s *Service) jobEnded(ctx context.Context, id int64, ranOn string) error {
 // taken: ranOn, the runner GitHub said j ran on, tells the two apart, and GitHub
 // is asked when it has not said (""). One GitHub does not say whose is (errRunnerUnknown) keeps its box,
 // and is asked about again soon: a waiting job may need that box.
+//
+// A job GitHub says ran on its own runner is not taken, whatever a delete
+// would answer: a runner runs one job, so none is on it now. No link is no
+// runner to delete (the box going stops it); a link not read (the database
+// failing) is an error before the delete: finishAs, reading it a moment
+// later, would release the box first.
 func (s *Service) runnerTaken(ctx context.Context, j job, ranOn string) (bool, error) {
-	l, err := s.link(ctx, j.installation)
-	if err != nil {
+	if ranOn != "" && ranOn == j.runner {
 		return false, nil
+	}
+	l, err := s.link(ctx, j.installation)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return true, err
 	}
 	derr := s.deleteRunner(ctx, l, j)
 	if derr == nil {
@@ -1355,7 +1367,20 @@ func (s *Service) finish(ctx context.Context, id int64) error { return s.finishA
 // lane, may record its box's handle between the read and the end (the job
 // ended, or its runner was taken, while the box started), and that box would
 // be no one's until its lease ran out. Then the newer handle is released too.
+//
+// Only a handle of the serve it first read (its mint, mints): another finish
+// of the same job (the sweep and a completion ending one carrier at once) may
+// end it while this one waits on GitHub, and the job be served again, with a
+// new runner and box, before this one reads it again. That serve is not this
+// one's to end.
+//
+// The box goes before the row ends: a link not read (the database failing)
+// or one the broker cannot act for (poolSubject) is a release not done, and
+// the row is kept, for its caller to try again, until the box has gone a
+// whole lease unrenewed (leaseLapsed). Only no link at all ends the row with
+// the box left to its lease: nothing here can release it.
 func (s *Service) finishAs(ctx context.Context, id int64, end string) error {
+	mint := -1
 	for {
 		j, err := s.job(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {
@@ -1364,21 +1389,27 @@ func (s *Service) finishAs(ctx context.Context, id int64, end string) error {
 		if err != nil || j.state != jobServing {
 			return err
 		}
+		if mint >= 0 && j.mints != mint {
+			return nil // served again meanwhile: ended already
+		}
+		mint = j.mints
 		released := false // its box is gone: its runner can run nothing more
 		l, err := s.link(ctx, j.installation)
-		if err == nil && j.handle != "" {
-			if sub, svc, perr := s.poolSubject(ctx, l); perr == nil {
-				if _, rerr := svc.Release(ctx, sub, l.project, j.target, handleID(j.handle)); rerr != nil && !api.IsCode(rerr, api.CodeNotFound) {
-					if !s.leaseLapsed(j) {
-						return rerr
-					}
-					s.logf("runners: job %d: its box on %s was not renewed for its whole lease and the host did not answer the release (%s): row ended",
-						id, j.target, oneLine(rerr.Error()))
-				}
-				released = true
-			}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			return err // not read is not none: tried again, the box kept meanwhile
 		}
-		if err == nil {
+		linked := err == nil
+		if linked && j.handle != "" {
+			if rerr := s.releaseBox(ctx, l, j); rerr != nil {
+				if !s.leaseLapsed(j) {
+					return rerr
+				}
+				s.logf("runners: job %d: its box on %s was not renewed for its whole lease and was not released (%s): row ended",
+					id, j.target, oneLine(rerr.Error()))
+			}
+			released = true
+		}
+		if linked {
 			derr := s.deleteRunner(ctx, l, j)
 			if released && ghapp.RunnerBusy(derr) {
 				// The job on it went with the box; GitHub lists the runner
@@ -1390,8 +1421,8 @@ func (s *Service) finishAs(ctx context.Context, id int64, end string) error {
 				return derr
 			}
 		}
-		res, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET state = ?, updated = ? WHERE job = ? AND state = ? AND handle = ?`,
-			end, s.now().Unix(), id, jobServing, j.handle)
+		res, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET state = ?, updated = ? WHERE job = ? AND state = ? AND handle = ? AND mints = ?`,
+			end, s.now().Unix(), id, jobServing, j.handle, mint)
 		if err != nil {
 			return err
 		}
@@ -1496,11 +1527,20 @@ func (s *Service) Sweep(ctx context.Context) {
 			// there, or ran there without the secrets a grant names it for. That
 			// job is the one that took j's runner, or j itself on another job's
 			// runner. GitHub not answering: not recorded (githubEnded below ends
-			// the record, so no later sweep asks again).
+			// the record, so no later sweep asks again). The box of the job
+			// whose runner was taken not released (errOwnerKept): the record is
+			// kept and the next sweep tries again, else that job would wait
+			// for its box to end before it is served again.
+			var guardErr error
 			if on != id {
-				_ = s.endedOnGuardedBox(ctx, j.installation, j.repo, on, gj.RunID, gj.RunAttempt, j.runner, gj.Conclusion)
+				guardErr = s.endedOnGuardedBox(ctx, j.installation, j.repo, on, gj.RunID, gj.RunAttempt, j.runner, gj.Conclusion)
 			} else if gj.RunnerName != j.runner {
-				_ = s.endedOnGuardedBox(ctx, j.installation, j.repo, on, gj.RunID, gj.RunAttempt, gj.RunnerName, gj.Conclusion)
+				guardErr = s.endedOnGuardedBox(ctx, j.installation, j.repo, on, gj.RunID, gj.RunAttempt, gj.RunnerName, gj.Conclusion)
+			}
+			if errors.Is(guardErr, errOwnerKept) {
+				s.logf("runners: job %d completed on another job's runner: %v; tried again next sweep", on, guardErr)
+				_ = s.recordEnd(ctx, on, gj.Conclusion)
+				continue
 			}
 			_ = s.githubEnded(ctx, on, gj.Conclusion, gj.RunnerName)
 		case j.handle != "":
@@ -1882,7 +1922,7 @@ type JobView struct {
 // most 500) of links in the caller's readable areas, newest first.
 func (s *Service) jobs(r *http.Request) (any, error) {
 	ctx := r.Context()
-	p, err := s.readablePool(r)
+	p, err := s.readPool(r, s.readablePool)
 	if err != nil {
 		return nil, err
 	}
@@ -1918,5 +1958,5 @@ func (s *Service) jobs(r *http.Request) (any, error) {
 		v.Created, v.Updated = time.Unix(created, 0).UTC().Format(time.RFC3339), time.Unix(updated, 0).UTC().Format(time.RFC3339)
 		out = append(out, v)
 	}
-	return map[string]any{"jobs": out}, rows.Err()
+	return poolAnswer(r, p, "jobs", out), rows.Err()
 }

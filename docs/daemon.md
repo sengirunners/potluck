@@ -67,8 +67,9 @@ forgets potluck's own record when it removes the home. The code is `kit/daemonre
    a command and of `potluck status` also names a potluck daemon still running on the own home that was passed over,
    with `potluck daemon stop`. Two or
    more down: as in 4. `potluck uninstall` goes on as on a machine with no other program, on potluck's own home (one
-   that holds nothing goes), also with two or more down; it leaves the drivers beside a down program's binary, which
-   that program runs and pins.
+   that holds nothing goes), also with two or more down. Whichever home it takes, it leaves the drivers beside the
+   binary of every other program whose daemon runs or is down, which that program runs and pins, and, while there is
+   such a program, the managed Softnet and the host override file, which every Potluck daemon on the Mac uses.
 6. Else potluck's own home, made on first use. Where a daemon built on Potluck has run before (the records
    directory exists), the command that would make that home, and `potluck daemon`, first wait up to 3 seconds for a
    daemon of another program to appear: one starting for the first time, or one built on a Potluck that removed its
@@ -1761,6 +1762,13 @@ An installation of the App serves a pool area only once linked.
 - The link mints identity `zm-runners` a `member` token capped to the pool project and that area (only its id is
   kept, never its secret). Boxes are acquired as that token's subject through the run-target routes' own checks
   (`core.Deps.RunTargets`), so they are that area's, and its budget and ledger apply.
+- `?project=<pool>[/<area>]` on `GET /v0/runners/jobs`, `links` and `repos` names the pool to read (`potluck runners
+  jobs`, `ls` and `repos` send it for `--pool`, and only for that flag). A member's machine sends the read to the machine that
+  runs the pool. The answer then carries `pool`, its slug, or is refused: `not_found` for a pool with no broker there,
+  `forbidden` for a caller who reads only areas no account is linked to. An area in the name does not narrow the rows.
+  Without `project` a machine answers for its own broker, whatever the project header or directory. The CLI shows no
+  rows from an answer without `pool` (a daemon too old to know the name). `GET /v0/runners/setup` takes it too, and is
+  never sent on: a pool's settings are read on its own machine.
 - `GET /v0/runners/links` lists links in the caller's areas. `DELETE /v0/runners/links/{installation}` (admin)
   unlinks and revokes the token. An installation deleted on GitHub unlinks too.
 - CLI: `potluck runners link [<installation-id>] [--area]`, `potluck runners unlink <installation-id>`,

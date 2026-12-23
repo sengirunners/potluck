@@ -198,6 +198,12 @@ func TestGoodDrivers(t *testing.T) {
 		// A loaded host: the run starts with too little of its short ttl left to be seen alive.
 		{name: "run that starts near its deadline", kind: "run", edit: func(o *Options) { o.Config["start_late_ms"] = "1800"; o.Only = []string{"expiry"} },
 			wantRan: []string{"alive before its deadline", "a short ttl ends the resource with no release and no call to the driver"}},
+		// A loaded host: an exec's setup takes longer than its 1 s timeout_s.
+		{name: "box whose exec setup is slow", kind: "box", edit: func(o *Options) { o.Config["exec_setup_ms"] = "1500"; o.Only = []string{"lifecycle", "expiry"} },
+			wantRan: []string{"exec past timeout_s answers exit 124 in time and ends what the command started", "a timed-out command's secrets are gone", "alive before its deadline"}},
+		// A slow guest: a command with a 1 s timeout_s is cut off before it starts.
+		{name: "box whose commands start late", kind: "box", edit: func(o *Options) { o.Config["exec_start_ms"] = "1500"; o.Only = []string{"lifecycle"} },
+			wantRan: []string{"exec past timeout_s answers exit 124 in time and ends what the command started", "a timed-out command's secrets are gone"}},
 		{name: "box with warm boxes", kind: "box", edit: func(o *Options) { o.Config["warm"] = "1"; o.Only = []string{"warm", "lifecycle"} }},
 		{name: "box with a shelf", kind: "box", edit: func(o *Options) { o.Config["shelf"] = "1"; o.Only = []string{"shelf", "lifecycle"} }},
 		{name: "box with warm boxes and a shelf", kind: "box", edit: func(o *Options) {

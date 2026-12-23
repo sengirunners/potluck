@@ -256,6 +256,11 @@ func (s *Service) setup(r *http.Request) (any, error) {
 
 // setupStatus is GET /v0/runners/setup (local).
 func (s *Service) setupStatus(r *http.Request) (any, error) {
+	if poolNamed(r) != "" { // before s.mu: it reads the config itself
+		if _, err := s.namedPool(r); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.status(), nil

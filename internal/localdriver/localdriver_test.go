@@ -25,7 +25,10 @@ const flagDriver = "-zm-run-local-driver"
 func TestMain(m *testing.M) {
 	switch {
 	case len(os.Args) == 3 && os.Args[1] == flagSupervise:
-		os.Exit(supervise(os.Args[2]))
+		waitWhileHeld(os.Args[2])
+		code := supervise(os.Args[2])
+		_ = os.WriteFile(filepath.Join(filepath.Dir(os.Args[2]), fmt.Sprintf("exited-%d", os.Getpid())), nil, 0o600)
+		os.Exit(code)
 	case len(os.Args) == 2 && os.Args[1] == flagDriver:
 		os.Args = os.Args[:1]
 		os.Exit(Main())
@@ -372,12 +375,191 @@ func TestRefusalRepeats(t *testing.T) {
 // record a repeat of the same request takes over and starts.
 func TestRepeatTakesOverAStrandedPrepare(t *testing.T) {
 	f := newFixture(t, "#!/bin/sh\nexit 5\n")
-	first := result(t, f.acquire(t, "s1", nil))
-	h := first["handle"].(string)
+	h := f.strand(t, "s1")
+	again := result(t, f.acquire(t, "s1", nil))
+	if again["handle"] != h {
+		t.Fatalf("a new handle %v for the same request", again["handle"])
+	}
+	if st := waitEnd(t, f, h); st["state"] != "ended" || st["exit"] != float64(5) {
+		t.Fatalf("status %v", st)
+	}
+}
+
+// A repeat that finds a stranded record's prep.lock or sup.lock held for a
+// moment (a preparer or supervisor on its way out) takes the run over once
+// the lock is free, well inside its wait, instead of refusing at the end.
+func TestRepeatTakesOverOnceTheLockIsFree(t *testing.T) {
+	for _, lock := range []string{"prep.lock", "sup.lock"} {
+		t.Run(lock, func(t *testing.T) {
+			f := newFixture(t, "#!/bin/sh\nexit 5\n")
+			h := f.strand(t, "s1")
+			r, _ := load(f.recordPath(h))
+			l := hold(filepath.Join(runDir(r), lock))
+			if l == nil {
+				t.Fatalf("%s is held", lock)
+			}
+			released := make(chan struct{})
+			go func() { // after the repeat has looked at the record and found the lock held
+				defer close(released)
+				time.Sleep(time.Second)
+				l.Close()
+			}()
+			began := time.Now()
+			ans := f.acquire(t, "s1", nil)
+			<-released
+			again := result(t, ans)
+			if again["handle"] != h {
+				t.Fatalf("a new handle %v for the same request", again["handle"])
+			}
+			if took := time.Since(began); took > startWait {
+				t.Fatalf("the repeat took %s", took)
+			}
+			if st := waitEnd(t, f, h); st["state"] != "ended" || st["exit"] != float64(5) {
+				t.Fatalf("status %v", st)
+			}
+		})
+	}
+}
+
+// holdSupervisor is a file in a binding's directory: while it is there, a
+// supervisor started for that binding waits before it takes any lock (after
+// it names itself in heldSupervisor), as a slow start of the process would.
+// The test supervisor writes exited-<pid> there when supervise returns.
+const (
+	holdSupervisor = "hold-supervisor"
+	heldSupervisor = "held-supervisor"
+)
+
+func waitWhileHeld(recordPath string) {
+	dir := filepath.Dir(recordPath)
+	if _, err := os.Stat(filepath.Join(dir, holdSupervisor)); err != nil {
+		return
+	}
+	tmp := filepath.Join(dir, heldSupervisor+".tmp")
+	if os.WriteFile(tmp, []byte(fmt.Sprint(os.Getpid())), 0o600) != nil || os.Rename(tmp, filepath.Join(dir, heldSupervisor)) != nil {
+		return
+	}
+	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(10 * time.Millisecond) {
+		if _, err := os.Stat(filepath.Join(dir, holdSupervisor)); err != nil {
+			return
+		}
+	}
+}
+
+// An acquire killed while its supervisor is still starting (it does not yet
+// hold sup.lock) leaves the run to a repeat: that supervisor, finding its
+// acquire gone, never runs the script in the checkout the repeat now makes.
+func TestRepeatTakesOverFromASupervisorStillStarting(t *testing.T) {
+	f := newFixture(t, "#!/bin/sh\nsleep 1\nexit 5\n")
+	bind := filepath.Join(f.state, "bindings", "home")
+	if err := os.MkdirAll(bind, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	holdFile := filepath.Join(bind, holdSupervisor)
+	if err := os.WriteFile(holdFile, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(holdFile) })
+	args := map[string]any{"request_id": "w1", "actor": "a", "ref": "main", "commit": f.repo.Commit, "script": "probe.sh"}
+	start := func() (*exec.Cmd, *strings.Builder) {
+		in, _ := json.Marshal(map[string]any{"zm": "zm/v0", "verb": "acquire", "id": "", "config": f.cfg, "args": args})
+		cmd := exec.Command(f.driver)
+		cmd.Stdin = strings.NewReader(string(in))
+		out := &strings.Builder{}
+		cmd.Stdout = out
+		cmd.Env = allowedEnv()
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		return cmd, out
+	}
+	waitFor := func(what string, ok func() bool) {
+		t.Helper()
+		for end := time.Now().Add(10 * time.Second); !ok(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(end) {
+				t.Fatalf("waited 10s for %s", what)
+			}
+		}
+	}
+
+	// The first acquire is killed (the daemon's time limit) while its
+	// supervisor is held before it takes sup.lock.
+	first, _ := start()
+	var old int
+	waitFor("the first supervisor", func() bool {
+		b, err := os.ReadFile(filepath.Join(bind, heldSupervisor))
+		if err == nil {
+			_, _ = fmt.Sscan(string(b), &old)
+		}
+		return old > 0
+	})
+	_ = syscall.Kill(-first.Process.Pid, syscall.SIGKILL)
+	_ = first.Wait()
+	ps, _ := filepath.Glob(filepath.Join(bind, "h-*.json"))
+	if len(ps) != 1 {
+		t.Fatalf("records %v", ps)
+	}
+	r, err := load(ps[0])
+	if err != nil || r.State != "starting" || r.Supervisor != 0 {
+		t.Fatalf("record %+v %v", r, err)
+	}
+
+	// The repeat takes the run over and waits for the mirror; the held
+	// supervisor goes on meanwhile, before the repeat makes its checkout.
+	mirror := hold(r.Mirror + ".lock")
+	if mirror == nil {
+		t.Fatal("the mirror is locked")
+	}
+	defer mirror.Close()
+	again, out := start()
+	waitFor("the repeat to take the run over", func() bool { return prepAlive(r) })
+	if err := os.Remove(holdFile); err != nil {
+		t.Fatal(err)
+	}
+	waitFor("the first supervisor to exit or name itself", func() bool {
+		if _, err := os.Stat(filepath.Join(bind, fmt.Sprintf("exited-%d", old))); err == nil {
+			return true
+		}
+		cur, err := load(ps[0])
+		return err == nil && cur.Supervisor == old
+	})
+	mirror.Close()
+	if err := again.Wait(); err != nil {
+		t.Fatalf("repeat: %v", err)
+	}
+	var ans map[string]any
+	if err := json.Unmarshal([]byte(out.String()), &ans); err != nil {
+		t.Fatalf("repeat: %v: %s", err, out)
+	}
+	h := result(t, ans)["handle"].(string)
+	if h != r.Handle {
+		t.Fatalf("a new handle %v for the same request", h)
+	}
+	if st := waitEnd(t, f, h); st["state"] != "ended" || st["exit"] != float64(5) {
+		t.Fatalf("status %v", st)
+	}
+	if cur, _ := load(ps[0]); cur.Supervisor == old {
+		t.Fatalf("the first acquire's supervisor ran the run")
+	}
+}
+
+// strand runs request key to its end, then makes its record look as if its
+// acquire was killed mid checkout: no supervisor, nobody holding prep.lock,
+// a half-made checkout left behind, and git's record of it still locked
+// "initializing" as a killed add leaves it. It answers the handle.
+func (f fixture) strand(t *testing.T, key string) string {
+	t.Helper()
+	h := result(t, f.acquire(t, key, nil))["handle"].(string)
 	waitEnd(t, f, h)
-	// Make it look as if its acquire was killed mid checkout: no supervisor,
-	// nobody holding prep.lock, and a half-made checkout left behind.
 	r, _ := load(f.recordPath(h))
+	// The verdict comes before the supervisor removes git's record of the
+	// checkout; it holds sup.lock until it has.
+	for end := time.Now().Add(10 * time.Second); supAlive(r); time.Sleep(20 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the supervisor did not exit")
+		}
+	}
 	r.State, r.Supervisor, r.PID, r.Exit, r.Ended = "starting", 0, 0, nil, time.Time{}
 	if err := save(f.recordPath(h), r); err != nil {
 		t.Fatal(err)
@@ -388,7 +570,6 @@ func TestRepeatTakesOverAStrandedPrepare(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(r.Checkout, "half"), []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	// and git's record of it, still locked "initializing" as a killed add leaves it
 	wt := filepath.Join(r.Mirror, "worktrees", "checkout-killed")
 	for name, body := range map[string]string{"gitdir": filepath.Join(r.Checkout, ".git") + "\n", "locked": "initializing\n",
 		"commondir": "../..\n", "HEAD": r.Commit + "\n"} {
@@ -399,13 +580,7 @@ func TestRepeatTakesOverAStrandedPrepare(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	again := result(t, f.acquire(t, "s1", nil))
-	if again["handle"] != h {
-		t.Fatalf("a new handle %v for the same request", again["handle"])
-	}
-	if st := waitEnd(t, f, h); st["state"] != "ended" || st["exit"] != float64(5) {
-		t.Fatalf("status %v", st)
-	}
+	return h
 }
 
 // A supervisor that is alive but never ends its run is overruled once the

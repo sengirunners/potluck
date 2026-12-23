@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/daemonrecord"
@@ -185,4 +186,48 @@ func list(t *testing.T, h string) []string {
 	})
 	slices.Sort(out)
 	return out
+}
+
+// Others is every other program's daemon that serves compute, down ones
+// whose program is still here included; a records directory it cannot trust
+// is an error, not "none".
+func TestOthers(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "daemons")
+	t.Setenv(daemonrecord.EnvDir, dir)
+	compute := append([]string{"core"}, wiring.ComputeModules...)
+	put := func(program string, modules []string, installed bool) {
+		t.Helper()
+		home := filepath.Join(t.TempDir(), "."+program)
+		mkdir(t, home)
+		exe := filepath.Join(home, program)
+		if installed {
+			if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		r := daemonrecord.Record{Program: program, Exe: exe, Home: home, Socket: filepath.Join(home, program+".sock"), PID: os.Getpid(), Modules: modules}
+		if _, err := daemonrecord.Write(t.Context(), dir, r); err != nil {
+			t.Fatal(err)
+		}
+		if err := daemonrecord.MarkStopped(dir, r, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rs, err := Others(t.Context()); err != nil || len(rs) != 0 {
+		t.Fatalf("no records: %+v %v", rs, err)
+	}
+	put("supper", compute, true)
+	put(config.Program, compute, true)
+	put("kitonly", []string{"core"}, true)
+	put("gone", compute, false)
+	rs, err := Others(t.Context())
+	if err != nil || len(rs) != 1 || rs[0].Program != "supper" {
+		t.Fatalf("got %+v %v, want supper's alone", rs, err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := Others(t.Context()); err == nil {
+		t.Fatalf("a records directory others may write: %+v, no error", rs)
+	}
 }

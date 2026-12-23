@@ -379,19 +379,29 @@ linked: connect each one missing with ` + a.cmd("runners allow <owner/repo>") + 
 (--public for a public or internal one). A public or internal one connected
 by "upgrade" is listed but not served until ` + a.cmd("runners allow <owner/repo> --public") + `;
 until the broker has read its visibility (minutes after the daemon starts,
-if GitHub answers) its row says it may be public.`,
+if GitHub answers) its row says it may be public.
+
+With the pool flag it lists that pool's, from whichever machine runs the pool,
+and names the pool above them.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cl, _, err := a.client()
 			if err != nil {
 				return err
 			}
-			repos, err := runnersRepos(cmd.Context(), cl)
+			slug, repos, err := a.runnersRepos(cmd.Context(), cl, a.pool())
 			if err != nil {
 				return err
 			}
 			if a.asJSON() {
-				return a.printJSON(map[string]any{"repos": repos})
+				out := map[string]any{"repos": repos}
+				if slug != "" {
+					out["pool"] = slug
+				}
+				return a.printJSON(out)
+			}
+			if slug != "" {
+				a.say("pool %s", slug)
 			}
 			a.printRepos(repos)
 			return nil
@@ -400,18 +410,21 @@ if GitHub answers) its row says it may be public.`,
 }
 
 // runnersRepos is GET /v0/runners/repos: the connected repositories the
-// caller may read (never nil).
-func runnersRepos(ctx context.Context, cl *client.Client) ([]runners.Repo, error) {
+// caller may read (never nil), of pool when one is named (namedRead), with
+// its slug then.
+func (a *app) runnersRepos(ctx context.Context, cl *client.Client, pool string) (string, []runners.Repo, error) {
 	var out struct {
+		Pool  string         `json:"pool"`
 		Repos []runners.Repo `json:"repos"`
 	}
-	if err := cl.Do(ctx, "GET", "/v0/runners/repos", nil, &out); err != nil {
-		return nil, err
+	err := cl.Do(ctx, "GET", namedRead("/v0/runners/repos", pool), nil, &out)
+	if err = a.namedAnswer(pool, out.Pool, err); err != nil {
+		return "", nil, err
 	}
 	if out.Repos == nil {
 		out.Repos = []runners.Repo{}
 	}
-	return out.Repos, nil
+	return out.Pool, out.Repos, nil
 }
 
 // printRepos is the connected repositories (runners repos, and the end of
@@ -472,14 +485,23 @@ func (a *app) runnersLsCmd() *cobra.Command {
 		Long: `Ls shows the broker of the machine you ask. On its own socket that is the
 whole setup; from another machine (a remote client, or inside a sandbox) the
 setup is the owner's alone, so ls shows only the links and repositories you
-may read.`,
+may read. With the pool flag it shows that pool's broker, on whichever machine
+runs the pool, or says why it cannot; a pool another machine runs shows its
+links and repositories, never its settings.`,
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cl, _, err := a.client()
 			if err != nil {
 				return err
 			}
-			st, links, err := runnersList(cmd.Context(), cl)
+			pool, slug := a.pool(), ""
+			var st *runners.Setup
+			var links []runners.Link
+			if pool == "" {
+				st, links, err = runnersList(cmd.Context(), cl)
+			} else {
+				slug, st, links, err = a.namedRunnersList(cmd.Context(), cl, pool)
+			}
 			if err != nil {
 				return err
 			}
@@ -497,14 +519,20 @@ may read.`,
 			// of ls is still true.
 			repos, reposErr := []runners.Repo{}, error(nil)
 			if st == nil || st.Pool != "" {
-				repos, reposErr = runnersRepos(cmd.Context(), cl)
+				_, repos, reposErr = a.runnersRepos(cmd.Context(), cl, pool)
 			}
 			if a.asJSON() {
 				out := map[string]any{"setup": st, "links": links, "machines": machines, "machines_error": machinesErr, "repos": repos}
+				if slug != "" {
+					out["pool"] = slug
+				}
 				if reposErr != nil {
 					out["repos_error"] = reposErr.Error()
 				}
 				return a.printJSON(out)
+			}
+			if st == nil && slug != "" {
+				a.say("pool        %s (settings: its owner's, on the machine that runs it)", slug)
 			}
 			if !a.printRunners(st, links) {
 				return nil // the broker is off
@@ -676,13 +704,17 @@ func (a *app) runnersJobsCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "jobs",
 		Short: "Recent GitHub Actions jobs the broker saw: where each ran, and why one waits, failed or was ignored",
-		Args:  cobra.NoArgs,
+		Long: `Jobs lists the jobs of this machine's broker. With the pool flag it lists that
+pool's, from whichever machine runs the pool, and names the pool above them;
+it fails when that pool has no broker or you may not read it.`,
+		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			c, _, err := a.client()
 			if err != nil {
 				return err
 			}
 			var out struct {
+				Pool string `json:"pool,omitempty"`
 				Jobs []struct {
 					ID          int64    `json:"job_id"`
 					Repo        string   `json:"repo"`
@@ -700,11 +732,16 @@ func (a *app) runnersJobsCmd() *cobra.Command {
 					Deadline    int64    `json:"deadline,omitempty"`
 				} `json:"jobs"`
 			}
-			if err := c.Do(cmd.Context(), "GET", "/v0/runners/jobs?limit="+strconv.Itoa(limit), nil, &out); err != nil {
+			pool := a.pool()
+			err = c.Do(cmd.Context(), "GET", namedRead("/v0/runners/jobs?limit="+strconv.Itoa(limit), pool), nil, &out)
+			if err = a.namedAnswer(pool, out.Pool, err); err != nil {
 				return err
 			}
 			if a.asJSON() {
 				return a.printJSON(out)
+			}
+			if out.Pool != "" {
+				a.say("pool %s", out.Pool)
 			}
 			if len(out.Jobs) == 0 {
 				a.say("no jobs yet: a workflow asks for the pool with runs-on: <pool name> (or <pool name>:<size>)")
