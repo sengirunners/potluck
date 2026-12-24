@@ -42,7 +42,7 @@ func (r *run) longTTL() int {
 }
 
 // expiringTries bounds the tries of a check whose short ttl can run out before
-// its own setup is done (expiry, expiringBuild): a deadline runs from acquire,
+// its own setup is done (expiry, renew, expiringBuild): a deadline runs from acquire,
 // so on a loaded host the acquire can use most of it. That is the suite losing
 // a race, not the driver failing.
 const expiringTries = 4
@@ -870,6 +870,8 @@ func (r *run) unproven() string {
 	return ""
 }
 
+const renewOutlives = "a renewed resource outlives its first deadline"
+
 func (r *run) renew() {
 	if !r.has(verbRenew) {
 		h, err := r.acquireAny(r.longTTL())
@@ -882,21 +884,39 @@ func (r *run) renew() {
 		return
 	}
 	short, limit := r.shortTTL(), r.ttlMax()
-	start := time.Now()
-	h, err := r.acquireAny(short)
-	if !r.add("acquire with a short ttl", err) {
-		return
+	var h held
+	var start, first, moved time.Time
+	var ren renewal
+	var err error
+	for try := 1; ; try++ {
+		start = time.Now()
+		h, err = r.acquireAny(short)
+		answered := time.Now()
+		if try > 1 && err != nil {
+			err = fmt.Errorf("with a %d s ttl, after a shorter one ran out before the renew: %v", short, err)
+		}
+		if (try == 1 || err != nil) && !r.add("acquire with a short ttl", err) {
+			return
+		}
+		first, _ = wireTime(h.ExpiresAt)
+		ren = renewal{}
+		err = must(r.call(verbRenew, h.Handle, args("ttl_s", min(short*3, limit)), &ren))
+		if err == nil {
+			if moved, err = wireTime(ren.ExpiresAt); err == nil && limit > short && !moved.After(first) {
+				err = fmt.Errorf("expires_at %s is not after %s", ren.ExpiresAt, h.ExpiresAt)
+			}
+		}
+		// The renew may have come after the deadline had ended the resource
+		// (expiringTries, lostRace), whatever it answered: then the check
+		// starts over, while a longer ttl still leaves room to renew.
+		next := r.retryTTL(short, try)
+		if next == 0 || next >= limit || !r.lostRace(h, short, first, answered) {
+			break
+		}
+		r.endHeld(h)
+		short = next
 	}
 	defer r.endHeld(h)
-	first, _ := wireTime(h.ExpiresAt)
-	var ren renewal
-	err = must(r.call(verbRenew, h.Handle, args("ttl_s", min(short*3, limit)), &ren))
-	var moved time.Time
-	if err == nil {
-		if moved, err = wireTime(ren.ExpiresAt); err == nil && limit > short && !moved.After(first) {
-			err = fmt.Errorf("expires_at %s is not after %s", ren.ExpiresAt, h.ExpiresAt)
-		}
-	}
 	r.add("renew answers a later expires_at", err)
 	r.add("renew without ttl_s answers bad_request", r.expect(verbRenew, h.Handle, nil, protocol.CodeBadRequest))
 	r.add("renew past the cap answers bad_request", r.expect(verbRenew, h.Handle, args("ttl_s", limit+1), protocol.CodeBadRequest))
@@ -911,12 +931,12 @@ func (r *run) renew() {
 	}
 	r.add("status answers the renewed expires_at, a refused renew changes nothing", err)
 	if limit <= short {
-		r.skip("a renewed resource outlives its first deadline", "ttl_max_s leaves no room")
+		r.skip(renewOutlives, "ttl_max_s leaves no room")
 		return
 	}
 	r.sleep(time.Until(first.Add(time.Second)))
 	err = r.alive(h)
-	r.add("a renewed resource outlives its first deadline", err)
+	r.add(renewOutlives, err)
 }
 
 // alive checks a resource is still going, by the driver's word and the probe's.

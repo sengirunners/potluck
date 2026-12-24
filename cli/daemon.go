@@ -81,6 +81,10 @@ func (a *app) daemonCmd() *cobra.Command {
 				if err := a.asOwnHome(); err != nil {
 					return err
 				}
+			} else if h, err := a.home(); err == nil && h.Down != nil { // nothing runs to stop
+				a.say("nothing to stop: this machine's Potluck daemon is %s's (home %s), and it is not running; when it runs, stop it with %s's own command",
+					h.Down.Program, attach.Tilde(h.Down.Home), h.Down.Program)
+				return nil
 			}
 			if err := a.notWhileAttached(a.cmd("daemon stop")); err != nil {
 				return err

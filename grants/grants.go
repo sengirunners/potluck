@@ -209,6 +209,11 @@ func (s *Service) Add(ctx context.Context, sub *authz.Subject, req computeapi.Ad
 	if err != nil {
 		return computeapi.SecretGrant{}, false, err
 	}
+	if len(rightsOf(g.Ceiling)) > 0 && (sub.Via != authz.ViaLocal || g.To.Job == nil) {
+		// What a right opens is the embedding program's, perhaps in another
+		// project than this pool's: an area's admin does not give it.
+		return computeapi.SecretGrant{}, false, api.Errorf(api.CodeForbidden, "a grant's rights are given by this machine's owner, on its socket, to a job")
+	}
 	existing := false
 	err = s.edit(ctx, project, func(tx *sql.Tx) error {
 		old, found, err := sameJob(ctx, tx, g)
@@ -236,6 +241,15 @@ func (s *Service) Add(ctx context.Context, sub *authz.Subject, req computeapi.Ad
 	}
 	g.Existing = existing
 	return g, existing, nil
+}
+
+// rightsOf is a ceiling's rights (issuers.PotluckCeiling), none when it has none.
+func rightsOf(ceiling json.RawMessage) []string {
+	var c struct {
+		Rights []string `json:"rights"`
+	}
+	_ = json.Unmarshal(ceiling, &c) // an issuer checked it (validate)
+	return c.Rights
 }
 
 // What Plan answers.

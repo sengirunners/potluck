@@ -31,7 +31,6 @@ import (
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/kit/config"
-	"github.com/sengirunners/potluck/kit/daemonrecord"
 	"github.com/sengirunners/potluck/kit/release"
 	"github.com/sengirunners/potluck/kit/server"
 	"github.com/sengirunners/potluck/kit/swap"
@@ -118,6 +117,7 @@ func (a *app) upgrade(ctx context.Context, from, dir string, dryRun bool) error 
 		return api.Plainly(err, words)
 	}
 	m := st.Manifest
+	keep := heldDrivers(ctx)
 	// A GitHub source is named, and a --release directory outside the temporary directory; install.sh's release
 	// directory is temporary, so it is not.
 	where := ""
@@ -128,7 +128,7 @@ func (a *app) upgrade(ctx context.Context, from, dir string, dryRun bool) error 
 
 	// This build, installed where it runs: nothing to do, unless the upgrade to
 	// it was cut off.
-	if filepath.Dir(self) == dir && m.RunBy(api.Version, api.Commit) && !a.upgradeCutOff(ctx, cfg, dir, st, filesOnly != "") {
+	if filepath.Dir(self) == dir && m.RunBy(api.Version, api.Commit) && !a.upgradeCutOff(ctx, cfg, dir, st, keep, filesOnly != "") {
 		a.say("potluck %s is already installed in %s", api.Version, attach.Tilde(dir))
 		if filesOnly == "" && !dryRun {
 			return endedRestart(ctx, cfg)
@@ -136,7 +136,7 @@ func (a *app) upgrade(ctx context.Context, from, dir string, dryRun bool) error 
 		return nil
 	}
 	if filesOnly != "" {
-		return a.upgradeFilesOnly(ctx, dir, stage, st, filesOnly, dryRun)
+		return a.upgradeFilesOnly(ctx, dir, stage, st, keep, filesOnly, dryRun)
 	}
 	state, installed, err := release.LoadState(cfg.Home)
 	if err != nil {
@@ -148,8 +148,10 @@ func (a *app) upgrade(ctx context.Context, from, dir string, dryRun bool) error 
 	c := client.NewUnix(cfg.SocketPath())
 	h, running := health(ctx, c)
 	restart := running && !m.RunBy(h.Version, h.Commit)
+	names, held := keep.split(st.Names, dir)
 	if dryRun {
-		a.say("would install %s into %s (each old one kept as <name>%s)", strings.Join(st.Names, ", "), attach.Tilde(dir), swap.PrevSuffix)
+		a.say("would install %s into %s (each old one kept as <name>%s)", strings.Join(names, ", "), attach.Tilde(dir), swap.PrevSuffix)
+		a.sayHeldDrivers(held)
 		switch {
 		case restart:
 			a.say("would restart the daemon (pid %d, %s) on %s", h.PID, h.Version, m.Version)
@@ -239,7 +241,7 @@ func (a *app) upgrade(ctx context.Context, from, dir string, dryRun bool) error 
 		}
 	}
 	// The word stays until a daemon runs again or none is to.
-	placed, err := swap.Begin(ctx, stage, dir, programLast(st.Names), a.waitingToPlace(dir))
+	placed, err := swap.Begin(ctx, stage, dir, programLast(names), a.waitingToPlace(dir))
 	if err != nil {
 		if !resume {
 			err = errors.Join(err, swap.ClearPending(cfg.Home))
@@ -276,7 +278,8 @@ func (a *app) upgrade(ctx context.Context, from, dir string, dryRun bool) error 
 	if err := errors.Join(release.WriteState(cfg.Home, state.Installing(m, time.Now())), placed.Finish(), swap.ClearPending(cfg.Home)); err != nil {
 		return err
 	}
-	a.say("installed potluck %s (%s) into %s: %s", m.Version, short(m.Commit), attach.Tilde(dir), strings.Join(st.Names, ", "))
+	a.say("installed potluck %s (%s) into %s: %s", m.Version, short(m.Commit), attach.Tilde(dir), strings.Join(names, ", "))
+	a.sayHeldDrivers(held)
 	if len(repinned) > 0 {
 		a.say("re-pinned drivers: %s", strings.Join(repinned, ", "))
 	}
@@ -398,10 +401,10 @@ func ownHomeExists() bool {
 // upgradeFilesOnly installs the staged release st into dir and nothing else
 // (note says why): no home is locked or written (no release state, so a
 // downgrade is not checked against one), no driver re-pinned and no daemon
-// restarted.
-func (a *app) upgradeFilesOnly(ctx context.Context, dir, stage string, st upgrade.Staged, note string, dryRun bool) error {
+// restarted. The drivers keep holds stay as they are.
+func (a *app) upgradeFilesOnly(ctx context.Context, dir, stage string, st upgrade.Staged, keep driverHolds, note string, dryRun bool) error {
 	m := st.Manifest
-	names, held := withoutAttachedDrivers(st.Names, dir, a.othersDaemon())
+	names, held := keep.split(st.Names, dir)
 	if dryRun {
 		a.say("would install %s into %s (each old one kept as <name>%s)", strings.Join(names, ", "), attach.Tilde(dir), swap.PrevSuffix)
 		a.say("%s", note)
@@ -438,9 +441,10 @@ func programLast(names []string) []string {
 // upgradeCutOff reports that what put st's potluck in dir was cut off, or that
 // the removal of it was: dir says so or lacks one of its programs, the daemon
 // still runs the potluck it replaced there or was not started again, or a
-// driver it placed was not re-pinned (with filesOnly neither is potluck's own to tell).
-func (a *app) upgradeCutOff(ctx context.Context, cfg *config.Config, dir string, st upgrade.Staged, filesOnly bool) bool {
-	names, _ := withoutAttachedDrivers(st.Names, dir, a.othersDaemon())
+// driver it placed was not re-pinned (with filesOnly neither is potluck's own
+// to tell). The drivers keep holds are not looked for.
+func (a *app) upgradeCutOff(ctx context.Context, cfg *config.Config, dir string, st upgrade.Staged, keep driverHolds, filesOnly bool) bool {
+	names, _ := keep.split(st.Names, dir)
 	if swap.Placing(dir) || slices.ContainsFunc(names, func(n string) bool { return !lexists(filepath.Join(dir, n)) }) {
 		return true
 	}
@@ -489,41 +493,6 @@ func unpinnedDrivers(home, dir string, st upgrade.Staged) bool {
 		}
 	}
 	return false
-}
-
-// withoutAttachedDrivers drops the driver binaries from names (file names
-// or paths in dir) when dir is a directory another program's daemon
-// (running or down) runs its drivers from: that daemon pins each driver by
-// checksum, so replacing or removing one under it would make it refuse the
-// driver until it is re-pinned with that program's own command.
-func withoutAttachedDrivers(names []string, dir string, other *daemonrecord.Record) (place, held []string) {
-	if other == nil {
-		return names, nil
-	}
-	dirs := []string{filepath.Join(other.Home, protocol.DriversDir)}
-	if other.Exe != "" {
-		dirs = append(dirs, filepath.Dir(other.Exe))
-	}
-	for _, d := range dirs {
-		if !daemonrecord.SameHome(d, dir) {
-			continue
-		}
-		for _, n := range names {
-			if strings.HasPrefix(filepath.Base(n), "potluck-driver-") {
-				held = append(held, n)
-			} else {
-				place = append(place, n)
-			}
-		}
-		return place, held
-	}
-	return names, nil
-}
-
-func (a *app) sayHeldDrivers(held []string) {
-	if len(held) > 0 {
-		a.say("left %s as they are: they sit where the daemon in use runs its drivers from, and it pins them; replace them with that program's own upgrade", strings.Join(held, ", "))
-	}
 }
 
 // repin re-pins the drivers already pinned in dir to the files placed (a

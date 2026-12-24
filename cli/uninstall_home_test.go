@@ -323,7 +323,7 @@ func TestUninstallBesideADownDaemon(t *testing.T) {
 		}
 		r := daemonrecord.Record{Program: program, Exe: exe, Home: home, Socket: filepath.Join(home, program+".sock"),
 			PID: os.Getpid(), Modules: wiring.ComputeModules}
-		if _, err := daemonrecord.Write(context.Background(), records, r); err != nil {
+		if err := daemonrecord.Write(context.Background(), records, r); err != nil {
 			t.Fatal(err)
 		}
 		if err := daemonrecord.MarkStopped(records, r, time.Now()); err != nil {
@@ -357,8 +357,8 @@ func TestUninstallBesideADownDaemon(t *testing.T) {
 
 	// No home of potluck's.
 	plan("no home")
-	// Two programs down: the rule refuses to choose, and potluck's removal
-	// keeps the drivers of both.
+	// Two programs down: the rule takes the one that started last, and
+	// potluck's removal keeps the drivers of both.
 	other := down("other", filepath.Join(t.TempDir(), "other"))
 	plan("two programs down")
 	// An own home that holds nothing (an earlier stray start's): the rule
@@ -389,6 +389,17 @@ func TestUninstallBesideADownDaemon(t *testing.T) {
 	// One program down and an empty home: it goes, and supper's home,
 	// record and drivers stay.
 	plan("an empty home")
+	// Records it cannot read: nothing is removed, and the refusal says how
+	// to fix them.
+	if err := os.Chmod(records, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if out, code := l.uninstall("", "--yes"); code == 0 || !strings.Contains(out, "chmod 700 "+records) || !strings.Contains(out, daemonrecord.EnvDir) || !strings.Contains(out, "nothing was removed") || !l.exists(own) {
+		t.Fatalf("uninstall with records open to others: exit %d\n%s", code, out)
+	}
+	if err := os.Chmod(records, 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if out, code := l.uninstall("", "--yes"); code != 0 || l.exists(own) || l.exists(filepath.Join(l.bin, "potluck")) {
 		t.Fatalf("exit %d, home %v, potluck %v\n%s", code, l.exists(own), l.exists(filepath.Join(l.bin, "potluck")), out)
 	}
@@ -427,7 +438,7 @@ func TestUninstallBesideARunningDaemon(t *testing.T) {
 	if err := os.WriteFile(supper.Exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := daemonrecord.Write(context.Background(), records, supper); err != nil {
+	if err := daemonrecord.Write(context.Background(), records, supper); err != nil {
 		t.Fatal(err)
 	}
 	_, keepsShared := machineShared(t)
@@ -460,7 +471,7 @@ func TestUninstallBesideARunningDaemon(t *testing.T) {
 
 // machineShared makes the managed Softnet and the host override file, which
 // every Potluck daemon on the Mac uses, and returns a check that a plan keeps
-// both, saying so.
+// both, saying so and how to remove each once no program uses it.
 func machineShared(t *testing.T) (paths []string, kept func(what string, ans uninstallAnswer)) {
 	t.Helper()
 	store := softnet.Store{Dir: filepath.Join(t.TempDir(), "Softnet")}
@@ -476,9 +487,9 @@ func machineShared(t *testing.T) (paths []string, kept func(what string, ans uni
 	return []string{store.Dir, hostOverrideFile()}, func(what string, ans uninstallAnswer) {
 		t.Helper()
 		all, kept := strings.Join(ans.Left, "\n"), strings.Join(ans.NotRemoved, "\n")
-		for _, p := range []string{store.Dir, hostOverrideFile()} {
-			if strings.Contains(all, p) || !strings.Contains(kept, p) {
-				t.Errorf("%s: the plan takes %s, which supper uses, or does not say it stays:\n%s\n--\n%s", what, p, all, kept)
+		for p, later := range map[string]string{store.Dir: store.ByHand(shellQuote), hostOverrideFile(): "rm " + shellQuote(hostOverrideFile())} {
+			if strings.Contains(all, p) || !strings.Contains(kept, p) || !strings.Contains(kept, "Once no program uses it, remove it: "+later) {
+				t.Errorf("%s: the plan takes %s, which supper uses, or does not say it stays and how to remove it later:\n%s\n--\n%s", what, p, all, kept)
 			}
 		}
 		if !strings.Contains(kept, "supper uses it too") && !strings.Contains(kept, "and supper use it too") {

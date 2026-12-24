@@ -185,7 +185,7 @@ func TestGatewayWaitsForAnotherProgramsRestartingDaemon(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	go func() {
 		time.Sleep(500 * time.Millisecond)
-		_, _ = daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "supper", Home: filepath.Join(user, ".supper"),
+		_ = daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "supper", Home: filepath.Join(user, ".supper"),
 			Socket: sock, PID: os.Getpid(), Modules: wiring.ComputeModules})
 	}()
 	dir, _, err := stateDir("")

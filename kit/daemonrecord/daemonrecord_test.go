@@ -90,8 +90,8 @@ func TestWriteReadMarkStopped(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "daemons")
 	ctx := context.Background()
 	r := record("supper", "/h/supper", "/h/supper/supper.sock", os.Getpid())
-	if ok, err := daemonrecord.Write(ctx, dir, r); err != nil || !ok {
-		t.Fatalf("write: %v %v", ok, err)
+	if err := daemonrecord.Write(ctx, dir, r); err != nil {
+		t.Fatalf("write: %v", err)
 	}
 	if fi, err := os.Stat(dir); err != nil || fi.Mode().Perm() != 0o700 {
 		t.Fatalf("dir: %v %v", fi.Mode(), err)
@@ -100,10 +100,7 @@ func TestWriteReadMarkStopped(t *testing.T) {
 		t.Fatalf("file: %v %v", fi.Mode(), err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("x"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "other.json"), []byte(`{"program":"supper","home":"/x","socket":"/x/s"}`), 0o600); err != nil {
-		t.Fatal(err) // a file whose name is not its program is not a record
+		t.Fatal(err) // not a .json file: not a record
 	}
 	got, err := daemonrecord.Read(dir)
 	if err != nil || len(got) != 1 || got[0].Program != "supper" || got[0].Home != r.Home || !got[0].Started.Equal(r.Started) || !got[0].Serves("runtarget") || got[0].Serves("runtarget", "usage") {
@@ -124,7 +121,7 @@ func TestWriteReadMarkStopped(t *testing.T) {
 	if got, _ := daemonrecord.Read(dir); len(got) != 1 || !got[0].Stopped.Equal(at) || got[0].PID != r.PID || got[0].Home != r.Home {
 		t.Fatalf("its own record, stopped: %+v", got)
 	}
-	if _, err := daemonrecord.Write(ctx, dir, record("../x", "/h", "/h/s", 1)); err == nil {
+	if err := daemonrecord.Write(ctx, dir, record("../x", "/h", "/h/s", 1)); err == nil {
 		t.Fatal("a program name that is a path wrote a record")
 	}
 }
@@ -148,7 +145,7 @@ func TestLive(t *testing.T) {
 		record("newer", "/h/newer", otherProtocol, me), // up, but speaks another protocol major
 		record("unanswered", "/h/unanswered", up, 0),   // no pid
 	} {
-		if _, err := daemonrecord.Write(ctx, dir, r); err != nil {
+		if err := daemonrecord.Write(ctx, dir, r); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -158,32 +155,168 @@ func TestLive(t *testing.T) {
 	}
 }
 
-// A program's record stays the first live daemon's: a second daemon of the
-// same program on another home does not take it, and takes it once the
-// first is gone.
-func TestWriteKeepsTheLiveDaemonsRecord(t *testing.T) {
-	dir := t.TempDir()
+// Each home of a program has its own record: a second home's daemon, while
+// the first one's runs or is down with its program still there, writes one
+// of its own beside it and leaves the first's as it is; both are probed.
+// Each is marked stopped and forgotten alone. Once the first home is gone,
+// the next daemon there takes the program's first file.
+func TestASecondHomeKeepsItsOwnRecord(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "daemons")
+	t.Setenv(daemonrecord.EnvDir, dir)
 	ctx := context.Background()
+	inst := t.TempDir()
+	exe := filepath.Join(inst, "supper")
+	if err := os.WriteFile(exe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	one, two := filepath.Join(inst, "one"), filepath.Join(inst, "two")
+	for _, h := range []string{one, two} {
+		if err := os.Mkdir(h, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	homes := func(rs []daemonrecord.Record) (out []string) {
+		for _, r := range rs {
+			out = append(out, filepath.Base(r.Home))
+		}
+		return out
+	}
+	probe := func(wantLive, wantDown string) {
+		t.Helper()
+		live, down, err := daemonrecord.Probe(ctx, nil)
+		if err != nil || strings.Join(homes(live), ",") != wantLive || strings.Join(homes(down), ",") != wantDown {
+			t.Fatalf("live %v, down %v (%v); want live %q, down %q", homes(live), homes(down), err, wantLive, wantDown)
+		}
+	}
+
 	sock, stop := answer(t, os.Getpid())
-	first := record("supper", "/h/one", sock, os.Getpid())
-	if ok, err := daemonrecord.Write(ctx, dir, first); err != nil || !ok {
-		t.Fatalf("first: %v %v", ok, err)
-	}
-	second := record("supper", "/h/two", "/h/two/supper.sock", os.Getpid())
-	if ok, err := daemonrecord.Write(ctx, dir, second); err != nil || ok {
-		t.Fatalf("second beside a live first: %v %v", ok, err)
-	}
-	again := first
-	again.Started = again.Started.Add(time.Second)
-	if ok, err := daemonrecord.Write(ctx, dir, again); err != nil || !ok {
-		t.Fatalf("the first again (a restart on its home): %v %v", ok, err)
+	first := record("supper", one, sock, os.Getpid())
+	first.Exe = exe
+	if err := daemonrecord.Write(ctx, dir, first); err != nil {
+		t.Fatal(err)
 	}
 	stop()
-	if ok, err := daemonrecord.Write(ctx, dir, second); err != nil || !ok {
-		t.Fatalf("second after the first stopped: %v %v", ok, err)
+	if err := daemonrecord.MarkStopped(dir, first, time.Now()); err != nil {
+		t.Fatal(err)
 	}
-	if got, _ := daemonrecord.Read(dir); len(got) != 1 || got[0].Home != "/h/two" {
-		t.Fatalf("records: %+v", got)
+	probe("", "one")
+
+	// A second home's daemon while the first is down: its own record.
+	sock2, stop2 := answer(t, os.Getpid())
+	second := record("supper", two, sock2, os.Getpid())
+	second.Exe = exe
+	if err := daemonrecord.Write(ctx, dir, second); err != nil {
+		t.Fatal(err)
+	}
+	// It runs, so the program's first file is its: a reader of that file alone
+	// (an older Potluck, the menu app) finds the daemon that runs.
+	first1 := func(home string) {
+		t.Helper()
+		all, err := daemonrecord.Read(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, r := range all {
+			if r.Second == (r.Home == home) {
+				t.Fatalf("record of %s: second %v; the first file is %s's", r.Home, r.Second, home)
+			}
+		}
+		if b, err := os.ReadFile(filepath.Join(dir, "supper.json")); err != nil || !strings.Contains(string(b), strconv.Quote(home)) {
+			t.Fatalf("supper.json is not %s's: %s %v", home, b, err)
+		}
+	}
+	first1(two)
+	probe("two", "one")
+	// The first home's daemon starts beside it: the one that runs keeps the file.
+	if err := daemonrecord.Write(ctx, dir, first); err != nil {
+		t.Fatal(err)
+	}
+	first1(two)
+	if err := daemonrecord.MarkStopped(dir, first, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	stop2()
+	if err := daemonrecord.MarkStopped(dir, second, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "two,one")
+	if err := daemonrecord.Forget(ctx, dir, "supper", two); err != nil {
+		t.Fatal(err)
+	}
+	probe("", "one")
+
+	// The first home's daemon again: the program's first file, its other gone.
+	again := first
+	again.Started = again.Started.Add(time.Second)
+	if err := daemonrecord.Write(ctx, dir, again); err != nil {
+		t.Fatal(err)
+	}
+	if all, err := daemonrecord.Read(dir); err != nil || len(all) != 1 || all[0].Home != one {
+		t.Fatalf("records: %+v %v", all, err)
+	}
+
+	// The second home's again, then the first home removed: the next
+	// daemon on the second takes the program's first file, and the one it
+	// had goes.
+	if err := daemonrecord.Write(ctx, dir, second); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(one); err != nil {
+		t.Fatal(err)
+	}
+	if err := daemonrecord.Write(ctx, dir, second); err != nil {
+		t.Fatal(err)
+	}
+	ents, _ := os.ReadDir(dir)
+	if all, err := daemonrecord.Read(dir); err != nil || len(all) != 1 || all[0].Home != two || len(ents) != 1 || ents[0].Name() != "supper.json" {
+		t.Fatalf("records after the first home went: %+v %v (%d files)", all, err, len(ents))
+	}
+}
+
+// A program installed by a manager that keeps each version in its own
+// directory (Homebrew's Cellar) is still on this machine once an upgrade
+// removed the directory its record's binary was in: the path it was started
+// by leads to the new one.
+func TestInstalledThroughTheInvokedPath(t *testing.T) {
+	inst := t.TempDir()
+	home, link := filepath.Join(inst, "home"), filepath.Join(inst, "bin", "supper")
+	v1, v2 := filepath.Join(inst, "Cellar", "1", "supper"), filepath.Join(inst, "Cellar", "2", "supper")
+	for _, d := range []string{home, filepath.Dir(link), filepath.Dir(v1), filepath.Dir(v2)} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{v1, v2} {
+		if err := os.WriteFile(p, []byte("#!/bin/sh\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(v1, link); err != nil {
+		t.Fatal(err)
+	}
+	r := daemonrecord.Record{Program: "supper", Exe: v1, Invoked: link, Home: home, Socket: filepath.Join(home, "s")}
+	if !daemonrecord.Installed(r) || r.Binary() != v1 {
+		t.Fatalf("installed %v, binary %q", daemonrecord.Installed(r), r.Binary())
+	}
+	// The upgrade: the link leads to version 2, version 1 is gone.
+	if err := os.Remove(link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(v2, link); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Dir(v1)); err != nil {
+		t.Fatal(err)
+	}
+	if !daemonrecord.Installed(r) || r.Binary() != link {
+		t.Fatalf("after the upgrade: installed %v, binary %q", daemonrecord.Installed(r), r.Binary())
+	}
+	r.Invoked = ""
+	if daemonrecord.Installed(r) {
+		t.Fatal("a record with its binary gone and no other path counts as installed")
+	}
+	if exe, _, err := daemonrecord.Executable(); err != nil || !filepath.IsAbs(exe) {
+		t.Fatalf("Executable: %q %v", exe, err)
 	}
 }
 
@@ -194,8 +327,8 @@ func TestDirInTests(t *testing.T) {
 	if d := daemonrecord.Dir(); d != "" {
 		t.Fatalf("Dir() = %q in a test binary with %s unset", d, daemonrecord.EnvDir)
 	}
-	if ok, err := daemonrecord.Write(context.Background(), daemonrecord.Dir(), record("supper", "/h", "/h/s", 1)); ok || err != nil {
-		t.Fatalf("write with records off: %v %v", ok, err)
+	if err := daemonrecord.Write(context.Background(), daemonrecord.Dir(), record("supper", "/h", "/h/s", 1)); err != nil {
+		t.Fatalf("write with records off: %v", err)
 	}
 	if live, err := daemonrecord.Live(context.Background(), nil); len(live) != 0 || err != nil {
 		t.Fatalf("live with records off: %v %v", live, err)
@@ -207,8 +340,10 @@ func TestDirInTests(t *testing.T) {
 }
 
 // Only this user may write a record: a directory open to others is refused
-// (and Write makes this user's own private), and a file open to others, a
-// symlink or a record of another user's process counts for nothing.
+// (and Write makes this user's own private), and so is a file in it that is
+// open to others, a symlink, no record, or a record in another's file, each
+// naming the file and what to do; a record of another user's process counts
+// for nothing.
 func TestRecordsAreThisUsersAlone(t *testing.T) {
 	ctx := context.Background()
 	me := os.Getpid()
@@ -217,26 +352,47 @@ func TestRecordsAreThisUsersAlone(t *testing.T) {
 	if err := os.Mkdir(dir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := daemonrecord.Read(dir); err == nil {
-		t.Fatal("read a records directory open to other users")
+	if _, err := daemonrecord.Read(dir); err == nil || !strings.Contains(err.Error(), "chmod 700 "+dir) || !strings.Contains(err.Error(), daemonrecord.EnvDir) {
+		t.Fatalf("read a records directory open to other users: %v", err)
 	}
-	if ok, err := daemonrecord.Write(ctx, dir, record("supper", "/h/supper", sock, me)); err != nil || !ok {
-		t.Fatalf("write into this user's own directory: %v %v", ok, err)
+	if err := daemonrecord.Write(ctx, dir, record("supper", "/h/supper", sock, me)); err != nil {
+		t.Fatalf("write into this user's own directory: %v", err)
 	}
 	if fi, _ := os.Stat(dir); fi.Mode().Perm() != 0o700 {
 		t.Fatalf("Write left the directory %v", fi.Mode().Perm())
 	}
-	// A file open to others, and a symlink to a good record, are skipped.
 	b, _ := os.ReadFile(filepath.Join(dir, "supper.json"))
-	if err := os.WriteFile(filepath.Join(dir, "open.json"), []byte(`{"program":"open","home":"/h","socket":"`+sock+`","pid":`+strconv.Itoa(me)+`}`), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	outside := filepath.Join(t.TempDir(), "linked.json")
 	if err := os.WriteFile(outside, []byte(strings.Replace(string(b), `"supper"`, `"linked"`, 1)), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Symlink(outside, filepath.Join(dir, "linked.json")); err != nil {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		name, file string
+		put        func(p string) error
+		want       string
+	}{
+		{"open to others", "open.json", func(p string) error {
+			return os.WriteFile(p, []byte(`{"program":"open","home":"/h","socket":"`+sock+`","pid":`+strconv.Itoa(me)+`}`), 0o644)
+		}, "chmod 600"},
+		{"a symlink", "linked.json", func(p string) error { return os.Symlink(outside, p) }, "symbolic link"},
+		{"no record", "junk.json", func(p string) error { return os.WriteFile(p, []byte("{"), 0o600) }, "is not a record"},
+		{"incomplete", "bare.json", func(p string) error { return os.WriteFile(p, []byte(`{"program":"bare"}`), 0o600) }, "incomplete"},
+		{"in another's file", "other.json", func(p string) error { return os.WriteFile(p, b, 0o600) }, "kept in another file"},
+	} {
+		p := filepath.Join(dir, tc.file)
+		if err := tc.put(p); err != nil {
+			t.Fatal(err)
+		}
+		got, err := daemonrecord.Read(dir)
+		if err == nil || !strings.Contains(err.Error(), p) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v", tc.name, err)
+		}
+		if len(got) != 1 || got[0].Program != "supper" {
+			t.Errorf("%s: the good record beside it: %+v", tc.name, got)
+		}
+		if err := os.Remove(p); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if got, err := daemonrecord.Read(dir); err != nil || len(got) != 1 || got[0].Program != "supper" {
 		t.Fatalf("records: %+v %v", got, err)
@@ -246,16 +402,16 @@ func TestRecordsAreThisUsersAlone(t *testing.T) {
 	if err := os.Symlink(dir, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := daemonrecord.Write(ctx, link, record("supper", "/h/supper", sock, me)); err == nil {
+	if err := daemonrecord.Write(ctx, link, record("supper", "/h/supper", sock, me)); err == nil {
 		t.Fatal("wrote through a symlinked directory")
 	}
-	if _, err := daemonrecord.Read(link); err == nil {
-		t.Fatal("read through a symlinked directory")
+	if _, err := daemonrecord.Read(link); err == nil || !strings.Contains(err.Error(), daemonrecord.EnvDir) {
+		t.Fatalf("read through a symlinked directory: %v", err)
 	}
 	// Another user's process (pid 1), whatever its socket answers.
 	t.Setenv(daemonrecord.EnvDir, dir)
 	root, _ := answer(t, 1)
-	if _, err := daemonrecord.Write(ctx, dir, record("init", "/h/init", root, 1)); err != nil {
+	if err := daemonrecord.Write(ctx, dir, record("init", "/h/init", root, 1)); err != nil {
 		t.Fatal(err)
 	}
 	if live, _ := daemonrecord.Live(ctx, func(r daemonrecord.Record) bool { return r.Program == "init" }); len(live) != 0 {
@@ -283,16 +439,16 @@ func TestProbeLiveAndDown(t *testing.T) {
 	sock, _ := answer(t, os.Getpid())
 	r := record("supper", home, sock, os.Getpid())
 	r.Exe = exe
-	if _, err := daemonrecord.Write(ctx, dir, r); err != nil {
+	if err := daemonrecord.Write(ctx, dir, r); err != nil {
 		t.Fatal(err)
 	}
 	crashed := record("crashed", home, sock, deadPID(t))
 	crashed.Exe = exe
-	if _, err := daemonrecord.Write(ctx, dir, crashed); err != nil {
+	if err := daemonrecord.Write(ctx, dir, crashed); err != nil {
 		t.Fatal(err)
 	}
 	gone := record("gone", home, sock, deadPID(t)) // its binary, /bin/gone, is not there
-	if _, err := daemonrecord.Write(ctx, dir, gone); err != nil {
+	if err := daemonrecord.Write(ctx, dir, gone); err != nil {
 		t.Fatal(err)
 	}
 	programs := func(rs []daemonrecord.Record) (out []string) {

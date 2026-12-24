@@ -16,9 +16,13 @@ find it by one rule and never start a second daemon beside it.
 
 **The record.** From the moment its socket listens, a daemon keeps one record for the machine in
 `~/.local/state/potluck/daemons/<program>.json` (`$POTLUCK_DAEMONS_DIR` names another directory). The directory
-is 0700 and each file 0600, replaced whole; a reader ignores a file that is not this user's alone and refuses a
-directory that is not, since a record names a socket to dial and a program to run. It names the program, its binary, its home, its socket, its pid, its
-protocol and version, and the modules its routes come from:
+is 0700 and each file 0600, replaced whole. A reader refuses a directory that is not this user's alone, and a
+`.json` file in it that is not this user's alone, is not a record or is not in its record's own file: a record names
+a socket to dial and a program to run, and a record skipped would be a daemon not found. The refusal names the file or
+directory and the fix (`chmod 700` the directory, `chmod 600` a record this user wrote, remove anything else, or set
+`$POTLUCK_DAEMONS_DIR` to another directory). It names the program, its binary (symlinks resolved), the path it was
+started by when that is another path to the binary (`invoked`: `/opt/homebrew/bin/zm` for a binary in Homebrew's
+Cellar), its home, its socket, its pid, its protocol and version, and the modules its routes come from:
 
 ```json
 {
@@ -39,9 +43,16 @@ the program runs (a restart, an upgrade's swap, a stop, a crash) the machine sti
 is live only while it is not marked stopped, its process is this user's and alive and its socket is there and does not
 answer as another process (a daemon too slow to answer, or on another protocol major, counts as up). A record that is
 not live is down while its program is still on this machine (its binary an executable file, its home a directory); a
-record whose binary or home is gone counts as a removed program and is ignored. The next daemon of that program
-replaces it. A second daemon of the same program on another home leaves a live record alone. `potluck uninstall`
-forgets potluck's own record when it removes the home. The code is `kit/daemonrecord`; `kit/server` writes it.
+record whose binary or home is gone counts as a removed program and is ignored; a binary that is gone while the path
+it was started by still leads to one (an upgrade that put the new version in another directory) does not. The next
+daemon on the same home replaces it. Each home of a program has its own record. `<program>.json` is the program's
+daemon on this machine, and the only file a reader built on an older Potluck and the menu bar item read: a daemon that
+starts while another home's daemon has it and runs writes `<program>@<hash of its home>.json` beside it; one that
+starts while that daemon is down takes `<program>.json`, and the other home's record moves to its own such file. A file
+in the directory that is no good record is an error that says what to do with it; the good records still
+count for choosing a daemon, while what must know every daemon (`uninstall`, the drivers an upgrade leaves) stops or
+keeps everything. `potluck uninstall` forgets potluck's own record of the home it
+removes. The code is `kit/daemonrecord`; `kit/server` writes it.
 
 **Which daemon `potluck` uses**, decided once per command (the rule is package `attach`; `cli/attach.go` applies it):
 
@@ -55,21 +66,24 @@ forgets potluck's own record when it removes the home. The code is `kit/daemonre
    check only lists those names (`attach.Holds`); what it cannot read counts as held.
 4. Exactly one daemon of another program that serves compute runs (its record has every module of
    `wiring.ComputeModules`): potluck uses it, also when potluck's own home exists but holds nothing (a daemon start
-   made it, for instance while that daemon was restarting, and nothing used it since). Two or more: potluck refuses
-   and names them; choose one with `POTLUCK_HOME=<its home>`. With an own home that holds nothing, two or more, or
-   records it cannot read, mean potluck's own daemon, as before.
-5. No such daemon runs, and the records keep exactly one that is down (its program still installed): that one is
-   the machine's daemon, also when potluck's own home exists but holds nothing. A command that needs the daemon
+   made it, for instance while that daemon was restarting, and nothing used it since). A program counts once, by its
+   `<program>.json`: its daemon on a second home is used only with `POTLUCK_HOME=<that home>`, here and in rule 5.
+   Two or more: potluck refuses and names them; choose one with `POTLUCK_HOME=<its home>`. With an own home that holds nothing, two or more, or
+   records it cannot read and no good one to go by, mean potluck's own daemon, as before.
+5. No such daemon runs, and the records keep one or more that are down (their programs still installed): the one
+   that started last is the machine's daemon, also when potluck's own home exists but holds nothing. Starting
+   another of them instead makes that one the machine's (rule 4). A command that needs the daemon
    waits up to 3 seconds for it to run again and then uses it; else it says which program to start (its name and
    binary) and starts nothing. `potluck daemon` (also `--detach`, which the menu bar item's Start Potluck runs)
    refuses the same way, `potluck status` says so (exit 3), and `potluck host status` names that program and offers
    no Start Potluck. Each refusal says that `POTLUCK_HOME=~/.potluck` is how to use potluck on its own instead; that of
    a command and of `potluck status` also names a potluck daemon still running on the own home that was passed over,
-   with `potluck daemon stop`. Two or
-   more down: as in 4. `potluck uninstall` goes on as on a machine with no other program, on potluck's own home (one
-   that holds nothing goes), also with two or more down. Whichever home it takes, it leaves the drivers beside the
+   with `potluck daemon stop`. `potluck daemon stop` stops nothing and says so (exit 0), unless such a potluck
+   daemon runs: then it stops that one. `potluck uninstall` goes on as on a machine with no other program, on
+   potluck's own home (one that holds nothing goes). Whichever home it takes, it leaves the drivers beside the
    binary of every other program whose daemon runs or is down, which that program runs and pins, and, while there is
-   such a program, the managed Softnet and the host override file, which every Potluck daemon on the Mac uses.
+   such a program, the managed Softnet and the host override file, which every Potluck daemon on the Mac uses; it
+   says how to remove those two once no program uses them.
 6. Else potluck's own home, made on first use. Where a daemon built on Potluck has run before (the records
    directory exists), the command that would make that home, and `potluck daemon`, first wait up to 3 seconds for a
    daemon of another program to appear: one starting for the first time, or one built on a Potluck that removed its
@@ -82,12 +96,14 @@ there is its own record of a run, read back from the same home: a host run's loc
 (`menubar-seen.json`). It never starts that program, and never starts `potluck daemon` on that
 home. `potluck status` says whose daemon it uses. These refuse, saying which program owns the daemon: `potluck
 daemon` (in the foreground or with `--detach`), `daemon stop`, `daemon preflight`, `driver pin`, `isolation test`,
-`host shelf` and `uninstall` (`uninstall` only while that daemon runs: rule 5). When potluck's own home was passed over for holding nothing and a potluck daemon still
+`host shelf` and `uninstall` (`daemon stop` and `uninstall` only while that daemon runs: rule 5). When potluck's own home was passed over for holding nothing and a potluck daemon still
 runs there, `potluck status` names it and `potluck daemon stop` stops that one instead; nothing stops it on its own.
 `potluck upgrade` installs potluck's own programs and leaves the daemon, its home and its driver pins as they are, and
 says that the program named in the daemon's machine record (zm, say) keeps them and updates them its own way (Potluck
 does not name that program's commands); it does the same when potluck has no home yet, so installing potluck never
-makes `~/.potluck`.
+makes `~/.potluck`. Whichever daemon it uses, an upgrade leaves the drivers in a directory another program's daemon,
+running or down, runs its drivers from (that daemon pins them), and every driver when the records cannot be read,
+and says which it left and why.
 
 **A home has one program.** The first daemon on a home writes its program's name into `<home>/program`; a daemon
 of another program refuses that home before it opens anything there. With `POTLUCK_HOME` naming such a home while
@@ -2714,6 +2730,12 @@ potluck runners grant acme/app --workflow sync.yml --workflow leads.yml --event 
    trusted, ref `refs/heads/<default branch>` as GitHub names it), each an ensure.
 6. **ruleset**: a warning, not a refusal, when the default branch does not need a reviewed pull request (its jobs
    get no grant until it does).
+
+`--right <name>` (repeat; none by default) puts a named right on each grant, stored in its ceiling
+(`{"role":"member","rights":["..."]}`, so `secrets grant ls` shows it). Potluck gives it no meaning and the token's reach
+does not change: a program built on Potluck reads it from the grant a token was minted under. Only this machine's owner
+adds a grant with rights, on its socket, and only to a job. A grant is never edited, so changing its rights means
+removing it (its tokens are revoked) and adding it again.
 
 Each step is an ensure: run again, nothing changes; a different rule or grant already there is refused (409) naming
 it, with nothing written. Applying (`POST /v0/runners/job_grants`) is local: the machine's owner, also an owner of the

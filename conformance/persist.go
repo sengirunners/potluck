@@ -178,21 +178,57 @@ func (r *run) persist() {
 	}
 	r.add("release of a stopped box: released true, status released (its disk deleted)", err)
 
-	// The lease's end stops the box: nothing is lost to a deadline.
+	r.add("a persistent box's deadline stops it (not expired), and start brings its disk back", r.deadlineStops())
+}
+
+// deadlineStops leaves a persistent box with the short ttl to its deadline,
+// which must stop it, not end it: nothing is lost to a deadline. Its deadline
+// runs from acquire, so on a loaded host the write before it can come back at
+// or past expires_at, refused (expiringTries). That is the race lost only
+// when the box then reads stopped by the deadline and grace; then the check
+// starts over with twice the ttl. A write refused before expires_at, or a box
+// the deadline does not stop, fails.
+func (r *run) deadlineStops() error {
+	v := "deadline-" + r.tag
 	ttl := r.shortTTL()
-	h2, err := r.acquirePersist(ttl)
-	defer r.endHeld(h2)
-	if err == nil {
-		err = r.writeKept(h2.Handle, "deadline-"+r.tag)
+	var h held
+	defer func() { r.endHeld(h) }()
+	for try := 1; ; try++ {
+		var err error
+		h, err = r.acquirePersist(ttl)
+		if err != nil {
+			if try > 1 {
+				return fmt.Errorf("with a %d s ttl, after a shorter one ran out before the write: %v", ttl, err)
+			}
+			return err
+		}
+		exp, err := wireTime(h.ExpiresAt)
+		if err != nil {
+			return err
+		}
+		if err := r.writeKept(h.Handle, v); err != nil {
+			failed := fmt.Errorf("the write before the deadline: %v", err)
+			late := !time.Now().Before(exp)
+			if late {
+				if _, perr := r.pollState(h.Handle, exp.Add(r.opt.Grace), protocol.StateStopped); perr != nil {
+					late, failed = false, fmt.Errorf("%v; then, past its deadline: %v", failed, perr)
+				}
+			}
+			r.endHeld(h)
+			next := r.retryTTL(ttl, try)
+			if !late || next == 0 {
+				return failed
+			}
+			ttl = next
+			continue
+		}
+		_, err = r.pollState(h.Handle, time.Now().Add(time.Duration(ttl)*time.Second+r.opt.Grace), protocol.StateStopped)
+		if err == nil {
+			err = r.stoppedNow(h.Handle)
+		}
+		if err == nil {
+			err = r.keepsFile(h.Handle, v)
+		}
+		return err
 	}
-	if err == nil {
-		_, err = r.pollState(h2.Handle, time.Now().Add(time.Duration(ttl)*time.Second+r.opt.Grace), protocol.StateStopped)
-	}
-	if err == nil {
-		err = r.stoppedNow(h2.Handle)
-	}
-	if err == nil {
-		err = r.keepsFile(h2.Handle, "deadline-"+r.tag)
-	}
-	r.add("a persistent box's deadline stops it (not expired), and start brings its disk back", err)
 }

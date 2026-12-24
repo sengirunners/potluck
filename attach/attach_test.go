@@ -22,6 +22,12 @@ func TestChooseDaemon(t *testing.T) {
 	compute := append([]string{"core", "teamlink"}, wiring.ComputeModules...)
 	supper := daemonrecord.Record{Program: "supper", Home: "/u/.supper", Socket: "/u/.supper/supper.sock", Modules: compute}
 	other := daemonrecord.Record{Program: "other", Home: "/u/.other", Socket: "/u/.other/o.sock", Modules: compute}
+	t0 := time.Date(2026, 12, 23, 9, 0, 0, 0, time.UTC)
+	supper.Started, other.Started = t0, t0.Add(time.Hour)
+	supperLater := supper
+	supperLater.Started = t0.Add(2 * time.Hour)
+	scratch := supperLater // a second home of supper's
+	scratch.Home, scratch.Socket, scratch.Second = "/u/scratch", "/u/scratch/supper.sock", true
 	kitOnly := daemonrecord.Record{Program: "kitonly", Home: "/u/.kit", Socket: "/u/.kit/k.sock", Modules: []string{"core", "teamlink"}}
 	own := daemonrecord.Record{Program: "potluck", Home: "/tmp/pl", Socket: "/tmp/pl/potluck.sock", Modules: compute}
 	for _, tc := range []struct {
@@ -33,7 +39,8 @@ func TestChooseDaemon(t *testing.T) {
 		want   string // the program attached to; "" potluck's own
 		isDown bool   // want's daemon is down
 		err    string
-		noRead bool // the records are never read
+		noRead bool   // the records are never read
+		home   string // want's home, when it matters which
 	}{
 		{name: "box credential", facts: Facts{BoxCredential: true, HomeEnv: "/u/.supper"}, live: []daemonrecord.Record{supper}, noRead: true},
 		{name: "own home holds something", facts: Facts{OwnHome: true, OwnHolds: true}, live: []daemonrecord.Record{supper}, noRead: true},
@@ -49,6 +56,14 @@ func TestChooseDaemon(t *testing.T) {
 		{name: "no records", live: nil},
 		{name: "two others", live: []daemonrecord.Record{supper, other}, err: "more than one Potluck daemon (supper's at /u/.supper, other's at /u/.other)"},
 		{name: "records unreadable", liveEr: errors.New("permission denied"), err: "permission denied"},
+		{name: "a bad file beside the running daemon's record", live: []daemonrecord.Record{supper}, liveEr: errors.New("permission denied"), want: "supper"},
+		{name: "a bad file beside it, own home holds nothing", facts: Facts{OwnHome: true}, live: []daemonrecord.Record{supper}, liveEr: errors.New("permission denied"), want: "supper"},
+		{name: "a bad file beside the record of the one that is down", down: []daemonrecord.Record{supper}, liveEr: errors.New("permission denied"), want: "supper", isDown: true},
+		// A second home of a program is never the machine's daemon by itself.
+		{name: "a second home's daemon runs too", live: []daemonrecord.Record{supper, scratch}, want: "supper", home: supper.Home},
+		{name: "a second home's daemon runs while the program's restarts", live: []daemonrecord.Record{scratch}, down: []daemonrecord.Record{supper}, want: "supper", isDown: true, home: supper.Home},
+		{name: "a second home's started last, both down", down: []daemonrecord.Record{supper, scratch}, want: "supper", isDown: true, home: supper.Home},
+		{name: "POTLUCK_HOME: the second home", facts: Facts{HomeEnv: scratch.Home}, live: []daemonrecord.Record{supper, scratch}, want: "supper", home: scratch.Home},
 		{name: "records unreadable, POTLUCK_HOME set", facts: Facts{HomeEnv: "/u/.supper"}, liveEr: errors.New("permission denied")},
 		// The machine's daemon is another program's and is down (restarting,
 		// stopped, crashed): potluck's commands wait for it or say to start
@@ -59,8 +74,11 @@ func TestChooseDaemon(t *testing.T) {
 		{name: "one other runs, another down: the one that runs", live: []daemonrecord.Record{other}, down: []daemonrecord.Record{supper}, want: "other"},
 		{name: "POTLUCK_HOME: another program's home, its daemon down", facts: Facts{HomeEnv: "/u/.supper"}, down: []daemonrecord.Record{supper}},
 		{name: "only potluck's own down", down: []daemonrecord.Record{own}},
-		{name: "two others down", down: []daemonrecord.Record{supper, other}, err: "more than one is down (supper's at /u/.supper, other's at /u/.other)"},
-		{name: "own home holds nothing, two others down: its own", facts: Facts{OwnHome: true}, down: []daemonrecord.Record{supper, other}},
+		// Two or more down: the one that started last, whose program the
+		// person ran last; no refusal, and no daemon of potluck's beside.
+		{name: "two others down: the one that started last", down: []daemonrecord.Record{supper, other}, want: "other", isDown: true},
+		{name: "two others down, the first started last", down: []daemonrecord.Record{supperLater, other}, want: "supper", isDown: true},
+		{name: "own home holds nothing, two others down: the one that started last", facts: Facts{OwnHome: true}, down: []daemonrecord.Record{supper, other}, want: "other", isDown: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			read := false
@@ -83,11 +101,8 @@ func TestChooseDaemon(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.err) || (strings.Contains(tc.err, "more than") && !strings.Contains(err.Error(), "POTLUCK_HOME=")) || got != nil || isDown {
 					t.Fatalf("err %v, want %q", err, tc.err)
 				}
-				// What manages potluck itself (its removal) goes on beside
-				// daemons that are down, and keeps what is theirs.
-				if many := (*Many)(nil); strings.Contains(tc.err, "more than") &&
-					(!errors.As(err, &many) || many.Down != (len(tc.live) == 0) || len(many.Daemons) != 2) {
-					t.Fatalf("err %#v: not the refusal of many (down %v)", err, len(tc.live) == 0)
+				if many := (*Many)(nil); strings.Contains(tc.err, "more than") && (!errors.As(err, &many) || len(many.Daemons) != 2) {
+					t.Fatalf("err %#v: not the refusal of many", err)
 				}
 				return
 			case err != nil:
@@ -96,6 +111,9 @@ func TestChooseDaemon(t *testing.T) {
 			name := ""
 			if got != nil {
 				name = got.Program
+				if tc.home != "" && got.Home != tc.home {
+					t.Fatalf("attached to the daemon on %s, want %s", got.Home, tc.home)
+				}
 			}
 			if name != tc.want || isDown != tc.isDown || (tc.noRead && read) {
 				t.Fatalf("attached to %q (down %v, records read: %v), want %q (down %v)", name, isDown, read, tc.want, tc.isDown)
@@ -206,7 +224,7 @@ func TestOthers(t *testing.T) {
 			}
 		}
 		r := daemonrecord.Record{Program: program, Exe: exe, Home: home, Socket: filepath.Join(home, program+".sock"), PID: os.Getpid(), Modules: modules}
-		if _, err := daemonrecord.Write(t.Context(), dir, r); err != nil {
+		if err := daemonrecord.Write(t.Context(), dir, r); err != nil {
 			t.Fatal(err)
 		}
 		if err := daemonrecord.MarkStopped(dir, r, time.Now()); err != nil {

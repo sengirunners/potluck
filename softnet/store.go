@@ -587,6 +587,15 @@ func (s Store) EmptyParent() string {
 	return p
 }
 
+// ByHand is the shell line that does as root what Uninstall does to the
+// store, for a person with no program left that has Potluck's softnet
+// commands: each build's executable loses every mode bit first (remove
+// says why), those a cut-off install left in dot directories too, then the
+// store goes. quote makes one shell word of a path.
+func (s Store) ByHand(quote func(string) string) string {
+	return "sudo find " + quote(s.Dir) + " -type f -name " + binaryName + " -exec chmod 0 {} + && sudo rm -r " + quote(s.Dir)
+}
+
 // Uninstall disarms every build and removes the store, and the folder it was
 // in when nothing else is there. A box already
 // running keeps its Softnet process; the next one uses the softnet on

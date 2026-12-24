@@ -48,8 +48,11 @@ type JobGrantRequest struct {
 	Project string `json:"project,omitempty"`
 	Area    string `json:"area,omitempty"`
 	Role    string `json:"role,omitempty"` // guest or member (default member)
-	Name    string `json:"name,omitempty"` // the secret's file name in the box (default POTLUCK_TOKEN)
-	Public  bool   `json:"public,omitempty"`
+	// Rights go on each grant as asked (issuers.PotluckCeiling.Rights): names
+	// the embedding program gives a meaning. None by default.
+	Rights []string `json:"rights,omitempty"`
+	Name   string   `json:"name,omitempty"` // the secret's file name in the box (default POTLUCK_TOKEN)
+	Public bool     `json:"public,omitempty"`
 	// Wait (apply only): when the App is not given the repository yet, keep
 	// the request and finish it once GitHub shows the repository (default
 	// on: false answers needs_owner and keeps nothing).
@@ -362,7 +365,11 @@ func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req Job
 	step("rule", state, "issuer "+rules.Issuer()+": "+gr.FullName+" in "+rule.Project+areaWords(rule.Area)+" as "+rule.Role)
 
 	// 5. One job grant per workflow, in the link's area of the pool.
-	ceiling, _ := json.Marshal(map[string]string{"role": req.Role})
+	ceiling, _ := json.Marshal(issuers.PotluckCeiling{Role: req.Role, Rights: req.Rights})
+	say := ""
+	if len(req.Rights) > 0 {
+		say = "with the right " + strings.Join(req.Rights, ", ")
+	}
 	for _, w := range req.Workflows {
 		g := computeapi.AddSecretGrantRequest{
 			Area: l.Area, Kind: computeapi.SecretKindPotluckToken, Name: req.Name, Ceiling: ceiling,
@@ -375,7 +382,7 @@ func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req Job
 			if err != nil {
 				return ans, err
 			}
-			step("grant "+w, map[bool]string{true: stepAlready, false: stepAdded}[existing], "")
+			step("grant "+w, map[bool]string{true: stepAlready, false: stepAdded}[existing], say)
 		} else {
 			var st string
 			if state == issuers.JobRuleWouldAdd {
@@ -387,7 +394,7 @@ func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req Job
 			if err != nil {
 				return ans, err
 			}
-			step("grant "+w, st, "")
+			step("grant "+w, st, say)
 		}
 	}
 

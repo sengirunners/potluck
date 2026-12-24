@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -464,6 +466,33 @@ func (b *potluckBackend) settle(ctx context.Context, e Entry) bool {
 // PotluckCeiling is a potluck-token grant's ceiling: {"role": "member"}.
 type PotluckCeiling struct {
 	Role string `json:"role"`
+	// Rights are names a program built on Potluck gives a meaning (a job
+	// grant's "answer-contact" in zm): it reads them from the grant that a
+	// token was minted under. Potluck judges nothing by them and a token's
+	// own reach never changes. Only this machine's owner adds one
+	// (grants.Service.Add).
+	Rights []string `json:"rights,omitempty"`
+}
+
+// maxRights bounds a grant's rights.
+const maxRights = 8
+
+var rightRE = regexp.MustCompile(`^[a-z][a-z0-9-]{0,39}$`)
+
+// cleanRights is rights sorted, each once.
+func cleanRights(rights []string) ([]string, error) {
+	out := slices.Clone(rights)
+	slices.Sort(out)
+	out = slices.Compact(out)
+	if len(out) > maxRights {
+		return nil, fmt.Errorf("at most %d rights", maxRights)
+	}
+	for _, r := range out {
+		if !rightRE.MatchString(r) {
+			return nil, fmt.Errorf("right %q: lower-case letters, digits and dashes, at most 40", r)
+		}
+	}
+	return out, nil
 }
 
 // PotluckParams is what a potluck-token request asks for: Request's role.
@@ -480,7 +509,11 @@ func parsePotluckCeiling(raw json.RawMessage) (PotluckCeiling, authz.Relation, e
 	if err != nil {
 		return PotluckCeiling{}, authz.None, fmt.Errorf("potluck-token ceiling: %w", err)
 	}
-	return PotluckCeiling{Role: string(r)}, r, nil
+	rights, err := cleanRights(c.Rights)
+	if err != nil {
+		return PotluckCeiling{}, authz.None, fmt.Errorf("potluck-token ceiling: %w", err)
+	}
+	return PotluckCeiling{Role: string(r), Rights: rights}, r, nil
 }
 
 // ceiling refuses a grant ceiling whose role no config rule reaches.

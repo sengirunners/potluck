@@ -328,7 +328,7 @@ func TestEmptyOwnHomeYieldsToAnotherProgramsDaemon(t *testing.T) {
 	srv.Handler = handler
 	go func() { _ = srv.Serve(ln) }()
 	t.Cleanup(func() { srv.Close() })
-	if _, err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: config.Program, Home: own, Socket: sock, PID: os.Getpid(), Modules: wiring.ComputeModules}); err != nil {
+	if err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: config.Program, Home: own, Socket: sock, PID: os.Getpid(), Modules: wiring.ComputeModules}); err != nil {
 		t.Fatal(err)
 	}
 	out := okAs(t, "", "status")
@@ -478,7 +478,7 @@ func TestUpgradeFilesOnly(t *testing.T) {
 	}
 	var o bytes.Buffer
 	a := programApp(Program{}, nil, &o, io.Discard)
-	if err := a.upgradeFilesOnly(t.Context(), dir, stage, upgrade.Staged{Names: []string{"potluck"}}, "the reason", false); err != nil {
+	if err := a.upgradeFilesOnly(t.Context(), dir, stage, upgrade.Staged{Names: []string{"potluck"}}, driverHolds{}, "the reason", false); err != nil {
 		t.Fatal(err)
 	}
 	if b, err := os.ReadFile(filepath.Join(dir, "potluck")); err != nil || string(b) != "new" || !strings.Contains(o.String(), "the reason") {
@@ -529,40 +529,87 @@ func TestAutostartWaitsForARestartingDaemon(t *testing.T) {
 	t.Cleanup(func() { srv.Close() })
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		_, _ = daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "supper", Home: filepath.Join(user, ".supper"),
+		_ = daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "supper", Home: filepath.Join(user, ".supper"),
 			Socket: sock, PID: os.Getpid(), Modules: wiring.ComputeModules})
 	}()
 	attach.StartWait = 10 * time.Second
 	if o := programApp(Program{}, nil, io.Discard, io.Discard).otherStarting(context.Background()); o == nil || o.Program != "supper" {
 		t.Fatalf("supper's daemon came back: %+v", o)
 	}
+
+	// Only a second home's daemon runs: Choose never picks it, so waiting
+	// for it would refuse this command every time.
+	if err := daemonrecord.Write(t.Context(), records, daemonrecord.Record{Program: "supper", Home: filepath.Join(user, "second"),
+		Socket: sock, PID: os.Getpid(), Modules: wiring.ComputeModules}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(records, "supper.json")); err != nil {
+		t.Fatal(err)
+	}
+	if rs, err := daemonrecord.Live(t.Context(), func(daemonrecord.Record) bool { return true }); err != nil || len(rs) != 1 || !rs[0].Second {
+		t.Fatalf("live %+v %v, want the second home's alone", rs, err)
+	}
+	attach.StartWait = 200 * time.Millisecond
+	if o := programApp(Program{}, nil, io.Discard, io.Discard).otherStarting(context.Background()); o != nil {
+		t.Fatalf("a second home's daemon: %+v", o)
+	}
 	if _, err := os.Stat(filepath.Join(user, HomeDir)); !os.IsNotExist(err) {
 		t.Fatalf("made potluck's home: %v", err)
 	}
 }
 
-// A files-only upgrade leaves the driver binaries alone where another
-// program's daemon runs its drivers from (it pins them by checksum), and
-// places them anywhere else.
-func TestFilesOnlyUpgradeLeavesTheAttachedDaemonsDrivers(t *testing.T) {
-	supper := &daemonrecord.Record{Program: "supper", Exe: "/opt/supper/bin/supper", Home: "/h/supper"}
+// An upgrade leaves the driver binaries alone where a daemon of another
+// program (running or down, whichever daemon the run uses) runs its drivers
+// from: it pins them by checksum. Elsewhere it places them; with records it
+// cannot read, nowhere.
+func TestUpgradeLeavesOtherProgramsDrivers(t *testing.T) {
+	supper := daemonrecord.Record{Program: "supper", Exe: "/opt/supper/bin/supper", Home: "/h/supper"}
+	zm := daemonrecord.Record{Program: "zm", Exe: "/opt/zm/bin/zm", Home: "/h/zm"}
 	names := []string{"potluck", "potluck-driver-tart", "potluck-driver-local"}
 	for _, tc := range []struct {
-		name      string
-		dir       string
-		other     *daemonrecord.Record
-		held      int
-		placedLen int
+		name     string
+		dir      string
+		keep     driverHolds
+		held     int
+		programs string
 	}{
-		{"beside the daemon's program", "/opt/supper/bin", supper, 2, 1},
-		{"its home's drivers", "/h/supper/drivers", supper, 2, 1},
-		{"somewhere else", "/usr/local/bin", supper, 0, 3},
-		{"no other daemon", "/opt/supper/bin", nil, 0, 3},
+		{"beside the daemon's program", "/opt/supper/bin", driverHolds{others: []daemonrecord.Record{supper}}, 2, "supper"},
+		{"its home's drivers", "/h/supper/drivers", driverHolds{others: []daemonrecord.Record{supper}}, 2, "supper"},
+		{"beside the second of two programs", "/opt/zm/bin", driverHolds{others: []daemonrecord.Record{supper, zm}}, 2, "zm"},
+		{"somewhere else", "/usr/local/bin", driverHolds{others: []daemonrecord.Record{supper, zm}}, 0, ""},
+		{"no other daemon", "/opt/supper/bin", driverHolds{}, 0, ""},
+		{"records unread", "/usr/local/bin", driverHolds{unread: errors.New("records open to others")}, 2, ""},
 	} {
-		place, held := withoutAttachedDrivers(names, tc.dir, tc.other)
-		if len(held) != tc.held || len(place) != tc.placedLen {
-			t.Errorf("%s: place %v held %v", tc.name, place, held)
+		place, held := tc.keep.split(names, tc.dir)
+		if len(held.names) != tc.held || len(place) != len(names)-tc.held || strings.Join(held.programs, ",") != tc.programs || (held.unread != nil) != (tc.keep.unread != nil) {
+			t.Errorf("%s: place %v held %+v", tc.name, place, held)
 		}
+	}
+
+	// A files-only upgrade while two programs' daemons are down, potluck's
+	// binary beside the one that did not start last: that one's drivers stay.
+	stage, dir := t.TempDir(), t.TempDir()
+	for _, n := range names {
+		for _, d := range []string{stage, dir} {
+			if err := os.WriteFile(filepath.Join(d, n), []byte(d), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	beside := daemonrecord.Record{Program: "supper", Exe: filepath.Join(dir, "supper"), Home: "/h/supper"}
+	var o bytes.Buffer
+	a := programApp(Program{}, nil, &o, io.Discard)
+	if err := a.upgradeFilesOnly(t.Context(), dir, stage, upgrade.Staged{Names: names}, driverHolds{others: []daemonrecord.Record{zm, beside}}, "the reason", false); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range names {
+		b, _ := os.ReadFile(filepath.Join(dir, n))
+		if placed := string(b) == stage; placed != (n == "potluck") {
+			t.Errorf("%s placed %v", n, placed)
+		}
+	}
+	if !strings.Contains(o.String(), "the daemon of supper runs its drivers from there") {
+		t.Errorf("said %q", o.String())
 	}
 }
 
@@ -609,7 +656,7 @@ func TestDownDaemonKeepsTheMachine(t *testing.T) {
 	}
 	supper := daemonrecord.Record{Program: "supper", Exe: supperExe, Home: supperHome, Socket: filepath.Join(supperHome, "supper.sock"),
 		PID: os.Getpid(), Modules: wiring.ComputeModules}
-	if _, err := daemonrecord.Write(context.Background(), records, supper); err != nil {
+	if err := daemonrecord.Write(context.Background(), records, supper); err != nil {
 		t.Fatal(err)
 	}
 	if err := daemonrecord.MarkStopped(records, supper, time.Now()); err != nil {
@@ -636,6 +683,10 @@ func TestDownDaemonKeepsTheMachine(t *testing.T) {
 			if c.ID == "daemon" && (c.Do != nil || !strings.Contains(c.Detail, "supper's")) {
 				t.Errorf("the menu's daemon check offers %+v: %q", c.Do, c.Detail)
 			}
+		}
+		// daemon stop has nothing to stop, and says whose daemon is down.
+		if o, e, code := runAs(t, "", "daemon", "stop"); code != 0 || !strings.Contains(o+e, "nothing to stop: this machine's Potluck daemon is supper's (home ~/.supper), and it is not running") {
+			t.Errorf("daemon stop while supper's daemon is down: exit %d\n%s%s", code, o, e)
 		}
 		if spawned != 0 {
 			t.Fatalf("started %d daemon(s) of potluck's beside supper's", spawned)
@@ -672,7 +723,7 @@ func TestDownDaemonKeepsTheMachine(t *testing.T) {
 	})}
 	go func() { _ = straySrv.Serve(strayLn) }()
 	strayRec := daemonrecord.Record{Program: config.Program, Exe: supperExe, Home: own, Socket: filepath.Join(own, SocketName), PID: os.Getpid(), Modules: wiring.ComputeModules}
-	if _, err := daemonrecord.Write(context.Background(), records, strayRec); err != nil {
+	if err := daemonrecord.Write(context.Background(), records, strayRec); err != nil {
 		t.Fatal(err)
 	}
 	_, e, code := runAs(t, "", "status")
@@ -704,7 +755,7 @@ func TestDownDaemonKeepsTheMachine(t *testing.T) {
 		time.Sleep(300 * time.Millisecond)
 		back := supper
 		back.Started = time.Now()
-		_, _ = daemonrecord.Write(context.Background(), records, back)
+		_ = daemonrecord.Write(context.Background(), records, back)
 		_ = srv.Serve(ln)
 	}()
 	a := programApp(Program{}, nil, io.Discard, io.Discard)
@@ -760,7 +811,7 @@ func TestDownDaemonKeepsTheMachine(t *testing.T) {
 		t.Fatal(err)
 	}
 	mine := daemonrecord.Record{Program: config.Program, Exe: supperExe, Home: own, Socket: filepath.Join(own, SocketName), PID: os.Getpid(), Modules: wiring.ComputeModules}
-	if _, err := daemonrecord.Write(context.Background(), records, mine); err != nil {
+	if err := daemonrecord.Write(context.Background(), records, mine); err != nil {
 		t.Fatal(err)
 	}
 	if err := daemonrecord.MarkStopped(records, mine, time.Now()); err != nil {

@@ -220,7 +220,7 @@ func TestHostImages(t *testing.T) {
 	// zm's record is there but its daemon does not answer: tahoe, which a
 	// share on zm's home used, is kept.
 	zmSock := filepath.Join(zmHome, "zm.sock")
-	if _, err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "zm", Home: zmHome, Socket: zmSock,
+	if err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "zm", Home: zmHome, Socket: zmSock,
 		PID: os.Getpid(), Protocol: api.WireProtocol, Modules: []string{rt.Name}}); err != nil { // bindings, and none of compute's other modules
 		t.Fatal(err)
 	}
@@ -426,7 +426,7 @@ func TestHostImagesForgetHome(t *testing.T) {
 	// A running daemon uses it (its record answers): not gone.
 	sock := filepath.Join(home, "other.sock")
 	(&imagesDaemon{}).serve(t, sock)
-	if _, err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "zm", Home: gone, Socket: sock,
+	if err := daemonrecord.Write(context.Background(), records, daemonrecord.Record{Program: "zm", Home: gone, Socket: sock,
 		PID: os.Getpid(), Protocol: api.WireProtocol}); err != nil {
 		t.Fatal(err)
 	}

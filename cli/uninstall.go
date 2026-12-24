@@ -82,11 +82,13 @@ order:
   2. leaves every pool this machine joined, and asks that pool's machine to
      revoke this one's token;
   3. on a Mac, removes the managed Softnet (the one root step; it asks for
-     your Mac password);
+     your Mac password), unless another program built on Potluck has a
+     daemon here, running or down: that daemon uses it too, so it stays;
   4. stops the daemon;
   5. removes the Softnet download softnet install --no-sudo kept, the daily
-     update job, the host override file and the lines install.sh added to a
-     shell startup file;
+     update job, the host override file (kept, as the managed Softnet is,
+     while another program's daemon uses it) and the lines install.sh added
+     to a shell startup file;
   6. on a Mac, with --with-tart, removes the Tart images Potluck pulled and
      the tart.app Potluck installed (below);
   7. on a Mac, deletes the image downloads a setup left unfinished (in
@@ -95,7 +97,8 @@ order:
      they hold, so the pools end for their members. --keep-home keeps both;
   8. removes the programs install.sh put in the directory this potluck runs
      from (potluck, its drivers, potluck-conformance, potluck-e2b and their
-     .prev copies), this one last.
+     .prev copies), this one last; the drivers stay where another program's
+     daemon, running or down, runs its drivers from (it pins them).
 
 A step that fails stops the run and says so; run it again to go on, since
 every step is safe to repeat. It never starts a daemon: with none running,
@@ -579,7 +582,8 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 			users = append(users, d.Program)
 		}
 	}
-	keepShared := func(what, plain string) bool {
+	// later is how a person removes it once no program uses it.
+	keepShared := func(what, plain, later string) bool {
 		if len(users) == 0 {
 			return false
 		}
@@ -588,12 +592,13 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 		if len(users) > 1 {
 			uses = "the Potluck daemons of " + who + " use"
 		}
-		left = append(left, fmt.Sprintf("%s: %s it too, so it stays", what, uses))
+		left = append(left, fmt.Sprintf("%s: %s it too, so it stays. Once no program uses it, remove it: %s", what, uses, later))
 		stays = append(stays, plain+", which "+who+" uses too")
 		return true
 	}
 
-	if store := softnetStore(); softnetGOOS == "darwin" && lexists(store.Dir) && !keepShared("the managed Softnet in "+store.Dir, "The network helper") {
+	if store := softnetStore(); softnetGOOS == "darwin" && lexists(store.Dir) && !keepShared("the managed Softnet in "+store.Dir, "The network helper",
+		store.ByHand(shellQuote)) {
 		steps = append(steps, uninstallStep{
 			id: "helper", will: "Remove the network helper (macOS asks for this Mac's password)", did: "Removed the network helper",
 			plan: "remove the managed Softnet in " + store.Dir + " (the one root step: asks for your Mac password)",
@@ -643,7 +648,8 @@ func (a *app) planUninstall(ctx context.Context, cfg *config.Config, f uninstall
 		})
 	}
 
-	if p := hostOverrideFile(); lexists(p) && !keepShared("the host override file "+p+" (what "+a.cmd("host set")+" and "+a.cmd("host pause")+" write)", "Your lending settings") {
+	if p := hostOverrideFile(); lexists(p) && !keepShared("the host override file "+p+" (what "+a.cmd("host set")+" and "+a.cmd("host pause")+" write)", "Your lending settings",
+		"rm "+shellQuote(p)) {
 		steps = append(steps, uninstallStep{
 			id: "limits", will: "Remove your lending settings", did: "Removed your lending settings",
 			plan: "remove the host override file " + p + " (what " + a.cmd("host set") + " and " + a.cmd("host pause") + " write)",

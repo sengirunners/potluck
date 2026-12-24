@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -86,11 +87,19 @@ type ProbeFunc func(keep func(daemonrecord.Record) bool) (live, down []daemonrec
 //     start made it, and nothing used it since). Two or more: refused,
 //     naming them; with such an own home, potluck's own instead, as when
 //     the records cannot be read.
-//  5. None runs, and the records keep exactly one such daemon that is down
-//     (its program still on this machine): that one, down true; potluck
-//     waits for it or says to start it, and never starts its own beside
-//     it. Two or more: as in 4.
+//  5. None runs, and the records keep one or more such daemons that are
+//     down (their programs still on this machine): the one that started
+//     last, down true, also when potluck's own home exists but holds
+//     nothing; potluck waits for it or says to start it, and never starts
+//     its own beside it. The person may start another of them instead: once
+//     that one runs, it is the machine's (4).
 //  6. Else potluck's own home (made on first use).
+//
+// A program counts once, by the record in its first file: a daemon of it on a
+// second home (Record.Second) is chosen only by POTLUCK_HOME, never in place
+// of the program's daemon while that restarts, and is no reason to refuse.
+// A record that cannot be read is an error only when the good ones choose
+// none.
 //
 // probe is called only when the rule needs the records, and asked only
 // about the daemons the rule could choose.
@@ -99,36 +108,31 @@ func Choose(f Facts, probe ProbeFunc) (other *daemonrecord.Record, down bool, er
 		return nil, false, nil
 	}
 	live, downs, err := probe(func(r daemonrecord.Record) bool {
-		return othersCompute(r) && (f.HomeEnv == "" || daemonrecord.SameHome(r.Home, f.HomeEnv))
+		if f.HomeEnv != "" {
+			return othersCompute(r) && daemonrecord.SameHome(r.Home, f.HomeEnv)
+		}
+		return machines(r)
 	})
 	switch {
-	case err != nil && (f.HomeEnv != "" || f.OwnHome):
+	case len(live) == 1 || (len(live) > 0 && f.HomeEnv != ""):
+		return &live[0], false, nil
+	case len(live) > 1 && f.OwnHome: // the person has a home, if an unused one: no refusal
 		return nil, false, nil
-	case err != nil:
+	case len(live) > 1:
+		return nil, false, &Many{Daemons: live}
+	case err != nil && len(downs) == 0 && f.HomeEnv == "" && !f.OwnHome:
 		return nil, false, fmt.Errorf("read this machine's daemon records: %w", err)
-	}
-	others, lead := live, "this machine runs more than one Potluck daemon"
-	if len(live) == 0 && f.HomeEnv == "" { // POTLUCK_HOME names a home: its own daemon's, started when needed
-		others, lead, down = downs, "no Potluck daemon runs on this machine, and more than one is down", true
-	}
-	switch {
-	case len(others) == 0:
-		return nil, false, nil
-	case len(others) == 1 || f.HomeEnv != "":
-		return &others[0], down, nil
-	case f.OwnHome: // the person has a home, if an unused one: no refusal
+	case len(downs) == 0 || f.HomeEnv != "": // POTLUCK_HOME names a home: its own daemon's, started when needed
 		return nil, false, nil
 	}
-	return nil, false, &Many{Daemons: others, Down: down, lead: lead}
+	last := slices.MaxFunc(downs, func(a, b daemonrecord.Record) int { return a.Started.Compare(b.Started) })
+	return &last, true, nil
 }
 
-// Many is Choose's refusal when two or more daemons of other programs could
-// be the machine's and potluck has no home of its own.
+// Many is Choose's refusal when two or more daemons of other programs run
+// and potluck has no home of its own.
 type Many struct {
 	Daemons []daemonrecord.Record
-	// Down: none of them runs; these are down (rule 5).
-	Down bool
-	lead string
 }
 
 func (e *Many) Error() string {
@@ -136,9 +140,9 @@ func (e *Many) Error() string {
 	for _, r := range e.Daemons {
 		names = append(names, fmt.Sprintf("%s's at %s", r.Program, Tilde(r.Home)))
 	}
-	return fmt.Sprintf("%s (%s) and potluck has no home of its own: "+
+	return fmt.Sprintf("this machine runs more than one Potluck daemon (%s) and potluck has no home of its own: "+
 		"choose one with %s=<its home>, or set %s to a new directory for potluck's own daemon",
-		e.lead, strings.Join(names, ", "), config.HomeEnv(), config.HomeEnv())
+		strings.Join(names, ", "), config.HomeEnv(), config.HomeEnv())
 }
 
 // Vars name the environment variables Resolve reads: the one that sets the
@@ -204,10 +208,10 @@ func Stray(ctx context.Context, h Home) *daemonrecord.Record {
 	if h.PassedOver == "" {
 		return nil
 	}
-	live, err := daemonrecord.Live(ctx, func(r daemonrecord.Record) bool {
+	live, _ := daemonrecord.Live(ctx, func(r daemonrecord.Record) bool { // a bad file (its error) hides no good record
 		return r.Program == config.Program && daemonrecord.SameHome(r.Home, h.PassedOver)
 	})
-	if err != nil || len(live) == 0 {
+	if len(live) == 0 {
 		return nil
 	}
 	return &live[0]
@@ -233,7 +237,7 @@ func Starting(ctx context.Context, v Vars, h Home) *daemonrecord.Record {
 	if fi, err := os.Stat(daemonrecord.Dir()); err != nil || !fi.IsDir() {
 		return nil
 	}
-	return waitLive(ctx, othersCompute)
+	return waitLive(ctx, machines)
 }
 
 // othersCompute reports that r is a daemon of another program than potluck
@@ -242,6 +246,12 @@ func Starting(ctx context.Context, v Vars, h Home) *daemonrecord.Record {
 func othersCompute(r daemonrecord.Record) bool {
 	return r.Program != config.Program && r.Serves(wiring.ComputeModules...)
 }
+
+// machines reports that Choose may pick r for a potluck with no home named:
+// another program's daemon that serves compute, not a second home's.
+// Starting waits for the same ones, or it would refuse every command over a
+// daemon Choose never picks.
+func machines(r daemonrecord.Record) bool { return othersCompute(r) && !r.Second }
 
 // Others is every daemon of another program that serves compute, running or
 // down while its program is still on this machine (daemonrecord.Probe),
@@ -274,7 +284,7 @@ func Back(ctx context.Context, h Home) *daemonrecord.Record {
 // none, or ctx ended.
 func waitLive(ctx context.Context, keep func(daemonrecord.Record) bool) *daemonrecord.Record {
 	for deadline := time.Now().Add(StartWait); ; {
-		if live, err := daemonrecord.Live(ctx, keep); err == nil && len(live) > 0 {
+		if live, _ := daemonrecord.Live(ctx, keep); len(live) > 0 {
 			return &live[0]
 		}
 		if !time.Now().Before(deadline) {

@@ -4,7 +4,6 @@ import (
 	"context"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"time"
 
@@ -13,28 +12,21 @@ import (
 )
 
 // writeRecord writes this daemon's machine record (daemonrecord), listening
-// on sock: its program, binary, home, socket, process, build and the
-// modules its routes come from. ok: written (Serve marks it stopped on the
-// way out). A record that cannot be written is logged: the daemon serves on,
-// and clients with no home of their own do not find it.
+// on sock: its program, binary (and the path it was started by), home,
+// socket, process, build and the modules its routes come from. ok: written
+// (Serve marks it stopped on the way out). A record that cannot be written is
+// logged: the daemon serves on, and clients with no home of their own do not
+// find it.
 func (dm *Daemon) writeRecord(ctx context.Context, sock string) (daemonrecord.Record, bool) {
 	d := dm.Deps
-	exe, err := os.Executable()
-	if err == nil {
-		if r, err := filepath.EvalSymlinks(exe); err == nil {
-			exe = r
-		}
-	}
-	rec := daemonrecord.Record{Program: dm.program, Exe: exe, Home: d.Config.Home, Socket: sock, PID: os.Getpid(),
+	exe, invoked, _ := daemonrecord.Executable()
+	rec := daemonrecord.Record{Program: dm.program, Exe: exe, Invoked: invoked, Home: d.Config.Home, Socket: sock, PID: os.Getpid(),
 		Protocol: api.WireProtocol, Version: api.Version, Modules: dm.routeModules(), Started: d.Started}
-	written, err := daemonrecord.Write(ctx, daemonrecord.Dir(), rec)
-	switch {
-	case err != nil:
+	if err := daemonrecord.Write(ctx, daemonrecord.Dir(), rec); err != nil {
 		d.Log.Warn("could not write this daemon's machine record", "dir", daemonrecord.Dir(), "err", err)
-	case !written && daemonrecord.Dir() != "":
-		d.Log.Info("another daemon of this program already holds the machine record; this one is not the machine's", "program", dm.program)
+		return rec, false
 	}
-	return rec, written && err == nil
+	return rec, daemonrecord.Dir() != ""
 }
 
 // markRecordStopped marks rec stopped if it is still this daemon's: the

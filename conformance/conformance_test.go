@@ -146,6 +146,13 @@ var (
 	failedSet = map[string]bool{}
 )
 
+// superviseLate is a loaded host whose acquire waits past its short ttl for
+// what enforces the deadline.
+func superviseLate(o *Options) {
+	o.Config["supervise_late_ms"] = "2500"
+	o.Only = []string{"renew"}
+}
+
 func TestGoodDrivers(t *testing.T) {
 	for _, c := range []struct {
 		name, kind, bug string
@@ -198,6 +205,14 @@ func TestGoodDrivers(t *testing.T) {
 		// A loaded host: the run starts with too little of its short ttl left to be seen alive.
 		{name: "run that starts near its deadline", kind: "run", edit: func(o *Options) { o.Config["start_late_ms"] = "1800"; o.Only = []string{"expiry"} },
 			wantRan: []string{"alive before its deadline", "a short ttl ends the resource with no release and no call to the driver"}},
+		// A loaded host: a box's supervisor, which enforces its deadline, starts
+		// long after it was launched, past the short ttl and the grace.
+		{name: "box whose supervisor starts late", kind: "box", edit: func(o *Options) { o.Config["supervise_late_ms"] = "6000"; o.Only = []string{"persist"} },
+			wantRan: []string{"a persistent box's deadline stops it (not expired), and start brings its disk back"}},
+		// The same host: the acquire answers past the short ttl, too late to renew.
+		{name: "box that is up past its deadline", kind: "box", edit: superviseLate, wantRan: []string{renewOutlives}},
+		{name: "db that is up past its deadline", kind: "db", edit: superviseLate, wantRan: []string{renewOutlives}},
+		{name: "run that is up past its deadline", kind: "run", edit: superviseLate, wantRan: []string{renewOutlives}},
 		// A loaded host: an exec's setup takes longer than its 1 s timeout_s.
 		{name: "box whose exec setup is slow", kind: "box", edit: func(o *Options) { o.Config["exec_setup_ms"] = "1500"; o.Only = []string{"lifecycle", "expiry"} },
 			wantRan: []string{"exec past timeout_s answers exit 124 in time and ends what the command started", "a timed-out command's secrets are gone", "alive before its deadline"}},

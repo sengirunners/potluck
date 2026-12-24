@@ -13,7 +13,6 @@ import (
 	"slices"
 	"strings"
 
-	"github.com/sengirunners/potluck/attach"
 	"github.com/sengirunners/potluck/hostsetup"
 	"github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/kit/release"
@@ -38,10 +37,9 @@ func homeLeftover(home string) string {
 }
 
 // ownBesideDown makes this run's home potluck's own (there or not) when the
-// machine's daemon is another program's and down (attach.Home.Down), or when
-// the rule refused because two or more are down (attach.Many): uninstall
-// takes nothing from such a daemon's home, so only a running one refuses it
-// (notWhileAttached). What else such a program uses (the drivers beside its
+// machine's daemon is another program's and down (attach.Home.Down):
+// uninstall takes nothing from such a daemon's home, so only a running one
+// refuses it (notWhileAttached). What else such a program uses (the drivers beside its
 // binary, the managed Softnet, the host override file) uninstall keeps
 // whatever home it takes, for every other program's daemon, running or down
 // (attach.Others, planUninstall).
@@ -49,9 +47,7 @@ func (a *app) ownBesideDown() error {
 	if !a.own || os.Getenv(EnvHome) != "" {
 		return nil
 	}
-	h, err := a.home()
-	var many *attach.Many
-	if !(err == nil && h.Down != nil) && !(errors.As(err, &many) && many.Down) {
+	if h, err := a.home(); err != nil || h.Down == nil {
 		return nil
 	}
 	own, err := config.HomeDir()

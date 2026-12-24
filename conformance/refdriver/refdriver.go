@@ -49,10 +49,10 @@ func Main() (code int, handled bool) {
 	case flagDriver:
 		return driver(os.Args[2], os.Args[3]), true
 	case flagSupervise:
-		if len(os.Args) < 5 {
+		if len(os.Args) < 6 {
 			return 2, true
 		}
-		return supervise(os.Args[2], os.Args[3], os.Args[4]), true
+		return supervise(os.Args[2], os.Args[3], os.Args[4], os.Args[5]), true
 	case flagListen:
 		return listenUntil(os.Args[2], os.Args[3]), true // servestops.go
 	case flagHold:
@@ -319,6 +319,7 @@ type record struct {
 	Seal                     bool     // the box's release said seal: its build volumes are sealed (volumes.go)
 	KeepPaths                []string // that release's keep: all its build volumes keep (keepOnly)
 	PID, Supervisor, Polled  int
+	Watched                  bool // its supervisor is up and enforcing the deadline: the acquire of a box or database answers only then (waitWatched)
 	Releases                 int
 	Exit                     *int
 	Start, Deadline, End     time.Time
@@ -749,8 +750,12 @@ func (d *drv) acquire(req request) (any, error) {
 			res, err = d.acquireLocked(kind, a)
 			return err
 		})
-		if h, ok := res["handle"].(string); ok && err == nil && kind == "run" {
-			err = d.waitRun(h)
+		if h, ok := res["handle"].(string); ok && err == nil {
+			if kind == "run" { // a short one can end before its supervisor's first pass: never Watched
+				err = d.waitRun(h)
+			} else {
+				err = d.waitWatched(h)
+			}
 		}
 	}
 	if d.progressServed() {
@@ -1009,7 +1014,7 @@ func (d *drv) superviseRecord(r record) error {
 	if err != nil {
 		return err
 	}
-	cmd := exec.Command(self, flagSupervise, d.state, r.Handle, d.bug)
+	cmd := exec.Command(self, flagSupervise, d.state, r.Handle, d.bug, d.cfg["supervise_late_ms"])
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
 	if err := cmd.Start(); err != nil {
 		return err
@@ -1080,7 +1085,23 @@ func (d *drv) checkoutInto(r record) error {
 	return nil
 }
 
-// waitRun answers once the run has started, or (a bug) has ended.
+// waitWatched answers once a box's or database's supervisor is up. Its deadline
+// runs from the acquire, and nothing else ends it: a detached process can
+// start seconds late on a loaded host, and an acquire that answered before
+// then left a resource past its deadline still live.
+func (d *drv) waitWatched(handle string) error {
+	p := d.file(handle)
+	for deadline := time.Now().Add(60 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		r, err := load(p)
+		if err != nil || r.Watched {
+			return err
+		}
+	}
+	return refuse("unavailable", "%s: its supervisor did not start", handle)
+}
+
+// waitRun answers once the run has started, or (a bug) has ended. Its
+// supervisor starts it, so a started run has one up.
 func (d *drv) waitRun(handle string) error {
 	p := d.file(handle)
 	for deadline := time.Now().Add(10 * time.Second); time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
@@ -1423,7 +1444,10 @@ func closed(window string) bool {
 }
 
 // supervise lives as long as the resource and is what enforces its deadline.
-func supervise(state, handle, bug string) int {
+// late (config supervise_late_ms) stands in for a loaded host, where this
+// detached process starts that many milliseconds after it was launched.
+func supervise(state, handle, bug, late string) int {
+	time.Sleep(time.Duration(atoi(late)) * time.Millisecond)
 	p := recordFile(state, handle)
 	r, err := load(p)
 	if err != nil {
@@ -1486,6 +1510,12 @@ func supervise(state, handle, bug string) int {
 			if err != nil {
 				over = true
 				return err
+			}
+			if !r.Watched { // the acquire waiting in waitWatched may answer now
+				r.Watched = true
+				if err := save(state, r); err != nil {
+					return err
+				}
 			}
 			switch {
 			case enforces && r.Persist && r.State == "ready" && time.Now().After(r.Deadline) && bug != "persist-deadline-expires":

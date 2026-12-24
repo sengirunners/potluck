@@ -9,11 +9,13 @@ package cli
 // second daemon beside it.
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"github.com/sengirunners/potluck/attach"
 	"path/filepath"
+
+	"github.com/sengirunners/potluck/attach"
 
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/config"
@@ -135,7 +137,7 @@ func (a *app) downError(d, stray *daemonrecord.Record) *api.Error {
 	return &api.Error{Code: api.CodeUnavailable,
 		Message: msg,
 		Hint: fmt.Sprintf("start %s (%s); %s's commands use its daemon once it runs (to use %s on its own instead, %s)",
-			d.Program, attach.Tilde(d.Exe), programName, programName, alone()),
+			d.Program, attach.Tilde(cmp.Or(d.Binary(), d.Exe)), programName, programName, alone()),
 		Plain: fmt.Sprintf("Potluck on this Mac is part of %s, which isn't running. Start %s, then try again.", d.Program, d.Program)}
 }
 
@@ -208,7 +210,7 @@ func (a *app) refuseBesideOther() error {
 			"to run a separate "+programName+" daemon on purpose, set %s=<dir>", h.Other.Program, attach.Tilde(h.Other.Home), h.Other.PID, EnvHome)
 	case h.Down != nil:
 		return fmt.Errorf("%s; start %s (%s) instead, or, to use "+programName+" on its own, %s",
-			othersHome(h), h.Down.Program, attach.Tilde(h.Down.Exe), alone())
+			othersHome(h), h.Down.Program, attach.Tilde(cmp.Or(h.Down.Binary(), h.Down.Exe)), alone())
 	case h.Owner != "":
 		return fmt.Errorf("%s; start it with that program's command, or set %s=<dir> for a separate "+programName+" daemon",
 			othersHome(h), EnvHome)
