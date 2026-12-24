@@ -163,13 +163,14 @@ func TestDaemonBoundsAPublish(t *testing.T) {
 }
 
 // A run that ended before its acquire was found again (the driver made it and
-// failed without an answer; list finds it ended) still carries its publish and
-// exit: they are asked of the driver once, when it is found.
+// failed without an answer; list finds it ended) still carries its publish,
+// exit and why: they are asked of the driver once, when it is found.
 func TestRunFoundEndedByListCarriesItsPublish(t *testing.T) {
 	ctx := context.Background()
 	fail := filepath.Join(t.TempDir(), "fail-next-acquire")
 	owner := publishDaemon(t, "", publishScript, func(ref string) string {
-		return inFront(t, ref, fmt.Sprintf(`case "$in" in *'"verb":"acquire"'*) if [ -e %q ]; then rm -f %q; sleep 2; echo 'not an answer'; exit 1; fi ;; esac`, fail, fail))
+		return inFront(t, ref, fmt.Sprintf(`case "$in" in *'"verb":"acquire"'*) if [ -e %q ]; then rm -f %q; sleep 2; echo 'not an answer'; exit 1; fi ;;
+*'"verb":"status"'*) out=$(printf '%%s' "$out" | sed 's/"state": *"ended"/"state":"ended","why":"out of memory"/') ;; esac`, fail, fail))
 	})
 	touch(t, fail)
 	req := computeapi.AcquireRunTargetRequest{RequestID: "lost1", Ref: "main", Script: "probe.sh", TTLS: 60}
@@ -188,7 +189,7 @@ func TestRunFoundEndedByListCarriesItsPublish(t *testing.T) {
 		}
 	}
 	const want = `{"url":"https://example.test/a","n":2}`
-	if h.State != "ended" || string(h.Publish) != want || h.Exit == nil || *h.Exit != 0 {
-		t.Errorf("the run found ended: %+v, want publish %s and exit 0", h, want)
+	if h.State != "ended" || string(h.Publish) != want || h.Exit == nil || *h.Exit != 0 || h.Why != "out of memory" {
+		t.Errorf("the run found ended: %+v, want publish %s, exit 0 and why", h, want)
 	}
 }

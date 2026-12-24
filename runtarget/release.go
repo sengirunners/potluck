@@ -44,7 +44,7 @@ func (s *Service) release(r *http.Request) (any, error) {
 		}
 		// A failed release cannot verify an unchecked or rejected box.
 		if !ans.Released && (rw.State != stateAcquiring || terminal(st.State)) {
-			u.state, u.publish = st.State, st.publishOf()
+			u.state, u.publish, u.why = st.State, st.publishOf(), st.whyOf()
 		}
 	}
 	if ans.Released {

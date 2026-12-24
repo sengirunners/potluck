@@ -453,6 +453,44 @@ func TestOnlyAMissingHandleIsALostBox(t *testing.T) {
 	}
 }
 
+// A lost box says why: the driver's own word, one line, kept with the handle
+// once it ended; a box its host no longer has says that.
+func TestAnEndedHandleSaysWhy(t *testing.T) {
+	rp := newRelayPair(t)
+	why := func(h computeapi.RunTargetHandle) (string, string) {
+		t.Helper()
+		st, err := computeclient.RunTargetStatus(context.Background(), rp.owner, lent, idOf(h.Handle))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return st.State, st.Why
+	}
+	answers := func(v string) func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) {
+		return func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) { return json.RawMessage(v), nil }
+	}
+	h := rp.acquire(t, "r1", 60)
+	rp.answer = answers(`{"handle":"x","state":"ready","why":"not over yet"}`)
+	if st, w := why(h); st != "ready" || w != "" {
+		t.Errorf("a live box: %s %q; want ready and no why", st, w)
+	}
+	rp.answer = answers(`{"handle":"x","state":"lost","why":"the box was killed:\nout of memory\u001b[31m\u009b (limit 8192 MB)"}`)
+	const want = "the box was killed: out of memory [31m (limit 8192 MB)"
+	for range 2 { // the second is the record: an ended handle's host is not asked
+		if st, w := why(h); st != "lost" || w != want {
+			t.Errorf("a lost box: %s %q; want lost and %q", st, w, want)
+		}
+		rp.answer = answers(`{"handle":"x","state":"lost","why":"another story"}`)
+	}
+	rp.answer = nil
+	g := rp.acquire(t, "r2", 60)
+	rp.answer = func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) {
+		return nil, rt.NoHandle(api.NotFound("handle", g.Handle))
+	}
+	if st, w := why(g); st != "lost" || w != "its machine no longer knows it" {
+		t.Errorf("a box its host no longer has: %s %q", st, w)
+	}
+}
+
 // A host on a build without the marker answers a plain not_found for a handle
 // it no longer has. That is not taken as the box being gone (it is what a
 // host out of the project answers too), so the backstop is the sweep: 15

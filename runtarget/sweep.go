@@ -114,7 +114,7 @@ func (s *Service) Sweep(ctx context.Context) {
 				failed[rw.Target] = true
 			}
 			if !bound || now.After(exp.Add(lostAfter)) {
-				_ = s.record(ctx, p.ID, p.DB, rw.Target, rw.RequestID, upd{state: stateLost})
+				_ = s.record(ctx, p.ID, p.DB, rw.Target, rw.RequestID, upd{state: stateLost, why: "its lease ended and its machine did not say how"})
 			}
 		}
 	}

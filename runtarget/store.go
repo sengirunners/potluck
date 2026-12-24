@@ -41,6 +41,8 @@ var handleMigrations = []store.Migration{
 	// A box a driver's list found after its acquire was cut off: held,
 	// never ready, until a retry's answer is checked (acquires.go recordFound).
 	{Kind: store.KindProject, Name: "runtarget/0017_recovered", Script: recoveredDDL},
+	// Why a handle ended (status's why).
+	{Kind: store.KindProject, Name: "runtarget/0018_why", Script: whyDDL},
 }
 
 // markCancelled records that a cancel of an acquire with no handle yet
@@ -116,6 +118,9 @@ const placementVMDDL = `ALTER TABLE run_handles ADD COLUMN placement_vm INTEGER 
 // recoveredDDL marks a box found by list, its making unchecked (acquires.go).
 const recoveredDDL = `ALTER TABLE run_handles ADD COLUMN recovered INTEGER NOT NULL DEFAULT 0;`
 
+// whyDDL adds why a handle ended, "" when nobody said.
+const whyDDL = `ALTER TABLE run_handles ADD COLUMN why TEXT NOT NULL DEFAULT '';`
+
 // publishDDL adds what an ended run published: JSON, "" for none.
 const publishDDL = `ALTER TABLE run_handles ADD COLUMN publish TEXT NOT NULL DEFAULT '';`
 
@@ -176,7 +181,7 @@ func terminal(state string) bool {
 }
 
 const handleCols = `target, request_id, request, COALESCE(handle,''), kind, actor, state, ref, commit_sha, script,
-  exit_code, expires_at, ttl_s, log, spend_unit, spend_amount, created, ended, size, image_digest, acquired, area, persist, started, started_spend, cancelled, self_renew, publish, placement_vm, recovered`
+  exit_code, expires_at, ttl_s, log, spend_unit, spend_amount, created, ended, size, image_digest, acquired, area, persist, started, started_spend, cancelled, self_renew, publish, placement_vm, recovered, why`
 
 type row struct {
 	computeapi.RunTargetHandle
@@ -198,7 +203,7 @@ func scanRow(sc interface{ Scan(...any) error }) (row, error) {
 	var unit, publish string
 	err := sc.Scan(&r.Target, &r.RequestID, &r.request, &r.Handle, &r.Kind, &r.Actor, &r.State, &r.Ref, &r.Commit,
 		&r.Script, &exit, &r.ExpiresAt, &r.TTLS, &r.Log, &unit, &amount, &r.Created, &r.Ended, &r.Size, &r.ImageDigest, &r.Acquired, &r.Area,
-		&r.Persist, &r.Started, &startedAmount, &r.cancelled, &r.SelfRenew, &publish, &r.placementVM, &r.recovered)
+		&r.Persist, &r.Started, &startedAmount, &r.cancelled, &r.SelfRenew, &publish, &r.placementVM, &r.recovered, &r.Why)
 	if err != nil {
 		return r, err
 	}
@@ -373,7 +378,10 @@ func update(ctx context.Context, db *sql.DB, target, requestID string, u upd, no
 	ended := ""
 	if terminal(u.state) {
 		ended = now
-	} else if held && u.handle == "" {
+	} else {
+		u.why = ""
+	}
+	if ended == "" && held && u.handle == "" {
 		// Status or release may have started before a rejected reconnect.
 		// Only an acquire answer carrying the handle can promote a held box.
 		u.state = ""
@@ -405,6 +413,7 @@ func update(ctx context.Context, db *sql.DB, target, requestID string, u upd, no
   spend_amount = CASE WHEN ? IS NOT NULL AND (spend_amount IS NULL OR ?>spend_amount) THEN ? ELSE spend_amount END,
   billed = CASE WHEN ?=0 AND ended='' THEN 0 ELSE billed END,
   publish = CASE WHEN ?<>'' AND publish='' AND ended='' AND ?=? THEN ? ELSE publish END,
+  why = CASE WHEN ?<>'' AND ended='' THEN ? ELSE why END,
   ended = CASE WHEN ended='' THEN ? ELSE ended END
 WHERE target=? AND request_id=?`,
 		u.handle, u.recovered, u.handle, u.acquired, u.acquired, stateAcquiring, u.state, u.state,
@@ -417,6 +426,7 @@ WHERE target=? AND request_id=?`,
 		amount, amount, amount,
 		billed,
 		string(u.publish), u.state, stateEnded, string(u.publish),
+		ended, u.why,
 		ended,
 		target, requestID)
 	if err != nil {
@@ -438,6 +448,8 @@ type upd struct {
 	spend                                 *computeapi.RunTargetSpend
 	// publish is what an ended run published, already bounded (publishOf).
 	publish json.RawMessage
+	// why is kept only by the write that ends the row.
+	why string
 }
 
 // setBox records a box's size, booted image digest and whether it keeps

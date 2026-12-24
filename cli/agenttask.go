@@ -374,7 +374,11 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 				if r.State == "exited" {
 					r.State = "lost"
 				}
-				return r, false, fmt.Errorf("%w; sandbox %s was lost before collection completed, its commits could not be recovered", err, sid)
+				why := ""
+				if h.Why != "" {
+					why = " (" + h.Why + ")"
+				}
+				return r, false, fmt.Errorf("%w; sandbox %s was lost%s before collection completed, its commits could not be recovered", err, sid, why)
 			}
 			return r, true, fmt.Errorf("%w; keeping the sandbox until its lease ends. If available, try %s to copy its work, %s to end it or %s for more time", err,
 				o.p.cmd("sandbox cp "+sid+" :"+agentTaskDir(bx.key)+"/"+agenttasks.OutDir+" ./agent-task-out"), o.p.cmd("sandbox rm "+sid), o.p.cmd("sandbox extend "+sid+" --ttl 1h"))

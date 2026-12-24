@@ -23,7 +23,7 @@ func TestSpendBookkeeping(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL+";"+whyDDL); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Date(2026, 11, 6, 15, 0, 0, 0, time.UTC) // a Friday
@@ -107,7 +107,7 @@ func TestEndedRows(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL+";"+whyDDL); err != nil {
 		t.Fatal(err)
 	}
 	base := time.Date(2026, 11, 6, 12, 0, 0, 0, time.UTC)
@@ -153,7 +153,7 @@ func TestEndedOrderWithinASecond(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL+";"+whyDDL); err != nil {
 		t.Fatal(err)
 	}
 	sec := time.Date(2026, 11, 6, 12, 0, 5, 0, time.UTC)
@@ -200,7 +200,7 @@ func TestPublishIsKeptOnceAtTheEnd(t *testing.T) {
 	}
 	defer db.Close()
 	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL+";"+whyDDL); err != nil {
 		t.Fatal(err)
 	}
 	at := time.Date(2026, 11, 6, 15, 0, 0, 0, time.UTC).Format(tsLayout)
@@ -241,7 +241,7 @@ func TestRecoveredStaleStatus(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL); err != nil {
+	if _, err := db.ExecContext(ctx, handlesDDL+";"+boxDDL+";"+areaDDL+";"+persistDDL+";"+startedSpendDDL+";"+cancelledDDL+";"+selfRenewDDL+";"+publishDDL+";"+placementVMDDL+";"+recoveredDDL+";"+whyDDL); err != nil {
 		t.Fatal(err)
 	}
 	now := time.Now().UTC().Format(tsLayout)

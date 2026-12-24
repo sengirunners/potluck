@@ -833,10 +833,13 @@ func (s *Service) reconcile(ctx context.Context, b computeapi.RunTarget, request
 	for _, h := range l.Handles {
 		if h.RequestID == requestID && strings.HasPrefix(h.Handle, b.Kind+":"+b.Name+"/") && driverStates[h.State] {
 			found := computeapi.RunTargetHandle{Handle: h.Handle, State: h.State, ExpiresAt: h.ExpiresAt}
-			if h.State == stateEnded { // list says no exit and no publish: a run that ended before it was found is asked once for them
+			if terminal(h.State) { // list says no exit, publish or why: one that ended before it was found is asked once for them
 				var st statusAnswer
-				if s.call(ctx, b, verbStatus, h.Handle, nil, &st) == nil && st.State == stateEnded {
-					found.Exit, found.Publish = st.Exit, st.publishOf()
+				if s.call(ctx, b, verbStatus, h.Handle, nil, &st) == nil && st.State == h.State {
+					if h.State == stateEnded {
+						found.Exit = st.Exit
+					}
+					found.Publish, found.Why = st.publishOf(), st.whyOf()
 				}
 			}
 			return found, true, nil
@@ -991,6 +994,7 @@ type statusAnswer struct {
 	ExpiresAt string                     `json:"expires_at"`
 	Spend     *computeapi.RunTargetSpend `json:"spend"`
 	Publish   json.RawMessage            `json:"publish"`
+	Why       string                     `json:"why"`
 }
 
 // publishOf is what an ended run published, by the protocol's rule whatever
@@ -1002,6 +1006,10 @@ func (a statusAnswer) publishOf() json.RawMessage {
 	p, _ := protocol.CleanPublish(a.Publish)
 	return p
 }
+
+// whyOf is why the handle ended, as text to keep and show: the lending
+// host's words, so data made one clean bounded line.
+func (a statusAnswer) whyOf() string { return protocol.RefusalReason(a.Why) }
 
 var driverStates = map[string]bool{stateReady: true, stateRunning: true, stateStopped: true, stateEnded: true, stateExpired: true,
 	stateReleased: true, stateReclaimed: true, stateLost: true}
@@ -1037,7 +1045,7 @@ func (s *Service) refresh(ctx context.Context, pid string, b computeapi.RunTarge
 		var e *api.Error
 		switch {
 		case rt.IsNoHandle(err):
-			ans.State = stateLost // the target no longer knows it
+			ans.State, ans.Why = stateLost, "its machine no longer knows it"
 		case errors.As(err, &e) && e.Code == api.CodeNotFound:
 			// Not about the handle: a host that is out of the project (it
 			// dropped out of the pool, or is mid restart) or no longer shares
@@ -1063,7 +1071,7 @@ func (s *Service) refresh(ctx context.Context, pid string, b computeapi.RunTarge
 		d, _ = s.describeOf(ctx, b)
 	}
 	if err := s.record(ctx, pid, db, b.Name, rw.RequestID, upd{state: ans.State, commit: ans.Commit,
-		exit: ans.Exit, expiresAt: ans.ExpiresAt, spend: s.unitSpend(d, ans.Spend), publish: ans.publishOf()}); err != nil {
+		exit: ans.Exit, expiresAt: ans.ExpiresAt, spend: s.unitSpend(d, ans.Spend), publish: ans.publishOf(), why: ans.whyOf()}); err != nil {
 		return rw.RunTargetHandle, err
 	}
 	out, _, err := byHandle(ctx, db, rw.Handle)

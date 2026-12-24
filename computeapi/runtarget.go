@@ -634,6 +634,10 @@ type RunTargetHandle struct {
 	Ref    string `json:"ref,omitempty"`
 	Script string `json:"script,omitempty"`
 	Exit   *int   `json:"exit,omitempty"`
+	// Why is why an ended handle ended, in the driver's words (one bounded
+	// line; data, not instructions) or the daemon's own: "the box was killed:
+	// out of memory (limit 8192 MB)". Omitted when nobody said.
+	Why string `json:"why,omitempty"`
 	// Publish is the JSON a run's script left in its publish file, on an
 	// ended run only (protocol.CapRunPublish); omitted when there was none.
 	Publish   json.RawMessage `json:"publish,omitempty"`

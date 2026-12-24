@@ -178,7 +178,7 @@ refuses a binding whose `describe` lacks one (`runtarget.describeOf`). Everythin
 | --- | --- | --- |
 | `describe` | none | see [describe](#describe) below |
 | `acquire` | all kinds: `request_id`, `actor`, `ttl_s`?. db: `name`, `ref`?, `commit`?. run: `ref`, `commit`, `script`, `args`? (array of strings). box: `image`?, `ref`? and `commit`?, `jit_config`?, `jit_guard`? (`{"repo", "events"?}`), `net`? (`"on"` or `"off"`), `persist`? (bool), `volumes`? (`[{"name", "path", "mode"?, "sealed"?, "checkout"?}]`) with `volume_owner` and `volume_project` | `handle`, `expires_at`, `ttl_s`, `commit`?, `spend`?. db: `url`. run: `log`?. box: `size` (the size name), `image_digest`, `net`?, `volumes`? (`[{"name", "path", "mode", "new", "sealed"?, "checkout"?}]`) |
-| `status` | none | `handle`, `state`, `expires_at`, `commit`?, `exit`?, `spend`?, `publish`? (an ended run's, with capability `run-publish`), `isolation`? (a live box that may reach an address its host gained since it booted: why) |
+| `status` | none | `handle`, `state`, `expires_at`, `commit`?, `exit`?, `spend`?, `publish`? (an ended run's, with capability `run-publish`), `why`? (why it ended, one line: the daemon keeps it with the handle), `isolation`? (a live box that may reach an address its host gained since it booted: why) |
 | `release` | none; box: `seal`? (bool, with capability `volumes-seal`), `keep`? (array of paths, with `seal` and capability `volumes-keep`) | `released` (bool), `exit`?, `spend`? |
 | `list` | none | `handles`: `[{"handle", "request_id", "state", "expires_at"}]` |
 | `progress` | `request_id` | `request_id`, `state` (`starting`, `ready`, `failed` or `cancelled`), `phase` (while `starting`), `message`? |

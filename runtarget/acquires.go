@@ -714,7 +714,7 @@ func (s *Service) recordFound(ctx context.Context, project string, db *sql.DB, b
 			recovered = !rw.pendingRelease()
 		}
 	}
-	return s.record(ctx, project, db, b.Name, requestID, upd{handle: h.Handle, recovered: recovered, state: state, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish})
+	return s.record(ctx, project, db, b.Name, requestID, upd{handle: h.Handle, recovered: recovered, state: state, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish, why: h.Why})
 }
 
 // notRelayed ends HostCall's refusal of a verb it does not relay; daemons

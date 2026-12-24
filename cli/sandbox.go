@@ -279,6 +279,9 @@ func (a *app) printHandle(h computeapi.RunTargetHandle, who bool) error {
 	when := " expires=" + h.ExpiresAt
 	if h.Ended != "" {
 		when = " ended=" + h.Ended
+		if h.Why != "" {
+			when += " why=" + strconv.Quote(h.Why)
+		}
 	}
 	switch {
 	case h.State == computeapi.StateStopped: // a stopped sandbox's expires is its kept disk's

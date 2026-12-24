@@ -510,8 +510,8 @@ func (d *drv) status(handle string) (any, error) {
 	if r.Exit != nil {
 		out["exit"] = *r.Exit
 	}
-	if r.Why != "" {
-		out["why"] = r.Why
+	if why := r.jobWhy(); why != "" { // kept by the pool and shown to its admins: redacted, as the job list's
+		out["why"] = why
 	}
 	if r.Rules != "" && r.live() {
 		out["isolation"] = r.Rules // softnetwatch.go

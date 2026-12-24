@@ -1788,7 +1788,11 @@ func (s *Service) Watch(ctx context.Context) {
 		case err == nil && (h.State == "reclaimed" || h.State == "expired" || h.State == "lost"):
 			// Only reclaimed is the host taking it back; expired and lost are
 			// the box failing (its VM stopped, its supervisor died).
-			s.boxEnded(ctx, l, sub, svc, j, "its box on "+j.target+" ended ("+h.State+")", h.State != "reclaimed")
+			how := h.State
+			if h.Why != "" && h.State != "expired" { // boxGone knows an expired one by its bare "(expired)"
+				how += ": " + h.Why
+			}
+			s.boxEnded(ctx, l, sub, svc, j, "its box on "+j.target+" ended ("+how+")", h.State != "reclaimed")
 		case err == nil && h.State == "ended":
 			// The box's own process finished: nobody took it. No conforming
 			// box says so (docs/protocol.md: a runner's exit leaves its box

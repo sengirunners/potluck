@@ -120,7 +120,11 @@ func (s *Service) boxHolderIn(r *http.Request) (string, computeapi.RunTarget, ro
 		return pid, b, rw, err
 	}
 	if rw.State != stateReady {
-		return pid, b, rw, api.Errorf(api.CodeConflict, "sandbox %s is %s, not ready", sandboxID(rw.Handle), rw.State)
+		why := ""
+		if rw.Why != "" {
+			why = ": " + rw.Why
+		}
+		return pid, b, rw, api.Errorf(api.CodeConflict, "sandbox %s is %s, not ready%s", sandboxID(rw.Handle), rw.State, why)
 	}
 	if offPin(b, rw) {
 		return pid, b, rw, api.Errorf(api.CodeConflict, "sandbox %s booted %s, not one of the pinned images; it is being released", sandboxID(rw.Handle), rw.ImageDigest)
