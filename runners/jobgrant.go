@@ -189,22 +189,14 @@ func normalizeJobGrant(req JobGrantRequest) (JobGrantRequest, error) {
 }
 
 // jobGrantPlan is POST /v0/runners/job_grants/plan: what an apply would do,
-// changing nothing, for an operator of the pool project (as GET
-// /v0/secret_grants), who can read the token's project.
+// changing nothing, for an admin of the area the repository's installation
+// is linked to (jobGrant and jobGrantReach check it).
 func (s *Service) jobGrantPlan(r *http.Request) (any, error) {
 	var req JobGrantRequest
 	if err := api.DecodeJSON(r, &req); err != nil {
 		return nil, err
 	}
-	p, err := s.pool()
-	if err != nil {
-		return nil, err
-	}
-	sub := core.SubjectOf(r.Context())
-	if err := sub.Check(authz.Operate, authz.Object{Project: p.ID}, "project", p.Slug); err != nil {
-		return nil, err
-	}
-	return s.jobGrant(r.Context(), sub, req, false)
+	return s.jobGrant(r.Context(), core.SubjectOf(r.Context()), req, false)
 }
 
 // jobGrantApply is POST /v0/runners/job_grants (local): the pool's owner,
@@ -221,10 +213,20 @@ func (s *Service) jobGrantApply(r *http.Request) (any, error) {
 	return s.jobGrant(r.Context(), sub, req, true)
 }
 
-// jobGrant runs the steps for sub. An apply first plans every step, so a
-// refusal anywhere writes nothing, then ensures each.
+// jobGrant runs the steps for sub, an operator of the pool project and,
+// once the link is known, an admin of its area (jobGrantReach; an apply's
+// caller is also the pool's owner: jobGrantApply). An apply first plans
+// every step, so a refusal anywhere writes nothing, then ensures each.
 func (s *Service) jobGrant(ctx context.Context, sub *authz.Subject, req JobGrantRequest, apply bool) (JobGrantAnswer, error) {
-	req, err := normalizeJobGrant(req)
+	p, err := s.pool()
+	if err != nil {
+		return JobGrantAnswer{}, err
+	}
+	// Anyone else learns nothing of the repository's state here.
+	if err := sub.Check(authz.Operate, authz.Object{Project: p.ID}, "project", p.Slug); err != nil {
+		return JobGrantAnswer{}, err
+	}
+	req, err = normalizeJobGrant(req)
 	if err != nil {
 		return JobGrantAnswer{}, err
 	}
@@ -248,25 +250,27 @@ func (s *Service) jobGrant(ctx context.Context, sub *authz.Subject, req JobGrant
 	return s.jobGrantSteps(ctx, sub, req, true)
 }
 
+// step adds a step to a's steps; one that would add makes a done answer
+// would_change.
+func (a *JobGrantAnswer) step(name, state, say string) {
+	a.Steps = append(a.Steps, JobGrantStep{Step: name, State: state, Say: say})
+	if state == stepWouldAdd && a.State == JobGrantDone {
+		a.State = JobGrantWouldChange
+	}
+}
+
 // jobGrantSteps runs the steps on a normalized req: each one read, and
 // with apply, ensured.
 func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req JobGrantRequest, apply bool) (JobGrantAnswer, error) {
 	var err error
 	ans := JobGrantAnswer{Repo: req.Repo, Workflows: req.Workflows, State: JobGrantDone}
-	step := func(name, state, say string) {
-		ans.Steps = append(ans.Steps, JobGrantStep{Step: name, State: state, Say: say})
-		if state == stepWouldAdd && ans.State == JobGrantDone {
-			ans.State = JobGrantWouldChange
-		}
-	}
+	step := ans.step
 	p, err := s.pool()
 	if err != nil {
 		return ans, err
 	}
 	ctx = core.WithResolveInput(core.WithSubject(ctx, sub), project.ResolveInput{Explicit: p.ID})
-	rules := issuers.JobRules(s.d)
-	gs := grants.From(s.d)
-	if rules == nil || gs == nil {
+	if issuers.JobRules(s.d) == nil || grants.From(s.d) == nil {
 		return ans, api.Errorf(api.CodeUnavailable, "no potluck issuer runs here: a job grant needs one (config.json secrets.issuers, kind potluck)")
 	}
 	cl, err := s.client(ctx)
@@ -274,14 +278,26 @@ func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req Job
 		return ans, err
 	}
 
-	// 1. GitHub: the App's installation is given the repository.
+	// 1. GitHub: the App's installation is given the repository. When it
+	// is not, the rule and the grants are read all the same, so what would
+	// refuse the request after the owner's click refuses it now: the
+	// repository as its name was asked, and the grants on its default branch
+	// as GitHub last named it to this broker (GitHub shows the App neither
+	// now), else on any ref.
 	inst, err := cl.RepoInstallation(ctx, req.Repo)
 	if ghapp.NotFound(err) {
-		next, err := s.coverageStep(ctx, cl, req.Repo)
+		next, l, err := s.coverageStep(ctx, cl, req.Repo)
 		if err != nil {
 			return ans, err
 		}
 		step("app", stepMissing, next.Say)
+		ref, err := s.lastDefaultBranch(ctx, req.Repo)
+		if err != nil {
+			return ans, err
+		}
+		if err := s.jobGrantReach(ctx, sub, req, l, ref, false, &ans); err != nil {
+			return ans, beforeClick{err}
+		}
 		ans.Next = &next
 		ans.State = JobGrantNeedsOwner
 		return ans, nil
@@ -333,69 +349,9 @@ func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req Job
 		step("connect", stepAdded, "")
 	}
 
-	// 4. The potluck issuer's job rule.
-	rule := issuers.JobRule{Project: req.Project, Area: req.Area, Role: req.Role, Repo: gr.FullName,
-		Workflows: req.Workflows, Events: req.Events}
-	if rule.Project == "" {
-		rule.Project = p.Slug
-		if rule.Area == "" {
-			rule.Area = l.Area
-		}
-	}
-	if rp, ok := s.d.Projects.Lookup(rule.Project); !ok {
-		return ans, api.NotFound("project", rule.Project)
-	} else if err := sub.Check(authz.Read, authz.Object{Project: rp.ID}, "project", rule.Project); err != nil {
+	// 4 and 5. The job rule and the grants.
+	if err := s.jobGrantReach(ctx, sub, req, l, "refs/heads/"+gr.DefaultBranch, apply, &ans); err != nil {
 		return ans, err
-	}
-	var state string
-	if apply {
-		state, err = rules.Ensure(ctx, sub, rule)
-	} else {
-		state, err = rules.Plan(rule)
-	}
-	if err != nil {
-		if api.IsCode(err, api.CodeConflict) && sub.Via != authz.ViaLocal {
-			// The rule in the way may be another project's, one this caller
-			// cannot read: say only that it is there.
-			return ans, api.Errorf(api.CodeConflict, "the issuer already has a job rule for %s that names one of these workflows with another reach", gr.FullName).
-				WithHint("the pool machine's owner sees it: " + s.cmd("runners grant "+gr.FullName+" --dry-run") + " there")
-		}
-		return ans, err
-	}
-	step("rule", state, "issuer "+rules.Issuer()+": "+gr.FullName+" in "+rule.Project+areaWords(rule.Area)+" as "+rule.Role)
-
-	// 5. One job grant per workflow, in the link's area of the pool.
-	ceiling, _ := json.Marshal(issuers.PotluckCeiling{Role: req.Role, Rights: req.Rights})
-	say := ""
-	if len(req.Rights) > 0 {
-		say = "with the right " + strings.Join(req.Rights, ", ")
-	}
-	for _, w := range req.Workflows {
-		g := computeapi.AddSecretGrantRequest{
-			Area: l.Area, Kind: computeapi.SecretKindPotluckToken, Name: req.Name, Ceiling: ceiling,
-			HostClass: "trusted", Scopes: []string{"box"},
-			To: computeapi.GrantTo{Job: &computeapi.GrantJob{Repo: gr.FullName, Workflow: w,
-				Ref: "refs/heads/" + gr.DefaultBranch, Events: req.Events}},
-		}
-		if apply {
-			_, existing, err := gs.Add(ctx, sub, g)
-			if err != nil {
-				return ans, err
-			}
-			step("grant "+w, map[bool]string{true: stepAlready, false: stepAdded}[existing], say)
-		} else {
-			var st string
-			if state == issuers.JobRuleWouldAdd {
-				// The rule this adds first is what admits the grant's ceiling.
-				st, _, err = gs.PlanWith(ctx, sub, g, func(raw json.RawMessage) (json.RawMessage, error) { return rules.CeilingWith(rule, raw) })
-			} else {
-				st, _, err = gs.Plan(ctx, sub, g)
-			}
-			if err != nil {
-				return ans, err
-			}
-			step("grant "+w, st, say)
-		}
 	}
 
 	// 6. The default branch counts as reviewed (else a job of it gets no
@@ -418,6 +374,115 @@ func (s *Service) jobGrantSteps(ctx context.Context, sub *authz.Subject, req Job
 	return ans, nil
 }
 
+// jobGrantReach is steps 4 and 5 on req (normalized; Repo as GitHub names
+// it, or as asked when GitHub does not show it yet) for the pool's link l,
+// added to ans: the potluck issuer's job rule, then one job grant per
+// workflow on ref. With apply each is ensured, else planned. ref "" is not
+// known yet: a grant of the same job on any ref as asked counts as there,
+// and one that differs is a warning naming its ref, not a refusal (it may be
+// another branch's; the steps after the click judge the default branch's).
+//
+// sub must be an admin of l's area of the pool, as each grant asks: anyone
+// else is refused before the token's project is looked up, so to them a
+// project they cannot read and one that is missing answer alike. Of the
+// token's project an admin may not read, it learns what the plan needs and
+// no more: that the project and the area exist, and whether a job rule or a
+// grant is in the way. The issuer's own words (the rule in the way, its
+// other reasons, which may name its members or another rule's project) are
+// for the pool machine's owner on its socket alone; every other caller gets
+// a refusal that names only what it asked.
+func (s *Service) jobGrantReach(ctx context.Context, sub *authz.Subject, req JobGrantRequest, l link, ref string, apply bool, ans *JobGrantAnswer) error {
+	rules, gs := issuers.JobRules(s.d), grants.From(s.d)
+	p, err := s.pool()
+	if err != nil {
+		return err
+	}
+	if rel, err := s.d.AreaRelation(ctx, sub, p.ID, l.Area); err != nil {
+		return err
+	} else if !rel.Allows(authz.Admin) {
+		return api.Errorf(api.CodeForbidden, "a repository's job grants are planned and given by an admin of area %q of project %s", l.Area, p.Slug)
+	}
+	rule := issuers.JobRule{Project: req.Project, Area: req.Area, Role: req.Role, Repo: req.Repo,
+		Workflows: req.Workflows, Events: req.Events}
+	if rule.Project == "" {
+		rule.Project = p.Slug
+		if rule.Area == "" {
+			rule.Area = l.Area
+		}
+	}
+	rp, ok := s.d.Projects.Lookup(rule.Project)
+	if !ok {
+		return api.NotFound("project", rule.Project)
+	}
+	unread := sub.Check(authz.Read, authz.Object{Project: rp.ID}, "project", rule.Project)
+	if unread != nil && apply {
+		return unread
+	}
+	var state string
+	if apply {
+		state, err = rules.Ensure(ctx, sub, rule)
+	} else {
+		state, err = rules.Plan(rule)
+	}
+	there := "the pool machine's owner sees it: " + s.cmd("runners grant "+req.Repo+" --dry-run") + " there"
+	switch {
+	case err == nil:
+	case issuers.RuleAsAsked(err), sub.Via == authz.ViaLocal && unread == nil:
+		return err
+	case issuers.RuleInTheWay(err):
+		// The rule in the way may be another project's: say only that it
+		// is there.
+		return api.Errorf(api.CodeConflict, "the issuer already has a job rule for %s that names one of these workflows with another reach", req.Repo).
+			WithHint(there)
+	default:
+		return api.Errorf(api.CodeConflict, "the issuer would refuse a job rule for %s in project %s%s, for a reason only the pool machine's owner sees",
+			req.Repo, rule.Project, areaWords(rule.Area)).WithHint(there)
+	}
+	ans.step("rule", state, "issuer "+rules.Issuer()+": "+req.Repo+" in "+rule.Project+areaWords(rule.Area)+" as "+rule.Role)
+
+	ceiling, _ := json.Marshal(issuers.PotluckCeiling{Role: req.Role, Rights: req.Rights})
+	say := ""
+	if len(req.Rights) > 0 {
+		say = "with the right " + strings.Join(req.Rights, ", ")
+	}
+	var judge grants.PlanCeiling
+	if state == issuers.JobRuleWouldAdd {
+		// The rule this adds first is what admits the grant's ceiling.
+		judge = func(raw json.RawMessage) (json.RawMessage, error) { return rules.CeilingWith(rule, raw) }
+	}
+	for _, w := range req.Workflows {
+		g := computeapi.AddSecretGrantRequest{
+			Area: l.Area, Kind: computeapi.SecretKindPotluckToken, Name: req.Name, Ceiling: ceiling,
+			HostClass: "trusted", Scopes: []string{"box"},
+			To: computeapi.GrantTo{Job: &computeapi.GrantJob{Repo: req.Repo, Workflow: w, Ref: ref, Events: req.Events}},
+		}
+		var st string
+		var differ []grants.Differs
+		switch {
+		case apply:
+			var existing bool
+			if _, existing, err = gs.Add(ctx, sub, g); err == nil {
+				st = map[bool]string{true: stepAlready, false: stepAdded}[existing]
+			}
+		case ref == "":
+			st, _, differ, err = gs.PlanAnyRef(ctx, sub, g, judge)
+		case judge != nil:
+			st, _, err = gs.PlanWith(ctx, sub, g, judge)
+		default:
+			st, _, err = gs.Plan(ctx, sub, g)
+		}
+		if err != nil {
+			return err
+		}
+		ans.step("grant "+w, st, say)
+		for _, d := range differ {
+			ans.Warnings = append(ans.Warnings, fmt.Sprintf("%s: grant %s of this job on %s differs (%s); if %s is %s's default branch, the steps after the owner's click refuse until that grant is removed or asked for as it is",
+				w, d.Grant.ID, d.Grant.To.Job.Ref, strings.Join(d.Why, "; "), d.Grant.To.Job.Ref, req.Repo))
+		}
+	}
+	return nil
+}
+
 func areaWords(area string) string {
 	if area == "" {
 		return ""
@@ -425,10 +490,22 @@ func areaWords(area string) string {
 	return " area " + area
 }
 
+// beforeClick is a refusal of steps 4 and 5 read while the App is not given
+// the repository. The request asked now is refused with it; a waiting one
+// records it and keeps waiting (finishJobGrants), since what refuses it (a
+// hand edit of config.json, a pass that differs) may be gone by the owner's
+// click, after which the steps decide. It is the error it wraps.
+type beforeClick struct{ err error }
+
+func (e beforeClick) Error() string { return e.err.Error() }
+func (e beforeClick) Unwrap() error { return e.err }
+
 // coverageStep is what the person does so the App's installation is given
 // repo: the installation's settings page, the one place GitHub adds a
-// repository to it (no API call can, not even an admin's).
-func (s *Service) coverageStep(ctx context.Context, cl *ghapp.Client, repo string) (JobGrantNext, error) {
+// repository to it (no API call can, not even an admin's). It answers that
+// installation's link to this pool too, the one the request finishes
+// through.
+func (s *Service) coverageStep(ctx context.Context, cl *ghapp.Client, repo string) (JobGrantNext, link, error) {
 	c := s.conf()
 	web := strings.TrimRight(c.GitHub.WebURL, "/")
 	if web == "" {
@@ -437,23 +514,23 @@ func (s *Service) coverageStep(ctx context.Context, cl *ghapp.Client, repo strin
 	owner, _, _ := strings.Cut(repo, "/")
 	id, err := cl.OwnerInstallation(ctx, owner)
 	if ghapp.NotFound(err) {
-		return JobGrantNext{}, api.Errorf(api.CodeNotFound, "the App %s is not installed on %s", c.GitHub.Slug, owner).
+		return JobGrantNext{}, link{}, api.Errorf(api.CodeNotFound, "the App %s is not installed on %s", c.GitHub.Slug, owner).
 			WithHint(s.cmd("runners link") + ": install it there, with " + repo + " among its repositories")
 	} else if err != nil {
-		return JobGrantNext{}, err
+		return JobGrantNext{}, link{}, err
 	}
 	// The request can finish only through a link to this pool: say so now,
 	// not after the owner's click.
 	p, err := s.pool()
 	if err != nil {
-		return JobGrantNext{}, err
+		return JobGrantNext{}, link{}, err
 	}
 	l, err := s.link(ctx, id)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && l.project != p.ID {
-		return JobGrantNext{}, api.Errorf(api.CodeConflict, "the App's installation %d on %s is not linked to this pool", id, owner).
+		return JobGrantNext{}, link{}, api.Errorf(api.CodeConflict, "the App's installation %d on %s is not linked to this pool", id, owner).
 			WithHint(s.cmd("runners link " + itoa(id)))
 	} else if err != nil {
-		return JobGrantNext{}, err
+		return JobGrantNext{}, link{}, err
 	}
 	// An organization's installation is set in its settings; a personal
 	// account's in the person's own.
@@ -462,7 +539,7 @@ func (s *Service) coverageStep(ctx context.Context, cl *ghapp.Client, repo strin
 	if kind == "" {
 		in, err := cl.Installation(ctx, id)
 		if err != nil {
-			return JobGrantNext{}, err
+			return JobGrantNext{}, link{}, err
 		}
 		kind = in.AccountType
 	}
@@ -472,7 +549,7 @@ func (s *Service) coverageStep(ctx context.Context, cl *ghapp.Client, repo strin
 	return JobGrantNext{
 		Say: "An owner of " + owner + " opens this page, adds " + repo + " under Repository access and saves. Nothing else: " + s.cmd("runners") + " sees it and finishes by itself.",
 		URL: url,
-	}, nil
+	}, l, nil
 }
 
 // keepJobGrant stores req as waiting (one per repository and workflows:
@@ -509,8 +586,10 @@ func (s *Service) keepJobGrant(ctx context.Context, sub *authz.Subject, req JobG
 // finishJobGrants tries each waiting request that is due: GitHub is asked
 // whether the App is given its repository now, and once it is, the steps
 // run as this machine's owner (the one subject that could ask: the apply
-// route is local), whose rights are judged again now. A try backs off from
-// one minute to fifteen; a request expires after JobGrantWaitFor.
+// route is local), whose rights are judged again now. Until then a refusal
+// of the rule or grants is only recorded (beforeClick): the request ends
+// refused only on a refusal after the click. A try backs off from one
+// minute to fifteen; a request expires after JobGrantWaitFor.
 func (s *Service) finishJobGrants(ctx context.Context) {
 	now := s.now()
 	if _, err := s.db().ExecContext(ctx, `UPDATE runners_job_grant_requests SET state = 'expired', ended = ?,
@@ -545,13 +624,15 @@ func (s *Service) finishJobGrants(ctx context.Context) {
 		req.Wait = &no
 		sub := s.d.Projects.Local("")
 		ans, err := s.jobGrant(ctx, sub, req, true)
+		var early beforeClick
 		switch {
-		case err != nil && retryable(err):
-			s.backoffJobGrant(ctx, d.id, d.created, err.Error())
+		case err != nil && (retryable(err) || errors.As(err, &early)):
+			s.backoffJobGrant(ctx, d.id, d.created, "last try: "+err.Error())
 		case err != nil:
 			s.endJobGrant(ctx, d.id, "refused", err.Error())
 		case ans.State == JobGrantNeedsOwner:
-			s.backoffJobGrant(ctx, d.id, d.created, "")
+			// The page again, in place of a refusal recorded before.
+			s.backoffJobGrant(ctx, d.id, d.created, ans.Next.Say)
 		default:
 			s.endJobGrant(ctx, d.id, "done", strings.Join(ans.Warnings, "; "))
 		}
@@ -567,7 +648,9 @@ func retryable(err error) bool {
 	return true
 }
 
-func (s *Service) backoffJobGrant(ctx context.Context, id string, created int64, why string) {
+// backoffJobGrant schedules waiting request id's next try, say what it
+// shows until then.
+func (s *Service) backoffJobGrant(ctx context.Context, id string, created int64, say string) {
 	now := s.now()
 	wait := time.Minute
 	if age := now.Sub(time.Unix(created, 0)); age > time.Hour {
@@ -575,13 +658,8 @@ func (s *Service) backoffJobGrant(ctx context.Context, id string, created int64,
 	} else if age > 10*time.Minute {
 		wait = 5 * time.Minute
 	}
-	q := `UPDATE runners_job_grant_requests SET tried = ?, next = ? WHERE id = ? AND state = 'waiting'`
-	args := []any{now.Unix(), now.Add(wait).Unix(), id}
-	if why != "" {
-		q = `UPDATE runners_job_grant_requests SET tried = ?, next = ?, say = ? WHERE id = ? AND state = 'waiting'`
-		args = []any{now.Unix(), now.Add(wait).Unix(), "last try: " + why, id}
-	}
-	if _, err := s.db().ExecContext(ctx, q, args...); err != nil {
+	if _, err := s.db().ExecContext(ctx, `UPDATE runners_job_grant_requests SET tried = ?, next = ?, say = ? WHERE id = ? AND state = 'waiting'`,
+		now.Unix(), now.Add(wait).Unix(), say, id); err != nil {
 		s.logf("runners: job grant request %s: %v", id, err)
 	}
 }

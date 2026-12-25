@@ -6,6 +6,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"io"
+	"mime"
 	"net"
 	"net/http"
 	"net/netip"
@@ -459,9 +460,6 @@ func (b *bufWriter) Write(p []byte) (int, error) {
 	if b.status == 0 {
 		b.status = http.StatusOK
 	}
-	// Never cached at the edge, whatever the zone's cache rules (unsigned:
-	// the member drops it).
-	b.h.Set("Cache-Control", "no-store")
 	if int64(b.buf.Len()+len(p)) > MaxAnswer {
 		b.over = true
 		return 0, io.ErrShortWrite
@@ -485,6 +483,15 @@ func (b *bufWriter) finish(w http.ResponseWriter, key ed25519.PrivateKey, nonce,
 	if b.h.Get("Content-Type") == "" && len(body) > 0 {
 		// net/http would sniff one after signing; name it now so it is signed.
 		b.h.Set("Content-Type", http.DetectContentType(body))
+	}
+	// Never cached at the edge, whatever the zone's cache rules. An HTML
+	// answer is never rewritten there either: Cloudflare's page features edit
+	// HTML in transit, which breaks the signature over the body, and the
+	// member refuses it as another home's. Only HTML, since no-transform also
+	// stops the edge compressing. (Unsigned: the member drops it.)
+	b.h.Set("Cache-Control", "no-store")
+	if mt, _, _ := mime.ParseMediaType(b.h.Get("Content-Type")); mt == "text/html" || mt == "application/xhtml+xml" {
+		b.h.Set("Cache-Control", "no-store, no-transform")
 	}
 	// This home's certified seal key on every answer (signed with it): a
 	// member seals secrets to it. Never a route's to set.

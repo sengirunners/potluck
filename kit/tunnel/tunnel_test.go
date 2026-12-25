@@ -1006,3 +1006,35 @@ func TestHijackDropsPooledConnections(t *testing.T) {
 		})
 	}
 }
+
+// An HTML answer tells the edge not to rewrite it (its signature covers the
+// body); any other stays compressible. No answer is cacheable, even one with
+// no body or with a Cache-Control of its own.
+func TestAnswerCacheControl(t *testing.T) {
+	_, key, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, ctype, body, want string }{
+		{"html", "text/html; charset=utf-8", "<p>a@example.com</p>", "no-store, no-transform"},
+		{"sniffed html", "", "<html><body>x</body></html>", "no-store, no-transform"},
+		{"json", "application/json", "{}", "no-store"},
+		{"png", "image/png", "png", "no-store"},
+		{"no body", "", "", "no-store"},
+	} {
+		b := &bufWriter{h: http.Header{"Cache-Control": {"public"}}}
+		if c.ctype != "" {
+			b.h.Set("Content-Type", c.ctype)
+		}
+		if c.body == "" {
+			b.WriteHeader(http.StatusNoContent)
+		} else if _, err := b.Write([]byte(c.body)); err != nil {
+			t.Fatal(err)
+		}
+		rec := httptest.NewRecorder()
+		b.finish(rec, key, "nonce", "")
+		if got := rec.Header().Get("Cache-Control"); got != c.want {
+			t.Errorf("%s: Cache-Control %q, want %q", c.name, got, c.want)
+		}
+	}
+}

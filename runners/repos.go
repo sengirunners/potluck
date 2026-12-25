@@ -6,11 +6,12 @@ package runners
 // runners_repos, listed at GET /v0/runners/repos, keyed by name and holding
 // GitHub's repository id: a repository that takes a connected one's name
 // (the old one renamed or deleted) is not connected. Its rows also hold what
-// GitHub last said about the repository: its visibility and, for a public
-// one, the approval rule for outside contributors' runs, read at the yes and
-// again every RepoCheckEvery (a failed read backs off). What is served is
-// decided on GitHub's answer just before each runner is minted (ready), not
-// on these rows.
+// GitHub last said about the repository: its visibility, its default branch
+// (a job grant plan names it while GitHub does not show the repository to
+// the App: jobgrant.go) and, for a public one, the approval rule for outside
+// contributors' runs, read at the yes and again every RepoCheckEvery (a
+// failed read backs off). What is served is decided on GitHub's answer just
+// before each runner is minted (ready), not on these rows.
 
 import (
 	"context"
@@ -52,6 +53,8 @@ var repoMigrations = []store.Migration{
 INSERT OR IGNORE INTO runners_repos (repo, installation, by, created)
 	SELECT j.repo, j.installation, 'upgrade', max(j.created) FROM runners_jobs j JOIN runners_links l ON l.installation = j.installation
 	WHERE j.state != 'ignored' GROUP BY j.repo COLLATE NOCASE;`},
+	// The default branch as GitHub last named it ("": not read since).
+	{Kind: store.KindRegistry, Name: "runners/0021_repo_default_branch", Script: `ALTER TABLE runners_repos ADD COLUMN default_branch TEXT NOT NULL DEFAULT '';`},
 }
 
 // Repo is one connected repository (GET /v0/runners/repos).
@@ -267,7 +270,7 @@ func (s *Service) connect(ctx context.Context, cl *ghapp.Client, sub *authz.Subj
 	}
 	if _, err := s.db().ExecContext(ctx, `INSERT INTO runners_repos (repo, repo_id, installation, public, by, created) VALUES (?, ?, ?, ?, ?, ?)
 		ON CONFLICT(repo) DO UPDATE SET repo = excluded.repo, repo_id = excluded.repo_id, installation = excluded.installation, public = excluded.public,
-		by = excluded.by, created = excluded.created, visibility = '', approval = '', approval_err = '', checked = 0, tried = 0, fails = 0`,
+		by = excluded.by, created = excluded.created, visibility = '', approval = '', approval_err = '', default_branch = '', checked = 0, tried = 0, fails = 0`,
 		gr.FullName, gr.ID, inst, public, sub.Address, now); err != nil {
 		return Repo{}, err
 	}
@@ -344,6 +347,21 @@ func (s *Service) repo(ctx context.Context, name string) (Repo, error) {
 	return scanRepo(s.db().QueryRowContext(ctx, `SELECT `+repoCols+` FROM runners_repos r WHERE r.repo = ?`, name))
 }
 
+// lastDefaultBranch is the ref of repo's default branch as GitHub last named
+// it to this broker ("refs/heads/<branch>"), "" when repo is not connected or
+// its branch was not read since.
+func (s *Service) lastDefaultBranch(ctx context.Context, repo string) (string, error) {
+	var b string
+	err := s.db().QueryRowContext(ctx, `SELECT default_branch FROM runners_repos WHERE repo = ?`, repo).Scan(&b)
+	switch {
+	case errors.Is(err, sql.ErrNoRows) || err == nil && b == "":
+		return "", nil
+	case err != nil:
+		return "", err
+	}
+	return "refs/heads/" + b, nil
+}
+
 // visibilityOf is gr's visibility as GitHub named it, else ("": a server
 // before visibility) what its private flag says.
 func visibilityOf(gr ghapp.Repo) string {
@@ -418,12 +436,12 @@ func (s *Service) checkRepos(ctx context.Context, cl *ghapp.Client) {
 	}
 }
 
-// checkRepo reads repo's visibility (unless gr is GitHub's answer already)
-// and, when it is public, its approval rule, and records both. A rule weaker
-// than "all outside contributors", or one that could not be read, is logged
-// in plain words; GET /v0/runners/repos shows it. A read that fails, or that
-// answers another repository than the one connected, is recorded as a
-// failure (backed off) and logged.
+// checkRepo reads repo's visibility and default branch (unless gr is
+// GitHub's answer already) and, when it is public, its approval rule, and
+// records them. A rule weaker than "all outside contributors", or one that
+// could not be read, is logged in plain words; GET /v0/runners/repos shows
+// it. A read that fails, or that answers another repository than the one
+// connected, is recorded as a failure (backed off) and logged.
 func (s *Service) checkRepo(ctx context.Context, cl *ghapp.Client, repo string, inst int64, gr *ghapp.Repo) {
 	now := s.now().Unix()
 	failed := func(why string) {
@@ -461,8 +479,8 @@ func (s *Service) checkRepo(ctx context.Context, cl *ghapp.Client, repo string, 
 			readErr = oneLine(err.Error())
 		}
 	}
-	if _, err := s.db().ExecContext(ctx, `UPDATE runners_repos SET repo_id = ?, visibility = ?, approval = ?, approval_err = ?, checked = ?, tried = ?, fails = 0
-		WHERE repo = ?`, gr.ID, vis, approval, readErr, now, now, repo); err != nil {
+	if _, err := s.db().ExecContext(ctx, `UPDATE runners_repos SET repo_id = ?, visibility = ?, approval = ?, approval_err = ?, default_branch = ?, checked = ?, tried = ?, fails = 0
+		WHERE repo = ?`, gr.ID, vis, approval, readErr, gr.DefaultBranch, now, now, repo); err != nil {
 		return
 	}
 	if w := approvalWarning(vis, approval, readErr); w != "" {

@@ -10,32 +10,9 @@ on:
 permissions:
   contents: read
 jobs:
-  # The self-hosted scale set CI_ROUTE_LABEL (a repository variable) when the capacity report at CI_CAPACITY_URL (a
-  # repository secret, so public logs do not print it) says it has a free runner, else the fallback
-  # (scripts/ci/runner-route.sh). With either unset the fallback is picked without a request; CI_ROUTING=off sends
-  # all to the fallback. route runs on a Sengi runner, so a scale set that is busy or down never holds the choice up.
-  route:
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
-    timeout-minutes: 3
-    outputs:
-      label: ${{ steps.pick.outputs.label }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          sparse-checkout: scripts/ci
-          persist-credentials: false
-      - id: pick
-        env:
-          ROUTING: ${{ vars.CI_ROUTING }}
-          ROUTE_LABEL: ${{ vars.CI_ROUTE_LABEL }}
-          CAPACITY_URL: ${{ secrets.CI_CAPACITY_URL }}
-          ROUTE_FALLBACK: oncall-pc-potluck-4
-        run: scripts/ci/runner-route.sh
   govulncheck:
-    needs: route
-    if: ${{ !cancelled() }}
-    # If route itself failed, use the four-core runner available to both repositories.
-    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.label || 'sengi-standard-4-ubuntu-2404' }}
+    # Straight to Sengi, like ci.yml: a scan never waits on a self-hosted machine. A fork's pull request runs on GitHub.
+    runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-4-ubuntu-2404' }}
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7

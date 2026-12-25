@@ -2720,7 +2720,13 @@ potluck runners grant acme/app --workflow sync.yml --workflow leads.yml --event 
    (`https://github.com/organizations/<owner>/settings/installations/<id>`, a personal account's
    `https://github.com/settings/installations/<id>`), Repository access. No API call can add a repository to an
    installation (the user-installations endpoint takes only a GitHub App's user token, never `gh`'s), so a person
-   opens that page; nothing else is asked of them.
+   opens that page; nothing else is asked of them. Steps 4 and 5 are still read then, so a missing project or area,
+   or a rule or grant in the way, is refused before the click rather than after it. GitHub shows the App neither the
+   repository's name nor its default branch then: the repository is read as its name was asked, and the grants on
+   its default branch as GitHub last named it to this broker (a connected repository's, read at `runners allow` and
+   with its visibility since). Of a repository it never named one for, a grant of the same job on any branch as
+   asked counts as there, and one that differs is a warning naming its ref, not a refusal: it may be another
+   branch's, and the steps after the click refuse only the default branch's.
 2. **link**: the installation is linked to the pool (else `runners link`).
 3. **connect**: as `runners allow` (a public repository needs `--public`).
 4. **rule**: the potluck issuer's job rule for those files ("Job rules, edited live": saved, served at once, no
@@ -2740,15 +2746,24 @@ removing it (its tokens are revoked) and adding it again.
 Each step is an ensure: run again, nothing changes; a different rule or grant already there is refused (409) naming
 it, with nothing written. Applying (`POST /v0/runners/job_grants`) is local: the machine's owner, also an owner of the
 pool project and of the token's project. `--dry-run` (`POST /v0/runners/job_grants/plan`) changes nothing and is
-open to operators of the pool project who can read the token's project, from any machine of it (forwarded to the
-authority); an apply plans every step first, so a refusal the plan finds writes nothing (a change between the plan and
+open to admins of the area the repository's installation is linked to (the area its grants go in), from any machine
+of the pool (forwarded to the authority); anyone else is refused before the token's project is looked up, so to them
+a project they cannot read, one a rule blocks and a missing one answer alike. An admin who cannot read the token's
+project (a member machine's token is capped to the pool) learns only what the plan needs: that the project and the
+area exist, and whether a job rule or a grant is in the way. Off the pool machine's socket, even to a reader of the
+token's project, the issuer's refusals are said in those words only, unless they are of the rule as asked (a project
+or area that is not there, named as asked); the rule in the way and the issuer's other reasons (which may name its
+members or another rule's project) are for the pool machine's owner, there. An apply plans every step first, so a refusal the plan finds writes nothing (a change between the plan and
 the apply can leave the earlier steps in place; running it again converges); `runners grant status`
 runs it and exits 0 only when every step is in place, the check a card or script uses.
 
 **Waiting for the owner's click.** An apply that finds the App not given the repository keeps the request
 (`state: waiting`, `GET /v0/runners/job_grants`, `runners grant ls`) and answers the page. Each sweep (5 minutes)
 asks GitHub again; once the repository shows, the steps run as this machine's owner, whose rights are judged again
-then, and the request ends `done` (or `refused`, with why). A request waits at most 7 days (`expired`);
+then, and the request ends `done` (or `refused`, with why). Before the click a request never ends refused: a sweep
+that finds the rule or a grant refused (config.json edited by hand, a pass in the way) records why (`last try: ...`)
+and keeps waiting, and says the page again once that is gone; only the steps after the click refuse it. A request
+waits at most 7 days (`expired`);
 `runners grant cancel <id>` drops it; `--no-wait` keeps none. Events `dev.zm.runners.job_grant.waiting|done|ended`
 (pool project, admins) record each.
 

@@ -155,6 +155,8 @@ func TestJobRuleRefusalsChangeNothing(t *testing.T) {
 		rule  JobRule
 		code  string
 		want  string
+		// inTheWay: RuleInTheWay tells this refusal from the others.
+		inTheWay bool
 	}{
 		{name: "owner role", rule: with(func(r *JobRule) { r.Role = "owner" }), code: api.CodeBadRequest, want: "never minted for a box"},
 		{name: "admin role", rule: with(func(r *JobRule) { r.Role = "admin" }), code: api.CodeBadRequest, want: "guest or member"},
@@ -183,11 +185,11 @@ func TestJobRuleRefusalsChangeNothing(t *testing.T) {
 			return s
 		}, rule: landerJobRule(), code: api.CodeForbidden, want: "on its socket"},
 		{name: "another rule for the workflow", rules: []config.SecretsCeiling{existing}, rule: landerJobRule(), code: api.CodeConflict,
-			want: "ceiling[0] of issuer gh (project oncall area ops, role guest, workflows " + landerWorkflow + ", events push) already names " + landerWorkflow + " for acme/app"},
+			want: "ceiling[0] of issuer gh (project oncall area ops, role guest, workflows " + landerWorkflow + ", events push) already names " + landerWorkflow + " for acme/app", inTheWay: true},
 		{name: "two projects for one job", pool: "orchid", rules: []config.SecretsCeiling{{Project: "orchid", Role: "member"}},
-			rule: landerJobRule(), code: api.CodeConflict, want: "also served by ceiling[0] of issuer gh (project orchid)"},
+			rule: landerJobRule(), code: api.CodeConflict, want: "also served by ceiling[0] of issuer gh (project orchid)", inTheWay: true},
 		{name: "a rule naming one of its workflows in another area", rules: []config.SecretsCeiling{{Project: "oncall", Area: "ops", Role: "member", Repo: "acme/app", Workflows: []string{other}}},
-			rule: with(func(r *JobRule) { r.Workflows = []string{other, landerWorkflow} }), code: api.CodeConflict, want: "already names " + other},
+			rule: with(func(r *JobRule) { r.Workflows = []string{other, landerWorkflow} }), code: api.CodeConflict, want: "already names " + other, inTheWay: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -200,6 +202,14 @@ func TestJobRuleRefusalsChangeNothing(t *testing.T) {
 			st, err := e.ed.Ensure(context.Background(), sub, c.rule)
 			if err == nil || codeOf(err) != c.code || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("ensure: %q %v, want %s naming %q", st, err, c.code, c.want)
+			}
+			if RuleInTheWay(err) != c.inTheWay {
+				t.Errorf("ensure: RuleInTheWay %v, want %v", !c.inTheWay, c.inTheWay)
+			}
+			if c.sub == nil {
+				if _, perr := e.ed.Plan(c.rule); codeOf(perr) != c.code || RuleInTheWay(perr) != c.inTheWay {
+					t.Errorf("plan: %v (in the way %v), want %s (in the way %v)", perr, RuleInTheWay(perr), c.code, c.inTheWay)
+				}
 			}
 			if !bytes.Equal(before, e.file()) {
 				t.Error("config.json changed")

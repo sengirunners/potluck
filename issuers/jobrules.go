@@ -9,6 +9,7 @@ package issuers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"reflect"
@@ -237,7 +238,7 @@ func (e *JobRuleEditor) Remove(ctx context.Context, sub *authz.Subject, repo str
 // normalize checks rule's own shape and resolves its project.
 func (e *JobRuleEditor) normalize(rule JobRule) (JobRule, api.ProjectRef, error) {
 	bad := func(format string, a ...any) (JobRule, api.ProjectRef, error) {
-		return JobRule{}, api.ProjectRef{}, api.Errorf(api.CodeBadRequest, "job rule: %s", fmt.Sprintf(format, a...))
+		return JobRule{}, api.ProjectRef{}, asAsked{api.Errorf(api.CodeBadRequest, "job rule: %s", fmt.Sprintf(format, a...))}
 	}
 	rule.Project, rule.Area, rule.Repo = strings.TrimSpace(rule.Project), strings.TrimSpace(rule.Area), strings.TrimSpace(rule.Repo)
 	rule.Role = strings.ToLower(strings.TrimSpace(rule.Role))
@@ -256,10 +257,11 @@ func (e *JobRuleEditor) normalize(rule JobRule) (JobRule, api.ProjectRef, error)
 	}
 	ref, ok := e.b.tokens.Lookup(rule.Project)
 	if !ok {
-		return JobRule{}, api.ProjectRef{}, api.Errorf(api.CodeNotFound, "job rule: no project %q here", rule.Project)
+		return JobRule{}, api.ProjectRef{}, asAsked{api.Errorf(api.CodeNotFound, "job rule: no project %q here", rule.Project)}
 	}
 	if rule.Area != "" && !e.b.tokens.HasArea(ref.ID, rule.Area) {
-		return bad("area %s is not an area of project %s", rule.Area, ref.Slug)
+		// The project as asked: its slug, asked by its ULID, is a reader's.
+		return bad("area %s is not an area of project %s", rule.Area, rule.Project)
 	}
 	return rule, ref, nil
 }
@@ -348,8 +350,8 @@ func (e *JobRuleEditor) add(f *config.File, rule JobRule, held error) (string, S
 		if e.same(jobRuleOf(r), rule) {
 			return JobRuleAlready, cur, nil
 		}
-		return "", Spec{}, api.Errorf(api.CodeConflict, "job rule: ceiling[%d] of issuer %s (%s) already names %s for %s; remove it first",
-			i, e.iss.Name(), describe(jobRuleOf(r)), strings.Join(both(r.Workflows, rule.Workflows), ", "), r.Repo)
+		return "", Spec{}, inTheWay{api.Errorf(api.CodeConflict, "job rule: ceiling[%d] of issuer %s (%s) already names %s for %s; remove it first",
+			i, e.iss.Name(), describe(jobRuleOf(r)), strings.Join(both(r.Workflows, rule.Workflows), ", "), r.Repo)}
 	}
 	nr, _ := checkPotluckRule(ceilingOf(rule))
 	pool := ""
@@ -362,8 +364,8 @@ func (e *JobRuleEditor) add(f *config.File, rule JobRule, held error) (string, S
 			continue
 		}
 		if theirs, ok := e.jobScope(r, pool); ok && theirs != mine {
-			return "", Spec{}, api.Errorf(api.CodeConflict, "job rule: a job it serves is also served by ceiling[%d] of issuer %s (project %s%s), so its token would be in two projects or areas and be refused; narrow that rule first",
-				i, e.iss.Name(), r.Project, areaWords(r.Area))
+			return "", Spec{}, inTheWay{api.Errorf(api.CodeConflict, "job rule: a job it serves is also served by ceiling[%d] of issuer %s (project %s%s), so its token would be in two projects or areas and be refused; narrow that rule first",
+				i, e.iss.Name(), r.Project, areaWords(r.Area))}
 		}
 	}
 	if held != nil {
@@ -375,6 +377,41 @@ func (e *JobRuleEditor) add(f *config.File, rule JobRule, held error) (string, S
 		return "", Spec{}, err
 	}
 	return JobRuleAdded, spec, nil
+}
+
+// inTheWay is a refusal of Plan or Ensure because another job rule is in
+// the way: one naming the same workflows with another reach, or one that
+// serves the same job in another project or area. It is the conflict
+// (*api.Error) it wraps.
+type inTheWay struct{ err *api.Error }
+
+func (e inTheWay) Error() string { return e.err.Error() }
+func (e inTheWay) Unwrap() error { return e.err }
+
+// RuleInTheWay reports whether err is Plan's or Ensure's refusal because
+// another job rule is in the way, as against their other refusals (the
+// rule itself, its project or area, the issuer's as identity, config.json).
+func RuleInTheWay(err error) bool {
+	var w inTheWay
+	return errors.As(err, &w)
+}
+
+// asAsked is a refusal of Plan or Ensure of the rule itself: its shape, its
+// project or its area. Its words name only what was asked (the project as
+// asked, never its slug for a ULID). It is the error (*api.Error) it wraps.
+type asAsked struct{ err *api.Error }
+
+func (e asAsked) Error() string { return e.err.Error() }
+func (e asAsked) Unwrap() error { return e.err }
+
+// RuleAsAsked reports whether err is Plan's or Ensure's refusal of the rule
+// itself (its shape, a project or area that is not there), whose words name
+// only what the caller asked, as against every other refusal (a rule in the
+// way, the issuer's as identity, config.json), which may name what the
+// caller cannot read.
+func RuleAsAsked(err error) bool {
+	var a asAsked
+	return errors.As(err, &a)
 }
 
 // jobScope is where a token for a job under r would act, as rule decides

@@ -205,6 +205,7 @@ func (s *Service) add(r *http.Request) (any, error) {
 // other grant is added every time, as before.
 func (s *Service) Add(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest) (computeapi.SecretGrant, bool, error) {
 	ctx = context.WithValue(ctx, planCeilingKey{}, nil) // an add judges the ceiling as the issuer runs, always
+	ctx = context.WithValue(ctx, anyRefKey{}, false)    // and stores a job grant on its one ref
 	project, g, err := s.prepare(ctx, sub, req)
 	if err != nil {
 		return computeapi.SecretGrant{}, false, err
@@ -277,6 +278,49 @@ type planCeilingKey struct{}
 // PlanWith is Plan with the ceiling judged by judge.
 func (s *Service) PlanWith(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest, judge PlanCeiling) (string, computeapi.SecretGrant, error) {
 	return s.plan(context.WithValue(ctx, planCeilingKey{}, judge), sub, req)
+}
+
+type anyRefKey struct{}
+
+// PlanAnyRef is Plan for a job grant whose ref is not known yet (the
+// repository's default branch, before GitHub shows the repository): req's
+// job names no ref, and the rows of the same area, kind, name, repository
+// and workflow on every ref are read. PlanAlready means a row on some ref is
+// as asked; a row that differs is no refusal, since it may be a grant of
+// another branch, but is answered among differ, for the caller to name. Add
+// on the ref, once known, judges the row on that ref alone. judge, when not
+// nil, judges the ceiling as in PlanWith.
+func (s *Service) PlanAnyRef(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest, judge PlanCeiling) (state string, g computeapi.SecretGrant, differ []Differs, err error) {
+	if req.To.Job == nil || req.To.Job.Ref != "" {
+		return "", computeapi.SecretGrant{}, nil, api.Errorf(api.CodeBadRequest, "a plan on any ref is of a job grant that names no ref")
+	}
+	ctx = context.WithValue(ctx, anyRefKey{}, true)
+	if judge != nil {
+		ctx = context.WithValue(ctx, planCeilingKey{}, judge)
+	}
+	project, g, err := s.prepare(ctx, sub, req)
+	if err != nil {
+		return "", computeapi.SecretGrant{}, nil, err
+	}
+	db, err := s.d.Store.Project(s.d.System().Scope, authz.Read, project)
+	if err != nil {
+		return "", computeapi.SecretGrant{}, nil, err
+	}
+	same, differ, err := jobRows(ctx, db, g)
+	switch {
+	case err != nil:
+		return "", computeapi.SecretGrant{}, nil, err
+	case same != nil:
+		same.Existing = true
+		return PlanAlready, *same, differ, nil
+	}
+	return PlanWouldAdd, g, differ, nil
+}
+
+// anyRef reports whether ctx is PlanAnyRef's.
+func anyRef(ctx context.Context) bool {
+	on, _ := ctx.Value(anyRefKey{}).(bool)
+	return on
 }
 
 func (s *Service) plan(ctx context.Context, sub *authz.Subject, req computeapi.AddSecretGrantRequest) (string, computeapi.SecretGrant, error) {
@@ -427,7 +471,7 @@ func (s *Service) validate(ctx context.Context, project string, req computeapi.A
 			return bad("job: repo is owner/name")
 		case !jobrule.ValidWorkflow(j.Workflow):
 			return bad("job: workflow is a file under .github/workflows/ (.yml or .yaml)")
-		case !validRef(j.Ref):
+		case !validRef(j.Ref) && (j.Ref != "" || !anyRef(ctx)):
 			return bad("job: ref is a branch's full ref, refs/heads/<name>, with no pattern characters")
 		}
 		evs, err := jobrule.RuleEvents(j.Events)

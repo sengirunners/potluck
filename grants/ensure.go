@@ -21,41 +21,57 @@ import (
 // same job that differs is a conflict naming it and what differs. Any other
 // grant (not to a job) finds nothing: it is added every time.
 func sameJob(ctx context.Context, q db, g computeapi.SecretGrant) (computeapi.SecretGrant, bool, error) {
-	j := g.To.Job
-	if j == nil {
-		return computeapi.SecretGrant{}, false, nil
-	}
-	rows, _, err := load(ctx, q, `area=? AND kind=? AND name=?`, g.Area, g.Kind, g.Name)
-	if err != nil {
-		return computeapi.SecretGrant{}, false, err
-	}
-	// Every row of the same job must match for the add to answer one: a
-	// second row that differs (an older duplicate, wider or narrower) is a
-	// conflict, never hidden behind one that matches.
-	var same, bad *computeapi.SecretGrant
-	var why []string
-	for i, r := range rows {
-		o := r.To.Job
-		if o == nil || !strings.EqualFold(o.Repo, j.Repo) || o.Workflow != j.Workflow || o.Ref != j.Ref {
-			continue
-		}
-		if d := differs(r, g); len(d) > 0 {
-			if bad == nil {
-				bad, why = &rows[i], d
-			}
-		} else if same == nil {
-			same = &rows[i]
-		}
-	}
+	same, bad, err := jobRows(ctx, q, g)
 	switch {
-	case bad != nil:
+	case err != nil:
+		return computeapi.SecretGrant{}, false, err
+	case len(bad) > 0:
+		// Every row of the same job must match for the add to answer one: a
+		// second row that differs (an older duplicate, wider or narrower) is
+		// a conflict, never hidden behind one that matches.
 		return computeapi.SecretGrant{}, false, api.Errorf(api.CodeConflict,
-			"grant %s is already this job's grant of this kind and name, and differs: %s", bad.ID, strings.Join(why, "; ")).
-			WithHint("remove it first (`" + config.Command("secrets grant rm", bad.ID) + "`), or ask for it as it is")
+			"grant %s is already this job's grant of this kind and name, and differs: %s", bad[0].Grant.ID, strings.Join(bad[0].Why, "; ")).
+			WithHint("remove it first (`" + config.Command("secrets grant rm", bad[0].Grant.ID) + "`), or ask for it as it is")
 	case same != nil:
 		return *same, true, nil
 	}
 	return computeapi.SecretGrant{}, false, nil
+}
+
+// Differs is a stored job grant of the same job as one asked that differs
+// from it, and what differs, in words naming no secret.
+type Differs struct {
+	Grant computeapi.SecretGrant
+	Why   []string
+}
+
+// jobRows is the rows of the same job as job grant g (same area, kind and
+// name, repository in any case, workflow, and ref exactly; a g that names no
+// ref, PlanAnyRef's only, matches every ref): the first that is as g is, and
+// every one that differs. A grant not to a job has none.
+func jobRows(ctx context.Context, q db, g computeapi.SecretGrant) (*computeapi.SecretGrant, []Differs, error) {
+	j := g.To.Job
+	if j == nil {
+		return nil, nil, nil
+	}
+	rows, _, err := load(ctx, q, `area=? AND kind=? AND name=?`, g.Area, g.Kind, g.Name)
+	if err != nil {
+		return nil, nil, err
+	}
+	var same *computeapi.SecretGrant
+	var bad []Differs
+	for i, r := range rows {
+		o := r.To.Job
+		if o == nil || !strings.EqualFold(o.Repo, j.Repo) || o.Workflow != j.Workflow || j.Ref != "" && o.Ref != j.Ref {
+			continue
+		}
+		if d := differs(r, g); len(d) > 0 {
+			bad = append(bad, Differs{Grant: r, Why: d})
+		} else if same == nil {
+			same = &rows[i]
+		}
+	}
+	return same, bad, nil
 }
 
 // differs is what of have's (a stored row) is not as want's (a validated

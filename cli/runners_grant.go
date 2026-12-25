@@ -39,8 +39,8 @@ installation is linked to) with at most --role. The jobs run on --event
 (default push and schedule) on the repository's default branch, which must
 need a reviewed pull request (a ruleset): the answer warns if it does not.
 
---dry-run (any reader of the pool, from any machine of it) says what would
-change and changes nothing. Applying runs on the pool's machine, as its
+--dry-run (an admin of the area the repository's installation is linked to,
+from any machine of the pool) says what would change and changes nothing. Applying runs on the pool's machine, as its
 owner, also an owner of the token's project.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {

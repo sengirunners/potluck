@@ -329,3 +329,53 @@ func TestJobGrantCeilingStrictJSON(t *testing.T) {
 		t.Errorf("the same ceiling, keys reordered: %d %s", code, body)
 	}
 }
+
+// A job grant whose ref is not known yet is planned against the rows of the
+// same job on every ref: one as asked is there; one that differs, perhaps
+// another branch's, is answered by its ref and is no refusal (Add on the
+// ref, once known, judges the row there). It names no ref, and only a plan
+// does without one.
+func TestJobGrantPlanAnyRef(t *testing.T) {
+	e := newEnsureEnv(t)
+	_, first, _ := e.post(t, e.owner(), jobReq(func(r *computeapi.AddSecretGrantRequest) { r.To.Job.Ref = "refs/heads/trunk" }))
+	noRef := func(f func(*computeapi.AddSecretGrantRequest)) computeapi.AddSecretGrantRequest {
+		return jobReq(func(r *computeapi.AddSecretGrantRequest) {
+			r.To.Job.Ref = ""
+			if f != nil {
+				f(r)
+			}
+		})
+	}
+	if what, g, differ, err := e.s.PlanAnyRef(e.ctx(e.owner()), e.owner(), noRef(nil), nil); err != nil || what != grants.PlanAlready || g.ID != first.ID || len(differ) != 0 {
+		t.Fatalf("the same job on trunk: %q %+v %+v %v, want already", what, g, differ, err)
+	}
+	wider := noRef(func(r *computeapi.AddSecretGrantRequest) { r.Ceiling = json.RawMessage(`{"repos":["octo-org/app"]}`) })
+	what, _, differ, err := e.s.PlanAnyRef(e.ctx(e.owner()), e.owner(), wider, nil)
+	if err != nil || what != grants.PlanWouldAdd || len(differ) != 1 || differ[0].Grant.ID != first.ID ||
+		differ[0].Grant.To.Job.Ref != "refs/heads/trunk" || !strings.Contains(strings.Join(differ[0].Why, "; "), "ceiling") {
+		t.Fatalf("the same job with another ceiling: %q %+v %v, want would add, the row on trunk differing in its ceiling", what, differ, err)
+	}
+	onTrunk := jobReq(func(r *computeapi.AddSecretGrantRequest) {
+		r.To.Job.Ref = "refs/heads/trunk"
+		r.Ceiling = wider.Ceiling
+	})
+	if _, _, err := e.s.Plan(e.ctx(e.owner()), e.owner(), onTrunk); code0(err) != api.CodeConflict || !strings.Contains(err.Error(), first.ID) {
+		t.Fatalf("the same on trunk itself: %v, want a conflict naming %s", err, first.ID)
+	}
+	other := noRef(func(r *computeapi.AddSecretGrantRequest) { r.To.Job.Workflow = ".github/workflows/y.yml" })
+	if what, _, differ, err := e.s.PlanAnyRef(e.ctx(e.owner()), e.owner(), other, nil); err != nil || what != grants.PlanWouldAdd || len(differ) != 0 {
+		t.Fatalf("another job: %q %+v %v, want would add", what, differ, err)
+	}
+	if _, _, _, err := e.s.PlanAnyRef(e.ctx(e.owner()), e.owner(), jobReq(nil), nil); code0(err) != api.CodeBadRequest {
+		t.Fatalf("a request naming a ref: %v, want bad_request", err)
+	}
+	if _, _, err := e.s.Plan(e.ctx(e.owner()), e.owner(), noRef(nil)); code0(err) != api.CodeBadRequest {
+		t.Fatalf("Plan with no ref: %v, want bad_request", err)
+	}
+	if _, _, err := e.s.Add(e.ctx(e.owner()), e.owner(), noRef(nil)); code0(err) != api.CodeBadRequest {
+		t.Fatalf("Add with no ref: %v, want bad_request", err)
+	}
+	if rows := e.rows(t); len(rows) != 1 {
+		t.Fatalf("%d rows, want 1", len(rows))
+	}
+}

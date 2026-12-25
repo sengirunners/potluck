@@ -12,7 +12,8 @@
 // the tunnel and its DNS record. Setup deletes it once they exist (it can
 // make and delete any tunnel and DNS route in the zone; running needs only
 // the one tunnel's credentials), so a re-run or a remove logs in again.
-// zm's answers carry Cache-Control: no-store (no cache rule); the edge
+// zm's answers carry Cache-Control: no-store (no cache rule), and
+// HTML ones no-transform (the edge must not rewrite a signed body); the edge
 // secret rides in the Host cloudflared sets (originRequest.httpHostHeader,
 // no Transform Rule). The one zone setting
 // zm cannot change is Bot Fight Mode: verification detects its challenge and

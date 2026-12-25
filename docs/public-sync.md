@@ -131,6 +131,6 @@ then differ from the private tree and the next sync would undo the change.
   "only project-identity commits" holds those tags to the project identity's commits.
 - The `go` job in `ci.yml` runs on pushes to `release-staging` and `main`, on the Sengi label
   `sengi-standard-8-ubuntu-2404`. The release workflow runs on pushes to `main` only. Runners selected by
-  `vars.RELEASE_RUNNER`, `vars.CI_ROUTE_LABEL` (vulncheck) or the Sengi labels `sengi-standard-*` must accept
+  `vars.RELEASE_RUNNER` or the Sengi labels `sengi-standard-*` must accept
   this repository, or the required `go` check stays queued and no release is made. A self-hosted runner group serves it only when the group lists it by name. Fork pull requests run
   on GitHub-hosted runners.

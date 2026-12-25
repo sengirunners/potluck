@@ -315,9 +315,10 @@ func TestJobGrantDoorDryRunAndRefusals(t *testing.T) {
 	if err := guest.Do(ctx, "GET", "/v0/runners/job_grants", nil, &ans); err == nil {
 		t.Errorf("a guest listed the requests")
 	}
-	// An operator of the pool who cannot read the rule's project learns only
-	// that a rule is in the way, never its project or reach.
-	otok, err := df.owner.MintToken(ctx, api.MintTokenRequest{As: "ops", Project: "pool", Role: "member"})
+	// An admin of the pool on another machine, who cannot read the rule's
+	// project, learns only that a rule is in the way, never its project or
+	// reach.
+	otok, err := df.owner.MintToken(ctx, api.MintTokenRequest{As: "ops", Project: "pool", Role: "owner"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -326,6 +327,6 @@ func TestJobGrantDoorDryRunAndRefusals(t *testing.T) {
 	inPool := runners.JobGrantRequest{Repo: "acme/app", Workflows: []string{"y.yml"}, Events: []string{"push"}}
 	err = op.Do(ctx, "POST", "/v0/runners/job_grants/plan", inPool, &ans)
 	if !api.IsCode(err, api.CodeConflict) || strings.Contains(err.Error(), "oncall") || strings.Contains(err.Error(), "guest") {
-		t.Errorf("an operator's dry run over another project's rule: %v, want a conflict naming neither project nor role", err)
+		t.Errorf("an admin's dry run over another project's rule: %v, want a conflict naming neither project nor role", err)
 	}
 }
