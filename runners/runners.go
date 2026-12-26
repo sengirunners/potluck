@@ -193,7 +193,7 @@ type Service struct {
 	SweepEvery time.Duration
 	Retry      time.Duration // first retry of a delivery that failed; doubles, 6 tries
 	OrphanAge  time.Duration // a zm- runner no live job holds is deleted after this
-	WaitMax    time.Duration // the longest gap between a waiting serve's tries (default 5 min)
+	WaitMax    time.Duration // the longest gap between a waiting serve's tries (default 5 min; roomGap, jobs.go)
 	CheckEvery time.Duration // how often a waiting serve asks GitHub whether the job still waits (default 15 min)
 	WatchEvery time.Duration // how often the boxes of jobs not started yet are checked (default 30 s)
 	PollEvery  time.Duration // with no public_url, how often GitHub is asked for waiting jobs (check.go; default 15 s)

@@ -40,7 +40,7 @@ const (
 	maxTries     = 6                // failures in a row before a delivery is dropped (a serve waiting for a box is not one; a serve is not dropped but tried on at its longest gap)
 	maxServes    = 3                // serves of one job at once: the first and two after its runner was taken by a job the broker refuses or its box failed (a box taken back before the job started, or a runner a job the broker serves took, is not counted)
 	serveLater   = 10 * time.Minute // after maxServes a job GitHub still has queued is served again this long after its last serve ended
-	maxMints     = 1000             // runners minted for one job, refused boxes included (a backstop: RefuseCool and queueMax bound it first)
+	maxMints     = 1500             // runners minted for one job, refused boxes included (a backstop: RefuseCool and queueMax bound it first)
 	queueMax     = 24 * time.Hour   // GitHub cancels a job queued this long: a waiting serve stops then
 	laneServe    = 0                // queued deliveries and re-serves: a serve waits for a box to boot
 	laneEnds     = 1                // in_progress, completed, installation: these end boxes, never behind a serve
@@ -236,9 +236,20 @@ func jobOf(event string, body []byte) int64 {
 type waitErr struct {
 	why   string
 	until time.Time // not before this (the budget's reset)
+	room  bool      // for a free box: asked again by how long it waited (roomGap), not doubling
 }
 
 func (e *waitErr) Error() string { return e.why }
+
+// roomGap is the time to the next try of a job that waited this long for a
+// box: Retry, then a twentieth of the wait, WaitMax at most. Doubling left a
+// job asking every 5 min after 8 min, while a sandbox caller asking every 30 s
+// took each box that came free. About 350 tries in queueMax, each of at most
+// placeMax mints: under maxMints. settle keeps the doubled gap where that is
+// shorter (a job that waited for something else first).
+func (s *Service) roomGap(waited time.Duration) time.Duration {
+	return min(max(s.Retry, waited/20), s.WaitMax)
+}
 
 // settle records a delivery's outcome: done, or its next try. An item whose
 // gen moved while it was applied (what it acts on changed after it read it)
@@ -256,6 +267,9 @@ func (s *Service) settle(ctx context.Context, lane int, it item, err error) {
 	if errors.As(err, &w) {
 		it.fails = 0
 		next := now.Add(min(s.Retry<<min(it.tries-1, 10), s.WaitMax))
+		if w.room {
+			next = now.Add(min(next.Sub(now), s.roomGap(now.Sub(time.Unix(0, it.received)))))
+		}
 		if w.until.After(next) {
 			next = w.until
 		}
@@ -408,6 +422,14 @@ func (s *Service) wait(ctx context.Context, d delivery, why string, until time.T
 	return &waitErr{why: why, until: until}
 }
 
+// waitRoom is wait for a job no box took: only a free box is missing.
+func (s *Service) waitRoom(ctx context.Context, d delivery, why string) error {
+	if err := s.upsert(ctx, d, jobWaiting, why, toServe...); err != nil {
+		return err
+	}
+	return &waitErr{why: why, room: true}
+}
+
 // serve takes a queued job: the checks of SPEC 20, then placement, mint and
 // acquire, retried while GitHub still has it waiting.
 func (s *Service) serve(ctx context.Context, d delivery) error {
@@ -524,7 +546,7 @@ func (s *Service) try(ctx context.Context, l link, d delivery, w want, again boo
 		return err
 	}
 	if len(targets) == 0 {
-		return s.wait(ctx, d, why, time.Time{})
+		return s.waitRoom(ctx, d, why)
 	}
 	var refused []string
 	for _, target := range targets {
@@ -534,7 +556,7 @@ func (s *Service) try(ctx context.Context, l link, d delivery, w want, again boo
 		}
 		refused = append(refused, target.name+": "+refusal)
 	}
-	return s.wait(ctx, d, "no box took it: "+strings.Join(refused, "; "), time.Time{})
+	return s.waitRoom(ctx, d, "no box took it: "+strings.Join(refused, "; "))
 }
 
 // launch mints the job's next runner on its repository and acquires a box

@@ -660,3 +660,38 @@ func (s *Service) EndRecorded(ctx context.Context, job int64) bool {
 	err := s.db().QueryRowContext(ctx, `SELECT count(*) FROM runners_jobs WHERE job = ? AND ended_at != 0`, job).Scan(&n)
 	return err == nil && n == 1
 }
+
+// RoomGap is roomGap, and Kick wakes the serve lane after a clock step.
+func (s *Service) RoomGap(waited time.Duration) time.Duration { return s.roomGap(waited) }
+func (s *Service) Kick()                                      { s.kick(laneServe) }
+
+// Backing reports whether every open serve delivery has its next try ahead:
+// the last one was settled, so a clock step cannot fall inside it.
+func (s *Service) Backing() bool {
+	var due int
+	err := s.db().QueryRow(`SELECT count(*) FROM runners_inbox WHERE done = 0 AND lane = ? AND next_at <= ?`, laneServe, s.now().UnixNano()).Scan(&due)
+	return err == nil && due == 0
+}
+
+// RoomTry is the gap settle gives a job no box took, after attempts earlier
+// tries and a wait of waited.
+func (s *Service) RoomTry(ctx context.Context, attempts int, waited time.Duration) (time.Duration, error) {
+	now := s.now()
+	const id = "room-try"
+	s.flight.Lock()
+	s.taking[laneServe][id] = true
+	s.flight.Unlock()
+	if _, err := s.db().ExecContext(ctx, `INSERT OR REPLACE INTO runners_inbox (delivery, event, body, attempts, fails, next_at, received, lane) VALUES (?, 'workflow_job', x'', ?, 0, 0, ?, ?)`,
+		id, attempts, now.Add(-waited).UnixNano(), laneServe); err != nil {
+		return 0, err
+	}
+	s.settle(ctx, laneServe, item{delivery: id, event: "workflow_job", tries: attempts, received: now.Add(-waited).UnixNano()}, &waitErr{why: "full", room: true})
+	var next int64
+	err := s.db().QueryRowContext(ctx, `SELECT next_at FROM runners_inbox WHERE delivery = ?`, id).Scan(&next)
+	return time.Unix(0, next).Sub(now).Round(time.Second), err
+}
+
+const (
+	PlaceMax = placeMax
+	MaxMints = maxMints
+)
