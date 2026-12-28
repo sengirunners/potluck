@@ -1,6 +1,7 @@
 // Package updatejob writes, loads, starts, reads and removes one program's
-// daily update job as this user's own scheduled job: a systemd --user timer
-// on Linux, a LaunchAgent on macOS; never root. It is the one home of that
+// daily update job, or another job it schedules (Task), as this user's own
+// scheduled job: a systemd --user timer on Linux, a LaunchAgent on macOS;
+// never root. It is the one home of that
 // writer and its reader. A program names its job (Names) and says what it
 // runs (Spec); this package knows nothing about which program that is.
 //
@@ -53,12 +54,13 @@ type Names struct {
 // EnvVar is one variable in the job's environment.
 type EnvVar struct{ Key, Value string }
 
-// Spec is what the daily job runs.
+// Spec is what the job runs.
 type Spec struct {
 	Argv   []string // the program and its arguments
 	Env    []EnvVar
 	Log    string // standard output and error go here (appended); empty: the journal or nowhere
-	Minute int    // past 03:00, spreading machines over the hour
+	Minute int    // past 03:00, spreading machines over the hour; a Task has its own time
+	Task   *Task  // nil: the daily update
 }
 
 // Minute is name's minute past 03:00: the same machine always takes the same
@@ -486,6 +488,11 @@ func (s *Schedule) Install(sp Spec) (Result, error) {
 	if err := s.Supported(); err != nil {
 		return Result{}, err
 	}
+	if sp.Task != nil {
+		if err := sp.Task.check(sp); err != nil {
+			return Result{}, err
+		}
+	}
 	if f := s.Foreign(); f != "" {
 		return Result{Foreign: f}, nil
 	}
@@ -690,10 +697,15 @@ func (s *Schedule) service(sp Spec) string {
 		words = append(words, unitQuote(a, true))
 	}
 	var b strings.Builder
-	b.WriteString("# " + s.header() + "\n" +
-		"[Unit]\nDescription=Install " + s.Names.Installs + "\nAfter=network-online.target\n\n" +
-		"[Service]\nType=oneshot\n" +
-		"# The upgrade may start a new daemon; nothing it starts may die with this unit.\nKillMode=process\n")
+	b.WriteString("# " + s.header() + "\n")
+	if sp.Task != nil {
+		b.WriteString("[Unit]\nDescription=" + sp.Task.description() + "\n\n[Service]\nType=oneshot\nNice=10\n" +
+			"# A run that ends well logs no start and finish lines; a failure and the program's output still do.\nLogLevelMax=notice\n")
+	} else {
+		b.WriteString("[Unit]\nDescription=Install " + s.Names.Installs + "\nAfter=network-online.target\n\n" +
+			"[Service]\nType=oneshot\n" +
+			"# The upgrade may start a new daemon; nothing it starts may die with this unit.\nKillMode=process\n")
+	}
 	for _, e := range sp.Env {
 		b.WriteString("Environment=" + unitQuote(e.Key+"="+e.Value, false) + "\n")
 	}
@@ -703,12 +715,19 @@ func (s *Schedule) service(sp Spec) string {
 		b.WriteString("StandardOutput=append:" + strings.ReplaceAll(sp.Log, "%", "%%") + "\n")
 		b.WriteString("StandardError=inherit\n")
 	}
-	b.WriteString("ExecStart=" + strings.Join(words, " ") + "\n" +
-		"TimeoutStartSec=35min\n")
+	b.WriteString("ExecStart=" + strings.Join(words, " ") + "\n")
+	if sp.Task == nil {
+		b.WriteString("TimeoutStartSec=35min\n")
+	}
 	return b.String()
 }
 
 func (s *Schedule) timer(sp Spec) string {
+	if sp.Task != nil {
+		return "# " + s.header() + "\n" +
+			"[Unit]\nDescription=" + sp.Task.description() + "\n\n" +
+			sp.Task.timer() + "\n[Install]\nWantedBy=timers.target\n"
+	}
 	return "# " + s.header() + "\n" +
 		"[Unit]\nDescription=Check for " + s.Names.Installs + " once a day\n\n" +
 		fmt.Sprintf("[Timer]\nOnCalendar=*-*-* 03:%02d:00\n", sp.Minute) +
@@ -738,11 +757,15 @@ func (s *Schedule) plist(sp Spec) string {
 		}
 		b.WriteString("  </dict>\n")
 	}
-	fmt.Fprintf(&b, `  <key>StartCalendarInterval</key>
+	if sp.Task != nil {
+		b.WriteString(sp.Task.launchd())
+	} else {
+		fmt.Fprintf(&b, `  <key>StartCalendarInterval</key>
   <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>%d</integer></dict>
   <key>AbandonProcessGroup</key><true/>
   <key>ProcessType</key><string>Background</string>
 `, sp.Minute)
+	}
 	if sp.Log != "" {
 		log := xmlEscape(sp.Log)
 		fmt.Fprintf(&b, "  <key>StandardOutPath</key><string>%s</string>\n  <key>StandardErrorPath</key><string>%s</string>\n", log, log)

@@ -27,7 +27,9 @@ type taskChanges struct {
 // bringBack copies the task's out directory from the box and fetches its
 // bundle into AgentTaskRefs+<box id> in b's checkout, with hooks off and
 // objects checked: answers the ref and how many commits it holds past the
-// pushed commit ("" and 0 when the agent made none).
+// pushed commit ("" and 0 when the agent made none). With an error it answers
+// what it had read: the state, once the task's status came, and the ref, once
+// the commits are in it.
 func bringBack(ctx context.Context, c *client.Client, bx acquiredBox, b *boxpush.Source) (taskChanges, error) {
 	tmp, err := os.MkdirTemp("", "potluck-agent-task-*")
 	if err != nil {
@@ -59,17 +61,18 @@ func bringBack(ctx context.Context, c *client.Client, bx acquiredBox, b *boxpush
 	if state != "exited" && state != "timeout" {
 		return taskChanges{}, fmt.Errorf("the task returned invalid completion status %q", state)
 	}
+	got := taskChanges{state: state}
 	if _, err := os.Stat(filepath.Join(local, agenttasks.NoChanges)); err == nil {
-		return taskChanges{state: state}, nil
+		return got, nil
 	}
 	// The bundle is the box's data: a regular file git checks as a bundle
 	// before fetching it. A directory there would be fetched as a repository
 	// the box built (its config read), so it is refused.
 	bundle := filepath.Join(local, agenttasks.Bundle)
 	if fi, err := os.Lstat(bundle); err != nil {
-		return taskChanges{}, errors.New("the sandbox sent back no bundle of the agent's commits (its lines above say why)")
+		return got, errors.New("the sandbox sent back no bundle of the agent's commits (its lines above say why)")
 	} else if !fi.Mode().IsRegular() {
-		return taskChanges{}, fmt.Errorf("the sandbox sent back a %s as the bundle of the agent's commits, not a file: refused", fi.Mode().Type())
+		return got, fmt.Errorf("the sandbox sent back a %s as the bundle of the agent's commits, not a file: refused", fi.Mode().Type())
 	}
 	ref := AgentTaskRefs + bx.id
 	git := func(args ...string) (string, error) {
@@ -84,18 +87,20 @@ func bringBack(ctx context.Context, c *client.Client, bx acquiredBox, b *boxpush
 		return strings.TrimSpace(string(out)), nil
 	}
 	if _, err := git("bundle", "verify", "--quiet", bundle); err != nil {
-		return taskChanges{}, fmt.Errorf("the sandbox's bundle of the agent's commits is not one git takes: %w", err)
+		return got, fmt.Errorf("the sandbox's bundle of the agent's commits is not one git takes: %w", err)
 	}
 	if _, err := git("fetch", "--quiet", "--no-tags", "--no-write-fetch-head", bundle, agenttasks.BundleRef+":"+ref); err != nil {
-		return taskChanges{}, fmt.Errorf("fetch the agent's commits: %w", err)
+		return got, fmt.Errorf("fetch the agent's commits: %w", err)
 	}
+	got.ref = ref
 	n, err := git("rev-list", "--count", b.Head+".."+ref)
 	if err != nil {
-		return taskChanges{ref: ref}, err
+		return got, err
 	}
 	count, err := strconv.Atoi(n)
 	if err != nil {
-		return taskChanges{ref: ref}, fmt.Errorf("count the commits at %s: git rev-list answered %q", ref, n)
+		return got, fmt.Errorf("count the commits at %s: git rev-list answered %q", ref, n)
 	}
-	return taskChanges{ref: ref, commits: count, state: state}, nil
+	got.commits = count
+	return got, nil
 }

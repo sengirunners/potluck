@@ -3,6 +3,7 @@ package vmhost
 import (
 	"encoding/json"
 	"slices"
+	"time"
 
 	"github.com/sengirunners/potluck/protocol"
 )
@@ -25,7 +26,7 @@ func dispatch(verb, id string, args json.RawMessage, m map[string]string) (any, 
 	if boxVerb && cfg.Kind != "box" {
 		return nil, refuse("not_implemented", "%s is a box's verb", verb)
 	}
-	d := &drv{cfg: cfg, st: store{cfg.StateDir}, vm: newLayer(cfg)}
+	d := &drv{cfg: cfg, st: store{cfg.StateDir}, vm: newLayer(cfg), began: time.Now()}
 	if err := d.st.create(); err != nil {
 		return nil, err
 	}
@@ -45,6 +46,9 @@ func dispatch(verb, id string, args json.RawMessage, m map[string]string) (any, 
 	if verb == "acquire" { // progress.go: progress knows it before the sweep's lock
 		return d.acquireTracked(args, func() error { return d.prepare(verb) })
 	}
+	if verb == "release" {
+		return d.release(id, args) // it sweeps itself, once the end is recorded
+	}
 	if !d.skipsSweep(verb, box) {
 		if err := d.prepare(verb); err != nil {
 			return nil, err
@@ -55,8 +59,6 @@ func dispatch(verb, id string, args json.RawMessage, m map[string]string) (any, 
 		return d.describe(), nil
 	case "status":
 		return d.status(id)
-	case "release":
-		return d.release(id, args)
 	case "list":
 		return d.list(), nil
 	case "port":
@@ -84,7 +86,7 @@ func dispatch(verb, id string, args json.RawMessage, m map[string]string) (any, 
 }
 
 // prepare readies d for verb: an OCI acquire's host budget and engine, then
-// the sweep, under the state lock.
+// the sweep.
 func (d *drv) prepare(verb string) error {
 	if verb == "acquire" && d.cfg.VM == "oci" {
 		if _, err := d.requestedHostBudget(); err != nil {
@@ -94,14 +96,13 @@ func (d *drv) prepare(verb string) error {
 		o.engineHost = d.engine.endpoint
 		d.vm = o
 	}
-	return d.st.locked(d.sweep)
+	return d.sweep()
 }
 
 // skipsSweep says whether verb needs no sweep first: exec, output and stream
-// on a ready box whose supervisor runs. The sweep takes the state lock and asks
-// the VM layer what it holds (an engine check and a list, some 0.5 s a call
-// on a Docker host), which would make every exec of a file copy wait in line
-// behind the others; it changes nothing about a box whose supervisor is
+// on a ready box whose supervisor runs. The sweep asks the VM layer what it
+// holds (an engine check and a list, some 0.5 s a call on a Docker host),
+// which every exec of a file copy would wait for; it changes nothing about a box whose supervisor is
 // alive, and a box whose supervisor died still sweeps, so it answers as lost.
 // A box whose record names no engine (made before records did) sweeps too:
 // the sweep is what picks the engine for it.

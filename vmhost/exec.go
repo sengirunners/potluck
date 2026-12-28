@@ -297,7 +297,7 @@ func (d *drv) exec(handle string, raw json.RawMessage) (any, error) {
 	// slot until a sweep, which exec skips (dispatch.go): the refusal sweeps,
 	// for the caller's next try.
 	if why, ok := wakeRefused(errb.String()); ok {
-		_ = d.st.locked(d.sweep)
+		_ = d.sweep()
 		return nil, napsOn(r, why)
 	}
 	now, lerr := d.st.load(r.ID)
@@ -306,8 +306,8 @@ func (d *drv) exec(handle string, raw json.RawMessage) (any, error) {
 	// something ended it on purpose (released, expired, reclaimed: below):
 	// the layer says why (boxEnd), and the box has no answer to give.
 	if code >= 125 && (lerr != nil || now.State == stReady || now.State == stLost) {
-		if why, died := boxEnd(d.vm, r.VM); died {
-			return nil, refuse("conflict", "%s ended while the command ran: %s", r.Handle, why)
+		if end, died := boxEnd(d.vm, r.VM); died {
+			return nil, refuse("conflict", "%s ended while the command ran: %s", r.Handle, end.Why)
 		}
 	}
 	// The box may have ended under the command. Expired, and the command

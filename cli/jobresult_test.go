@@ -5,6 +5,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"testing"
 	"time"
 
@@ -36,7 +37,7 @@ func assertJobTiming(t *testing.T, total float64, setup *float64, phases map[str
 }
 
 func TestJobTypedFailuresAndLostState(t *testing.T) {
-	for _, mode := range []string{"no_target", "forbidden", "lost", "output_forbidden"} {
+	for _, mode := range []string{"no_target", "forbidden", "lost", "output_forbidden", "output_forbidden_within"} {
 		t.Run(mode, func(t *testing.T) {
 			f := &fakePool{bodies: map[string][]string{}}
 			c := client.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -52,7 +53,7 @@ func TestJobTypedFailuresAndLostState(t *testing.T) {
 					}
 				}
 				if r.URL.Path == "/v0/run_targets/t/handles/h1/output" {
-					if mode == "output_forbidden" {
+					if strings.HasPrefix(mode, "output_forbidden") {
 						api.WriteError(w, api.Errorf(api.CodeForbidden, "gone"))
 					} else {
 						api.WriteJSON(w, 200, computeapi.RunTargetOutput{})
@@ -61,18 +62,27 @@ func TestJobTypedFailuresAndLostState(t *testing.T) {
 				}
 				f.ServeHTTP(w, r)
 			}))
-			result, err := boxJob(context.Background(), c, boxJobOptions{timeout: time.Minute, out: io.Discard, errw: io.Discard}, jobResult{State: "failed"}, func(context.Context, acquiredBox) (string, error) { return "p1", nil })
+			o := boxJobOptions{timeout: time.Minute, out: io.Discard, errw: io.Discard}
+			if mode == "output_forbidden_within" {
+				o.budget = newJobBudget(time.Now(), time.Hour)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			result, err := boxJob(ctx, c, o, jobResult{State: "failed"}, func(context.Context, acquiredBox) (string, error) { return "p1", nil })
+			if ctx.Err() != nil { // a refused status is final: nothing to wait for
+				t.Fatalf("still asking after 10s: %+v %v", result, err)
+			}
 			want := mode
 			if mode == "lost" {
 				want = ""
 			}
-			if mode == "output_forbidden" {
+			if strings.HasPrefix(mode, "output_forbidden") {
 				want = "forbidden"
 			}
 			if err == nil || result.ErrorCode != want {
 				t.Fatalf("result %+v err %v", result, err)
 			}
-			if mode == "lost" || mode == "output_forbidden" {
+			if mode == "lost" || strings.HasPrefix(mode, "output_forbidden") {
 				if result.State != "lost" || !result.Released {
 					t.Fatalf("lost output treated as success: %+v", result)
 				}

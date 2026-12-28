@@ -526,7 +526,7 @@ Sandboxes and GitHub runner jobs pick a box binding by one rule (package `placem
   check boxes wait (package `roomwait`). They ask again at the controller's retry time (5 s to 10 min), or backing off from
   10 s to 2 min. Each ask is a real acquire, so the controller still counts the demand that waits. For each change
   they print one line: `<binding> has no room: <why>; asking again at 05:41:00 (waited 4m of 30m)`. They wait up to
-  `--wait` (default 30m; agent-task's default is 0, so it waits only when asked; `--wait 0` fails at once). The bound or Ctrl-C ends the wait with the last
+  `--wait` (default 30m; agent-task's default is 0, so it waits only when asked, but its reruns wait within `--within`; `--wait 0` fails at once). The bound or Ctrl-C ends the wait with the last
   answer and nothing held. The daemon that marks a no room says it from these fields, never in the driver's or
   the host's own words: `<binding> has no room now: <why>; it says to ask again in 600 s`. A hard refusal (`bad_request`, `forbidden`, an isolation refusal, a size no machine
   offers, a spent budget) never waits, nor does a binding its owner paused, drained or closed (`potluck host set`).
@@ -1267,7 +1267,7 @@ A program built on Potluck carries these commands in its own command tree, in it
 
 - `potluck sandbox ls` lists your own sandboxes in the pool (made from this machine's human, machine or any of its
   sessions), newest first: each with who made it (`by=`), and an ended one's end time (`ended=`) in place of
-  `expires=`. `--all` lists every sandbox for the pool's machine owner or an owner or admin of the whole pool; a friend in a pool sees only their own either way (the server keeps the rest out).
+  `expires=`. `--json` also gives an ended one's `why`, `why_code` and `limit_mb`, where its driver said them. `--all` lists every sandbox for the pool's machine owner or an owner or admin of the whole pool; a friend in a pool sees only their own either way (the server keeps the rest out).
   `--live` includes unanswered requests. An `acquiring` row with no handle shows the target and request time.
   If the authority has no acquire in flight, it marks the outcome unconfirmed (`acquire_unconfirmed: true`).
   This does not establish whether a box exists. Only the original actor should retry, with identical
@@ -1419,15 +1419,35 @@ whole tree down in 0.7 s.
   started with it ignored; the process is sent TERM first; exit 130; a Ctrl-C during the acquire asks again with the
   same `request_id`, which answers the box the daemon went on making, and releases it), an error, or the timeout
   (exit 124; KILL is sent 90 s past it).
-- A process that ends with no exit code, or whose output stays unreachable for 2 minutes, is `lost` and fails (exit
-  1), never a pass.
+- A process that ends with no exit code is `lost` and fails (exit 1), never a pass. When its output stays unreachable
+  for 2 minutes, or is refused, Potluck asks the sandbox's status, for at most 5 seconds, whether the box itself ended
+  (its machine may take 3 to read why). While the status says the box is up, it reads the output on from where it
+  stopped, until the command's end, or 90 s past `--timeout` (never past the sandbox's planned end); a command still
+  unread then is killed, and the job is a `timeout` (exit 124) with no `exit`. Output that is refused again right after
+  the status said the box is up is `lost`. If the status cannot be read either, the job is `lost` once the machine was
+  silent for those 2 minutes, plus the 5 seconds; if the status is refused (an unknown sandbox, no access), at once.
+- The sandbox's lease is 5 minutes, renewed every minute up to its planned end, also after a renewal that got no
+  answer or `not_found` (a host that restarts). A host out of touch for longer than what is left of the lease ends the
+  sandbox itself: back after about 5 to 20 minutes, it usually reports `expired`.
+- A command that exits 128 or more (what one also shows when its box dies under it) is checked the same way, so such
+  an exit can take up to 2 seconds longer. If the box ended without anyone releasing it, the job is `lost` instead of
+  `exited`; its `exit`, and the exit code of `potluck run`, stay the command's.
+- So a `lost` job can carry an `exit`. Under 128, the command finished with that code before its box ended: do not run
+  it again on `lost` alone. At 128 or more, `exit` cannot say whether the command ended by itself or died with its
+  box, so check what it did before a rerun. No `exit`: nobody saw the command end.
 - No argv: the commit's `.potluck/job`, run directly when committed executable, else with `sh`.
   The job lives with the code, so a commit names one job. No argv and no job file is refused before a box is made.
 - `--json` prints `{"handle", "target", "commit", "pid", "state": "exited"|"timeout"|"lost"|"interrupted"|"failed",
-  "exit"?, "error"?, "error_code"?, "kept", "released", "seconds", "setup_s"?, "phases"}` on stdout alone
+  "exit"?, "error"?, "error_code"?, "lost"?, "kept", "released", "seconds", "setup_s"?, "phases"}` on stdout alone
   (the command's output then goes to stderr). `error_code` is the typed API error code, or `no_target` when
   placement found no fitting shared binding; it is absent for errors without a structured code. A command's
   nonzero exit remains in `exit`, and a missing box remains `state: "lost"`.
+- `lost` is `{"state", "code"?, "why"?, "limit_mb"?}`, there only when `state` is `lost` and the sandbox's status
+  confirmed that the box ended. Its `state` is the sandbox's: `lost`, `reclaimed` (its machine took it back) or
+  `expired`. `code` is the sandbox's `why_code`: `out_of_memory` is recorded, never guessed. A size with more than
+  `limit_mb` is worth a try, not a sure fix: unless the box ran under a host cgroup Potluck owns (Kata, a bound gVisor
+  host), a machine that itself ran short of memory looks the same as a box at its own limit. The others are in
+  [protocol.md](protocol.md#why-a-handle-ended). An older driver or daemon sends no `code`. A job that timed out, was interrupted or ended by itself has no `lost`.
 - `setup_s` is wall time from command entry (local preparation included) until spawn answers; absent if no
   process started. `phases` contains seconds for `prepare`, `acquire`, `push`, `start`, `run`, `collect`, and
   `cleanup`. They do not overlap and sum to approximately `seconds`; zero means that phase did no work.
@@ -1444,7 +1464,8 @@ whole tree down in 0.7 s.
 `potluck agent-task [claude|codex] --prompt-file <file|->` runs a coding agent CLI once in a fresh box on the renter's
 pushed commit, with a guest-local provider for Codex or a memory-only credential for Claude, and fetches the commits it made into
 `refs/potluck/agent-task/<sandbox>` in the renter's checkout. It is `potluck run`'s box job with one step before the
-release (the box's bundle copied back), with no routes or state of its own. See `docs/agent-tasks.md`.
+release (the box's bundle copied back), with no routes or state of its own. `--retry-lost` and `--grow-on-oom` run it again when its box was lost, from the
+handle's `state`, `why_code` and `limit_mb` alone. See `docs/agent-tasks.md`.
 
 ### Agent runners
 
@@ -2775,6 +2796,8 @@ waits at most 7 days (`expired`);
   status, release (with the final status), renew within the lifetime cap.
 - Idempotent `request_id`, per actor: the daemon sends the driver `<actor tag>-<request_id>`; a repeat sends the
   commit the first resolved.
+- Why a handle ended (`why`, `why_code`, `limit_mb`) is kept by the write that ends it. The last two came with
+  migration `runtarget/0019_why_code` (two columns), empty for handles that ended before it.
 - Handle records in `run_handles`: spend never falls; reclaimed is never billed; a budget first refreshes the
   binding's live handles, so it may overshoot by what runs spend after acquire.
 - A member reads a binding without its driver config or `create_in` (the owner's).

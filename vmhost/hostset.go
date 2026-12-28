@@ -23,12 +23,21 @@ drain_deadline_s), counted from when the drain began: drain set again keeps that
 host's state is read with potluck host status, not here.
 
        potluck-driver-tart host shelf fill --npm-lock FILE... < request
+
+       potluck-driver-tart host gone [--state-dir DIR] HANDLE
+
+Gives up a box that has ended and whose VM or disk this host cannot delete: its slot
+and volumes are free at once. It stops nothing: make sure that the VM is off first. DIR is the
+binding's state_dir when it sets one.
 `
 
 // hostCmd is `potluck-driver-tart host ...`.
 func hostCmd(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(args) > 0 && args[0] == "shelf" { // shelf_fill.go
 		return shelfHostCmd(args[1:], stdin, stdout, stderr)
+	}
+	if len(args) > 0 && args[0] == "gone" { // ending.go
+		return goneCmd(args[1:], stdout, stderr)
 	}
 	if len(args) > 0 {
 		switch args[0] {

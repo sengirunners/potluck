@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -100,6 +101,7 @@ type drv struct {
 	nativeRuntime bool
 	engine        *dockerIdentity
 	budgetErr     error
+	began         time.Time // when this verb's call began
 }
 
 // free counts the open slots for guests of os (room's count).
@@ -217,10 +219,11 @@ func (d *drv) room(os string) (int, string, error) {
 }
 
 // holdsSlot says whether a record's guest still holds one of its host's
-// slots: the record is live, or its bounded host parent still has processes.
+// slots: its VM may still run (up), or its bounded host parent still has
+// processes.
 func (s store) holdsSlot(r record) bool {
-	if r.live() || r.HostBudget == nil {
-		return r.live()
+	if r.up() || r.HostBudget == nil {
+		return r.up()
 	}
 	name := hostParentName(s.dir, r.VM, r.Starts)
 	return !(&ownedHostParent{path: filepath.Join(hostCgroupRoot, "potluck.slice", name)}).empty()
@@ -461,7 +464,7 @@ func (r record) upMs(end time.Time) int64 {
 
 func (d *drv) answer(r record) map[string]any {
 	ttl := int(r.Deadline.Sub(r.RunStart).Seconds() + 0.5)
-	out := map[string]any{"handle": r.Handle, "expires_at": r.Deadline.Format(time.RFC3339Nano), "ttl_s": ttl,
+	out := map[string]any{"handle": r.Handle, "expires_at": r.wireDeadline().Format(time.RFC3339Nano), "ttl_s": ttl,
 		"commit": r.Commit, "log": r.Log, "spend": d.spend(r)}
 	if r.Kind == "box" {
 		delete(out, "log")
@@ -503,15 +506,24 @@ func (d *drv) status(handle string) (any, error) {
 		return nil, err
 	}
 	out := map[string]any{"handle": r.Handle, "state": r.wireState(), "commit": r.Commit,
-		"expires_at": r.Deadline.Format(time.RFC3339Nano), "spend": d.spend(r)}
+		"expires_at": r.wireDeadline().Format(time.RFC3339Nano), "spend": d.spend(r)}
 	if r.Commit == "" {
 		delete(out, "commit")
+	}
+	if r.unsaid() { // how it ended is said with its end
+		return out, nil
 	}
 	if r.Exit != nil {
 		out["exit"] = *r.Exit
 	}
 	if why := r.jobWhy(); why != "" { // kept by the pool and shown to its admins: redacted, as the job list's
 		out["why"] = why
+	}
+	if r.WhyCode != "" {
+		out["why_code"] = r.WhyCode
+		if r.LimitMB > 0 {
+			out["limit_mb"] = r.LimitMB
+		}
 	}
 	if r.Rules != "" && r.live() {
 		out["isolation"] = r.Rules // softnetwatch.go
@@ -524,7 +536,7 @@ func (d *drv) list() any {
 	for _, r := range d.st.all() {
 		if r.Target == d.cfg.Target && r.State != stFailed && !r.Warm { // a warm box is nobody's handle (warm.go)
 			es = append(es, map[string]any{"handle": r.Handle, "request_id": r.Key, "state": r.wireState(),
-				"expires_at": r.Deadline.Format(time.RFC3339Nano)})
+				"expires_at": r.wireDeadline().Format(time.RFC3339Nano)})
 		}
 	}
 	return map[string]any{"handles": es}
@@ -533,7 +545,11 @@ func (d *drv) list() any {
 // release ends a box (or run). With seal (volumes-seal), a box that is
 // ready and not past its deadline has its build volumes sealed (pruned to
 // keep first, when it names any: volume_keep.go), any other release deletes
-// them; either way before it answers (volume_seal.go).
+// them; either way before it answers (volume_seal.go). It succeeds once the
+// VM is gone; until then it is unavailable, and asking again is safe
+// (ending.go). The box's end, and so its spend, is the first request's. It is
+// recorded before the sweep, which asks the VM layer and may hang: from then
+// on the box ends whether or not this verb answers.
 func (d *drv) release(handle string, raw json.RawMessage) (any, error) {
 	r, err := d.find(handle)
 	if err != nil {
@@ -557,35 +573,53 @@ func (d *drv) release(handle string, raw json.RawMessage) (any, error) {
 		}
 	}
 	out := map[string]any{"released": false}
-	var end *record
-	starting := false
-	r, err = d.st.update(r.ID, func(r *record) error {
+	first, runPID := false, 0
+	end := func(r *record) error {
 		switch {
 		case r.live(), r.State == stStopped: // a stopped box's kept disk goes too
-			out["released"] = true
-			starting = r.State == stStarting
+			first, runPID = true, r.RunPID
 			now := time.Now().UTC()
 			// Past its deadline the box has expired, even before its supervisor saw it: never sealed.
 			r.Seal = a.Seal && r.State == stReady && !now.After(r.Deadline) && r.builds()
 			if r.Seal {
 				r.Keep = a.Keep
 			}
-			r.State, r.End = stReleased, now
-			end = r
+			r.ends(stReleased, now, r.cause)
 		case r.State == stEnded:
 			out["exit"] = *r.Exit
 		}
 		return nil
-	})
-	if err != nil {
+	}
+	// A box whose supervisor died, or whose kept disk's time is up, has ended
+	// already: the sweep says when and how, then release finds it so.
+	if alive(r.Supervisor) || r.State == stStopped && time.Now().Before(r.Deadline) {
+		if r, err = d.st.update(r.ID, end); err != nil {
+			return nil, err
+		}
+	}
+	if err := d.prepare("release"); err != nil {
 		return nil, err
 	}
-	if end != nil { // the supervisor sees the state too; ending it here makes release synchronous
-		collectShelfWants(d.cfg, d.vm, *end, io.Discard, shelfWantsEndFor) // while it still runs (shelf_queue.go)
-		d.vm.Destroy(end.VM, end.RunPID)
-		if !starting { // a starting box's supervisor may still be making its volumes: they are its to delete (dropBuilds)
-			d.endBuilds(*end) // volume_seal.go: sealed or deleted before the answer
+	if !first {
+		r, err = d.st.update(r.ID, end)
+		if errors.Is(err, os.ErrNotExist) { // so old that the sweep above forgot it
+			return nil, refuse("not_found", "no %s", handle)
 		}
+		if err != nil {
+			return nil, err
+		}
+	}
+	if first { // while it still runs (shelf_queue.go)
+		collectShelfWants(d.cfg, d.vm, r, io.Discard, shelfWantsEndFor)
+	}
+	if r.Ending { // the supervisor sees the state too; ending it here makes release synchronous
+		if err := d.waitGone(r.ID, runPID, d.began.Add(releaseFor)); err != nil {
+			return nil, refuse("unavailable", "%s has ended, but its VM is not deleted yet (%s): %s keeps trying; release it again in a moment", r.Handle, endWhy(err), kitconfig.Program)
+		}
+		out["released"] = r.State == stReleased
+	}
+	if r.Ending || r.Seal { // a repeat too: the first may have answered before the box was gone
+		d.endBuilds(r) // volume_seal.go: sealed or deleted before the answer
 	}
 	out["spend"] = d.spend(r)
 	return out, nil
@@ -606,7 +640,7 @@ func (d *drv) renew(handle string, raw json.RawMessage) (any, error) {
 	var at time.Time
 	_, err = d.st.update(r.ID, func(r *record) error {
 		if !r.live() {
-			return refuse("bad_request", "%s is %s", r.Handle, r.wireState())
+			return refuse("conflict", "%s is %s", r.Handle, r.State)
 		}
 		at = time.Now().UTC().Add(time.Duration(a.TTL) * time.Second)
 		if at.After(r.since().Add(time.Duration(d.cfg.TTLMax) * time.Second)) {
@@ -621,58 +655,175 @@ func (d *drv) renew(handle string, raw json.RawMessage) (any, error) {
 	return map[string]any{"expires_at": at.Format(time.RFC3339Nano)}, nil
 }
 
+// bound gives every call of d's layer that lists, deletes or inspects until by,
+// all together, for as long as undo has not run: what is asked with the
+// state lock held.
+func (d *drv) bound(by time.Time) (undo func()) {
+	was := d.vm
+	if o, ok := was.(ociCLI); ok {
+		o.by = by
+		d.vm = o
+	}
+	return func() { d.vm = was }
+}
+
 // sweep ends what a dead supervisor left, deletes this state directory's VMs
 // no live record holds, forgets old records, and sets aside a file an
 // unclean shutdown left in a record's place (setAsideTorn), for as long as
-// an ended record is kept. Lock held.
+// an ended record is kept.
+//
+// It takes the state lock itself, only to read and change records, never
+// while a layer that may hang is asked what it holds or to delete a box:
+// other verbs wait for that lock, a release that has its box's end to record
+// among them. That is safe because a record is saved before its VM or volume
+// is made: what the layer listed before the records were read, and no record
+// names, is nobody's; and a deleted box never comes back, nor is its VM's name
+// used again. What may live again under its name is ended under the lock: a
+// kept box is powered off, since a start boots the same VM, and a named volume
+// is deleted, since a later box may name it. Both together have sweepEndFor;
+// the warm boxes, counted and made under the lock too, have it once more.
 func (d *drv) sweep() error {
-	// Fresh metadata requests also sweep before their first acquire. Establish
-	// the same verified local producer first; never mutate a selected context
-	// merely because no allocation has initialized this process yet.
-	if o, ok := d.vm.(ociCLI); ok && o.engineHost == "" {
-		id, err := o.verifyEngine()
+	began := time.Now()
+	eerr := d.knowEngine(began.Add(sweepLookFor))
+	var due []ending
+	var held map[string]bool // the VMs records hold
+	if err := d.st.locked(func() error { due, held = d.sweepRecords(eerr == nil); return nil }); err != nil {
+		return err
+	}
+	for by, i := time.Now().Add(sweepEndFor), 0; i < len(due) && time.Now().Before(by); i++ {
+		if !due[i].kept() {
+			d.sweepEnd(due[i], by, d.st.update) // ending.go
+		}
+	}
+	var vms []vmInfo
+	var vols []string
+	err := eerr
+	if err == nil {
+		vms, vols, err = d.look(began.Add(sweepLookFor + sweepEndFor))
+	}
+	by := time.Now().Add(sweepEndFor)
+	unheld := func(v vmInfo) bool { return v.Local && d.st.ownVM(v.Name) && !held[v.Name] }
+	if lerr := d.st.locked(func() error {
+		defer d.bound(by)()
+		for _, e := range due { // whatever d's own layer answers: the box may be another one's
+			if e.kept() && time.Now().Before(by) {
+				d.sweepEnd(e, by, d.st.change)
+			}
+		}
 		if err != nil {
 			return nil
 		}
-		snapshot := id.allocation()
-		o.engineHost, o.engine = id.endpoint, &snapshot
-		d.vm = o
-	}
-	held := map[string]bool{}
-	busy := map[string]bool{} // a VM whose supervisor runs: it may be making the box's cow copies still
-	for _, r := range d.st.scan(d.st.setAsideTorn) {
-		if alive(r.Supervisor) {
-			busy[r.VM] = true
+		if slices.ContainsFunc(vms, unheld) { // an orphan, or a box made since the records were read
+			held = holding(d.st.all())
 		}
+		d.sweepVolumes(vols) // volume.go
+		return nil
+	}); lerr != nil {
+		return lerr
+	}
+	if err != nil { // the layer is missing (describe says so), or does not answer: nothing more is asked of it
+		var slow interface{ Timeout() bool }
+		if errors.Is(err, errNoAnswer) || errors.As(err, &slow) && slow.Timeout() {
+			fmt.Fprintln(os.Stderr, "potluck-driver-tart: nothing left behind is cleaned up, and no warm box made, until this answers in time:", err)
+		}
+		return nil
+	}
+	listed := map[string]bool{}
+	for _, v := range vms {
+		listed[v.Name] = true
+		if unheld(v) && time.Now().Before(by) {
+			if err := d.vm.Destroy(v.Name, 0, time.Now().Add(sweepTryFor)); err != nil { // the next sweep's
+				fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
+			}
+		}
+	}
+	undo := d.bound(by)
+	if v, ok := d.vm.(volumer); ok { // cow copies whose box is gone with no Destroy to delete them (volume.go)
+		v.SweepLeaks(func(vm string) bool {
+			// It lists volumes only now: a box made since is in the records only now.
+			return !d.st.ownVM(vm) || listed[vm] || held[vm] || slices.ContainsFunc(d.st.all(), func(r record) bool {
+				return r.VM == vm && (r.holdsVM() || alive(r.Supervisor)) // a supervisor that runs may be making the box's cow copies still
+			})
+		})
+	}
+	undo()
+	return d.st.locked(func() error {
+		defer d.bound(time.Now().Add(sweepEndFor))()
+		d.sweepShelfQueue() // shelf_queue.go
+		d.fillWarm()        // warm.go
+		return nil
+	})
+}
+
+// knowEngine makes an OCI layer's engine known, or says why it cannot. Fresh
+// metadata requests also sweep before their first acquire: it establishes
+// the same verified local producer first, and never mutates a selected
+// context merely because no allocation has initialized this process yet.
+func (d *drv) knowEngine(by time.Time) error {
+	o, ok := d.vm.(ociCLI)
+	if !ok || o.engineHost != "" {
+		return nil
+	}
+	o.by = by
+	id, err := o.verifyEngine()
+	if err != nil {
+		return err
+	}
+	snapshot := id.allocation()
+	o.by, o.engineHost, o.engine = time.Time{}, id.endpoint, &snapshot
+	d.vm, d.engine = o, &id
+	return nil
+}
+
+// look is what the layer holds, its VMs and its named volumes, asked until by.
+func (d *drv) look(by time.Time) (vms []vmInfo, vols []string, err error) {
+	defer d.bound(by)()
+	if vms, err = d.vm.List(); err != nil {
+		return nil, nil, err
+	}
+	if v, ok := d.vm.(volumer); ok {
+		if vols, err = v.LayerVolumes(); err != nil && !errors.Is(err, errNoAnswer) {
+			vols, err = nil, nil // it answers that it cannot list them: the rest goes on
+		}
+	}
+	return vms, vols, err
+}
+
+// sweepRecords writes down the end of every box whose supervisor is dead,
+// forgets old records, and answers the records whose VM is to go now and the
+// VMs records hold. When the engine is not known it only answers the first.
+// Lock held.
+func (d *drv) sweepRecords(known bool) (due []ending, held map[string]bool) {
+	if !known {
+		return dueEnds(d.st.all()), nil
+	}
+	rs := d.st.scan(d.st.setAsideTorn)
+	due = dueEnds(rs) // ending.go
+	for i := range rs {
+		r := &rs[i]
+		pid, ended := 0, false
 		switch {
+		case r.Ending: // in due already
 		case r.State == stStopped && time.Now().After(r.Deadline): // the kept disk's time is up
-			r.bindLayer(d.vm).Destroy(r.VM, 0)
-			r.State, r.End, r.Why = stExpired, time.Now().UTC(), "its kept disk expired"
-			_ = d.st.save(r)
-		case r.State == stStopped:
-			held[r.VM] = true // kept: never an orphan
+			r.ends(stExpired, time.Now().UTC(), because("its kept disk expired"))
+			ended = true
+		case r.State == stStopped: // kept: never an orphan
 		case r.live() && r.Persist && r.Supervisor > 0 && !alive(r.Supervisor):
-			d.powerOff(r.VM, r.RunPID) // persist.go: the disk is kept, as on any stop
-			stoppedAt(&r, "its supervisor died", d.st.lastBeat(r.ID))
-			_ = d.st.save(r)
-			held[r.VM] = true
+			pid, ended = r.RunPID, true
+			stoppedAt(r, because("its supervisor died"), d.st.lastBeat(r.ID)) // persist.go: the disk is kept, as on any stop
 		case r.live() && r.Supervisor > 0 && !alive(r.Supervisor):
 			// It ran until the last its files show of it (jobs.go lastSeen), not until
 			// this sweep, which may come days later: read before anything here writes.
-			end := d.st.lastSeen(r)
-			r.bindLayer(d.vm).Destroy(r.VM, r.RunPID)
-			if len(r.Volumes) > 0 { // what it wrote, measured detached: never under this lock (volume.go)
-				d.spawnDetached(flagMeasure, r.ID)
-			}
-			r.State, r.End, r.Why = stLost, end, "its supervisor died"
+			end := d.st.lastSeen(*r)
+			r.ends(stLost, end, because("its supervisor died"))
 			if !r.RunStart.IsZero() && end.After(r.Deadline) { // it ran out its time, judged by when it ended, not by when this sweep came
-				r.State, r.Exit, r.Why = stExpired, nil, ""
+				r.State, r.Exit, r.cause = stExpired, nil, cause{}
 				if r.Kind != "box" {
 					code := 124
 					r.Exit = &code
 				}
 			}
-			_ = d.st.save(r)
+			pid, ended = r.RunPID, true
 		case r.supervisorNeverStarted(d.cfg.BootTimeout, time.Now()):
 			// No supervisor ever got going: one records its own pid first thing
 			// (supervise), and the driver that spawned it saves it too, so the
@@ -682,38 +833,38 @@ func (d *drv) sweep() error {
 			// before supervisors recorded their pid may have none and be held. Nor
 			// is a kept box starting again (Starts): Start is its first acquire's
 			// time, and its disk is the user's.
-			d.st.endNeverStarted(&r) // before anything here writes: its end is the last its files show of it
-			r.bindLayer(d.vm).Destroy(r.VM, r.RunPID)
-			_ = d.st.save(r)
+			d.st.endNeverStarted(r) // before anything here writes: its end is the last its files show of it
+			pid, ended = r.RunPID, true
 		case r.Warm && !r.live() && (r.State != stFailed || time.Since(r.End) > warmBackoff) && !alive(r.Supervisor):
-			d.st.remove(r) // warm.go: an ended warm box was nobody's (a failed one is kept a while: fillWarm's backoff)
+			d.st.remove(*r) // warm.go: an ended warm box was nobody's (a failed one is kept a while: fillWarm's backoff)
 		case r.live() || r.State == stFailed && alive(r.Supervisor):
-			held[r.VM] = true
 		case !r.End.IsZero() && time.Since(r.End) > keepFor || r.State == stFailed && time.Since(r.Start) > time.Hour:
-			d.st.remove(r)
+			d.st.remove(*r)
+		}
+		if ended && d.st.save(*r) == nil {
+			due = append(due, ending{*r, pid})
 		}
 		if !r.live() {
 			d.st.endProcs(r.ID) // processes end with the box
 		}
 	}
 	d.st.sweepTorn()
-	d.sweepVolumes()     // volume.go
 	d.st.sweepProgress() // progress.go
-	vs, err := d.vm.List()
-	if err != nil {
-		return nil // the layer is missing: describe says so; nothing of ours can be running
-	}
-	listed := map[string]bool{}
-	for _, v := range vs {
-		listed[v.Name] = true
-		if v.Local && d.st.ownVM(v.Name) && !held[v.Name] {
-			d.vm.Destroy(v.Name, 0)
+	return due, holding(rs)
+}
+
+// holding is the VMs of the records of rs that hold theirs.
+func holding(rs []record) map[string]bool {
+	held := map[string]bool{}
+	for _, r := range rs {
+		if r.holdsVM() {
+			held[r.VM] = true
 		}
 	}
-	if v, ok := d.vm.(volumer); ok { // cow copies whose box is gone with no Destroy to delete them (volume.go)
-		v.SweepLeaks(func(vm string) bool { return !d.st.ownVM(vm) || held[vm] || busy[vm] || listed[vm] })
-	}
-	d.sweepShelfQueue() // shelf_queue.go
-	d.fillWarm()        // warm.go
-	return nil
+	return held
+}
+
+// holdsVM says whether r's VM is its own still: never an orphan.
+func (r record) holdsVM() bool {
+	return r.up() || r.State == stStopped || r.State == stFailed && alive(r.Supervisor)
 }

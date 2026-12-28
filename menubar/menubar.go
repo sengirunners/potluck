@@ -68,6 +68,8 @@ type Facts struct {
 	// driver's supervisor runs its job on without the daemon, so the Mac
 	// still lends.
 	Running []vmhost.Job
+	// Stuck is the jobs that have ended and hold their slot still.
+	Stuck []vmhost.Job
 }
 
 // Background is a host run in the background (host --detach): running
@@ -250,6 +252,9 @@ type Status struct {
 	// NotCounted is a line per shared size whose boxes are not counted
 	// (Lending.Unknown), and why.
 	NotCounted []string `json:"not_counted,omitempty"`
+	// Stuck is a line per job that has ended and holds its slot still: why,
+	// and what to do.
+	Stuck []string `json:"stuck,omitempty"`
 	// ImagesBehind is a line per shared size that lends other images than
 	// the daemon's build pins, and why (computeapi.ImagesBehind).
 	ImagesBehind []string `json:"images_behind,omitempty"`
@@ -347,6 +352,9 @@ func Build(f Facts) Status {
 		st.Mode, st.State, st.Until = f.Host.Mode, f.Host.State, f.Host.Until
 	}
 	st.Refused = Refused(f.Host, f.Targets)
+	for _, j := range f.Stuck {
+		st.Stuck = append(st.Stuck, j.Handle+": "+j.Stuck)
+	}
 	f.Setup.Run = runNow(f.Setup)
 	setup := runState(f.Setup)
 	m := &st.Menu

@@ -975,13 +975,26 @@ On a host that runs other work beside Potluck, every VM lent first takes a lease
 controller. The checks `potluck host` runs before it binds do not: the owner is running them, and joining comes
 first.
 
+`potluck admission serve` is such a controller, for a Linux host whose boxes the root Docker service runs:
+[admission-controller.md](admission-controller.md). Any program that answers the calls below will do.
+
 ### The controller's API
 
 - `POST /leases {vcpu, memory_mib, holder, ttl_s}` answers `201 {lease, expires_at}`, or `409 {reason, retry_s}`
   (the acquire is then `unavailable`).
 - `POST /leases/{lease}/renew` renews it; `404` or `410` ends the box as `reclaimed`.
 - `DELETE` gives it back.
-- The lease is short and kept by the box's supervisor.
+- The lease is short and kept by the box's supervisor, until the box is known to be gone. A box its runtime does not
+  delete keeps its lease while the supervisor tries, for an hour; the lease then runs out at its own end.
+- The binding's slot is held the same way, until the box is gone, with the volumes made for it alone (never a named,
+  sealed or cache volume). While it is held past the box's end, `potluck host status` says why and what to do.
+  After the supervisor the sweeps try again, and a box whose runtime never answers, or whose volume never goes, is
+  given up once they have failed for 7 days, so nothing is held for ever. It is 15 minutes for a box whose Docker
+  engine is gone (nothing at its socket) while its binding uses another engine; an engine that only moved to another
+  socket is asked there.
+- To give up such a box at once: `potluck-driver-tart host gone HANDLE` (`--state-dir DIR` when the binding sets
+  `state_dir`), on the host. It takes your word and stops nothing: make sure that the box's VM is off first, or it runs
+  on beside the box that gets its slot. Every sweep still tries to delete a volume it left.
 
 ### Binding the keys
 
@@ -1112,8 +1125,8 @@ Layers Tart and OCI; Incus not yet.
 - A persist acquire or a `start` is `unavailable` while the layer's disk directory (docker's root dir, podman's graph
   root, `$TART_HOME`) has less free space than `persist_min_free_gb` (default 10; 0: no floor), since kept disks
   live for weeks.
-- A stopped box frees its slot. `start` without a free slot, or while the owner's reclaim policy says no, is
-  `unavailable` (the disk stays kept).
+- A stopped box frees its slot once its VM is off. `start` without a free slot, or while the owner's reclaim policy
+  says no, is `unavailable` (the disk stays kept).
 - A reclaim stops a running persistent box at once (no `sync`) and leaves a stopped disk where it is: it holds no
   CPU or memory.
 - The driver deletes a disk past its time on its next call (every verb sweeps; the daemon's own sweep asks `status`

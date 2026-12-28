@@ -839,7 +839,8 @@ func (s *Service) reconcile(ctx context.Context, b computeapi.RunTarget, request
 					if h.State == stateEnded {
 						found.Exit = st.Exit
 					}
-					found.Publish, found.Why = st.publishOf(), st.whyOf()
+					end := st.endOf()
+					found.Publish, found.Why, found.WhyCode, found.LimitMB = st.publishOf(), end.why, end.code, end.limitMB
 				}
 			}
 			return found, true, nil
@@ -995,6 +996,8 @@ type statusAnswer struct {
 	Spend     *computeapi.RunTargetSpend `json:"spend"`
 	Publish   json.RawMessage            `json:"publish"`
 	Why       string                     `json:"why"`
+	WhyCode   string                     `json:"why_code"`
+	LimitMB   int                        `json:"limit_mb"`
 }
 
 // publishOf is what an ended run published, by the protocol's rule whatever
@@ -1007,9 +1010,12 @@ func (a statusAnswer) publishOf() json.RawMessage {
 	return p
 }
 
-// whyOf is why the handle ended, as text to keep and show: the lending
-// host's words, so data made one clean bounded line.
-func (a statusAnswer) whyOf() string { return protocol.RefusalReason(a.Why) }
+// endOf is why the handle ended, to keep and show: the lending host's words,
+// so data made one clean bounded line, and its code and memory limit.
+func (a statusAnswer) endOf() handleEnd {
+	code, limit := protocol.CleanEnd(a.WhyCode, a.LimitMB)
+	return handleEnd{why: protocol.RefusalReason(a.Why), code: code, limitMB: limit}
+}
 
 var driverStates = map[string]bool{stateReady: true, stateRunning: true, stateStopped: true, stateEnded: true, stateExpired: true,
 	stateReleased: true, stateReclaimed: true, stateLost: true}
@@ -1063,6 +1069,9 @@ func (s *Service) refresh(ctx context.Context, pid string, b computeapi.RunTarge
 	if ans.State != stateEnded && ans.State != stateExpired {
 		ans.Exit = nil // only an ended (or expired, 124) run reports an exit
 	}
+	if terminal(ans.State) && later(ans.ExpiresAt, rw.ExpiresAt) {
+		ans.ExpiresAt = "" // an end never moves the deadline out: a box slow to go is billed only to its end (notGone)
+	}
 	if rw.recovered && !terminal(ans.State) {
 		ans.State = "" // the driver's ready is not a check of what it booted: acquiring until a retry checks it
 	}
@@ -1071,7 +1080,7 @@ func (s *Service) refresh(ctx context.Context, pid string, b computeapi.RunTarge
 		d, _ = s.describeOf(ctx, b)
 	}
 	if err := s.record(ctx, pid, db, b.Name, rw.RequestID, upd{state: ans.State, commit: ans.Commit,
-		exit: ans.Exit, expiresAt: ans.ExpiresAt, spend: s.unitSpend(d, ans.Spend), publish: ans.publishOf(), why: ans.whyOf()}); err != nil {
+		exit: ans.Exit, expiresAt: ans.ExpiresAt, spend: s.unitSpend(d, ans.Spend), publish: ans.publishOf(), end: ans.endOf()}); err != nil {
 		return rw.RunTargetHandle, err
 	}
 	out, _, err := byHandle(ctx, db, rw.Handle)

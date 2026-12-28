@@ -50,7 +50,7 @@ standard library only). The built files are committed under `public/`, so a depl
 `content/`, `build/` or `index.html`'s seo block, and commit the result. With no post there is no placeholder: the
 blog page, the feed and the home page's Blog link are not built.
 
-A post starts with front matter in the fields the growth content job writes (`farm/sengi-content-job` in agent-hub), plus
+A post starts with front matter in the fields the growth content job writes, plus
 `date` and `updated`:
 
 ```yaml

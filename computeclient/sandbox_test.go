@@ -286,3 +286,92 @@ func TestPlacementNoTargetRetainsAPIError(t *testing.T) {
 		t.Fatalf("service failure misclassified: %v", err)
 	}
 }
+
+// A box that ran out of memory grows to the smallest size with more, waited
+// for when it is full, of what placement could pick: never a stranger's, a
+// paused one, one that cannot run the task, or a name some machine gives to
+// less memory. A named target grows on its own machine alone.
+func TestLargerBox(t *testing.T) {
+	on := func(host string, v computeapi.RunTargetView) computeapi.RunTargetView {
+		v.Host, v.HostBinding = host, v.Name
+		v.Name += "@" + host
+		return v
+	}
+	full := withBoxSecrets(boxView("full", false, "no free linux slot", "m4", "linux", 4, 4096))
+	full.Describe.Slots = &computeapi.RunTargetSlots{OS: "linux", Total: 1}
+	stranger := on("far", withBoxSecrets(boxView("far", true, "", "m3", "linux", 1, 3072)))
+	stranger.HostClass = api.MachinePublic
+	mine := []computeapi.RunTargetView{
+		withBoxSecrets(boxView("small", true, "", "m2", "linux", 1, 2048)),
+		withBoxSecrets(boxView("big", true, "", "m8", "linux", 2, 8192)),
+		full, stranger,
+		withBoxSecrets(boxView("paused", false, "paused by its owner", "m3", "linux", 1, 3072)),
+		boxView("no-secrets", true, "", "m3", "linux", 1, 3072),
+		withBoxSecrets(boxView("odd-a", true, "", "odd", "linux", 1, 3000)),
+		withBoxSecrets(boxView("odd-b", true, "", "odd", "linux", 1, 1000)),
+		on("mini", withBoxSecrets(boxView("mini-s", true, "", "m2", "linux", 1, 2048))),
+		on("mini", withBoxSecrets(boxView("mini-l", true, "", "m16", "linux", 8, 16384))),
+	}
+	// Only big and mini-l lend tools: mini's in its advert.
+	for i, im := range map[int][]string{0: {"base@sha256:1"}, 1: {"base@sha256:1", "tools@sha256:2"}, 2: {"base@sha256:1"}} {
+		mine[i].Images = im
+	}
+	mine[8].Describe.Images, mine[9].Describe.Images = []string{"base@sha256:1"}, []string{"tools@sha256:2"}
+	for i := range mine {
+		if mine[i].HostClass == "" {
+			mine[i].HostClass = api.MachineTrusted
+		}
+	}
+	for _, tc := range []struct {
+		name     string
+		w        BoxWant
+		image    string
+		host     string
+		had      int
+		on, size string
+		ok       bool
+	}{
+		{"the full size, not the free larger one", BoxWant{Size: "m2"}, "", "", 2048, "", "m4", true},
+		{"past it", BoxWant{Size: "m4"}, "", "", 4096, "", "m8", true},
+		{"the largest", BoxWant{}, "", "", 16384, "", "", false},
+		{"a named target", BoxWant{On: "mini-s"}, "", "mini", 2048, "mini-l@mini", "", true},
+		{"a machine and a size", BoxWant{On: "mini", Size: "m2"}, "", "mini", 2048, "mini-l@mini", "", true},
+		{"the largest of a machine", BoxWant{On: "mini-l"}, "", "mini", 16384, "", "", false},
+		{"the smallest that lends the image", BoxWant{Size: "m2"}, "tools", "", 2048, "", "m8", true},
+		{"none lends the image", BoxWant{On: "mini-s"}, "base", "mini", 2048, "", "", false},
+	} {
+		tc.w.BoxSecrets = true
+		w, size, ok, err := LargerBox(context.Background(), client.WithHandler(targetsHandler(mine...)), tc.w, tc.image, tc.host, tc.had)
+		if err != nil || ok != tc.ok || ok && (w.On != tc.on || w.Size != tc.size || size.MemoryMB <= tc.had || !w.BoxSecrets) {
+			t.Errorf("%s: %+v %+v %t %v, want on %q size %q", tc.name, w, size, ok, err, tc.on, tc.size)
+		}
+	}
+
+	// While the machine that ran it is away, or machines are still being
+	// listed, no larger size is not known; one that is listed is taken.
+	small := mine[:1]
+	filling := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(api.HeaderProtocol, api.Protocol)
+		api.WriteJSON(w, 200, computeapi.RunTargetList{Targets: small, Filling: true})
+	})
+	silent := mine[9]
+	silent.Describe = nil
+	for name, tc := range map[string]struct {
+		h    http.Handler
+		w    BoxWant
+		host string
+	}{
+		"its machine is not listed":   {targetsHandler(small...), BoxWant{On: "mini-s"}, "mini"},
+		"nor for a size":              {targetsHandler(small...), BoxWant{}, "mini"},
+		"its machine does not answer": {targetsHandler(small[0], silent), BoxWant{On: "mini-s"}, "mini"},
+		"still filling":               {filling, BoxWant{}, ""},
+	} {
+		var none *NoTarget
+		if _, _, ok, err := LargerBox(context.Background(), client.WithHandler(tc.h), tc.w, "", tc.host, 2048); ok || !errors.As(err, &none) {
+			t.Errorf("%s: %t %v", name, ok, err)
+		}
+	}
+	if w, _, ok, err := LargerBox(context.Background(), client.WithHandler(targetsHandler(mine[:2]...)), BoxWant{}, "", "mini", 2048); err != nil || !ok || w.Size != "m8" {
+		t.Errorf("a larger size elsewhere: %+v %t %v", w, ok, err)
+	}
+}

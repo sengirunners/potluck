@@ -178,6 +178,15 @@ exec %q "$@"
 `, mem, mem, realStat)
 }
 
+// fakeDeleteFails, a file beside the fake VMs, makes every delete and
+// power-off fail while it is there, the boot guard's too: the VM runs on, as
+// under a runtime that does not answer.
+const fakeDeleteFails = "fake-delete-fails"
+
+func (l dirLayer) deleteFails() string { return filepath.Join(filepath.Dir(l.root), fakeDeleteFails) }
+
+const offWaits = `while [ -e "$2" ]; do sleep 0.1; done; `
+
 // off is powering off: kill every guest process group (a spawned command's
 // own group too, which execWrap names in the guest's $TMPDIR), then the VM is
 // gone.
@@ -210,7 +219,7 @@ func (dirLayer) Components(isolated bool) string {
 
 func (l dirLayer) Boot(vm string, _ bool, log io.Writer) (*exec.Cmd, io.WriteCloser, error) {
 	l.slowBoot(vm)
-	cmd := exec.Command("sh", "-c", `echo $$ >"$1/boot"; cat >/dev/null; `+off, "sh", l.dir(vm))
+	cmd := exec.Command("sh", "-c", `echo $$ >"$1/boot"; cat >/dev/null; `+offWaits+off, "sh", l.dir(vm), l.deleteFails())
 	if failing := filepath.Join(filepath.Dir(l.root), fakeBootFail); isFile(failing) {
 		cmd = exec.Command("sh", "-c", `cat "$2" >&2; exit 1`, "sh", l.dir(vm), failing) // no boot file: the guest never answers
 	}
@@ -289,7 +298,10 @@ func (l dirLayer) List() ([]vmInfo, error) {
 	return vs, nil
 }
 
-func (l dirLayer) Destroy(vm string, runPID int) {
+func (l dirLayer) Destroy(vm string, runPID int, _ time.Time) error {
+	if isFile(l.deleteFails()) {
+		return errors.New("the fake runtime does not answer")
+	}
 	if runPID > 0 {
 		_ = syscall.Kill(-runPID, syscall.SIGKILL)
 	}
@@ -299,6 +311,7 @@ func (l dirLayer) Destroy(vm string, runPID int) {
 		}
 	}
 	_ = exec.Command("sh", "-c", off, "sh", l.dir(vm)).Run()
+	return nil
 }
 
 // The fake layer keeps disks too (persist.go): a kept power-off ends the
@@ -313,7 +326,7 @@ func (l dirLayer) BootKept(vm string, _ bool, log io.Writer) (*exec.Cmd, io.Writ
 	if err := l.memFS(vm); err != nil { // a fresh, empty memory filesystem: the last boot's is gone
 		return nil, nil, err
 	}
-	cmd := exec.Command("sh", "-c", `echo $$ >"$1/boot"; cat >/dev/null; `+offKept, "sh", l.dir(vm))
+	cmd := exec.Command("sh", "-c", `echo $$ >"$1/boot"; cat >/dev/null; `+offWaits+offKept, "sh", l.dir(vm), l.deleteFails())
 	cmd.Stdout, cmd.Stderr = log, log
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	held, err := cmd.StdinPipe()
@@ -323,7 +336,10 @@ func (l dirLayer) BootKept(vm string, _ bool, log io.Writer) (*exec.Cmd, io.Writ
 	return cmd, held, cmd.Start()
 }
 
-func (l dirLayer) PowerOff(vm string, runPID int) {
+func (l dirLayer) PowerOff(vm string, runPID int, _ time.Time) error {
+	if isFile(l.deleteFails()) {
+		return errors.New("the fake runtime does not answer")
+	}
 	if runPID > 0 {
 		_ = syscall.Kill(-runPID, syscall.SIGKILL)
 	}
@@ -333,6 +349,7 @@ func (l dirLayer) PowerOff(vm string, runPID int) {
 		}
 	}
 	_ = exec.Command("sh", "-c", offKept, "sh", l.dir(vm)).Run()
+	return nil
 }
 
 func (dirLayer) KeepsRoot() bool { return true }
@@ -479,7 +496,7 @@ func fakeBinding(t *testing.T, image string) (string, refdriver.Repo, map[string
 		l := dirLayer{filepath.Join(state, "fakevms")}
 		vs, _ := l.List()
 		for _, v := range vs {
-			l.Destroy(v.Name, 0) // a kept disk's: no supervisor ends it
+			l.Destroy(v.Name, 0, time.Now().Add(destroyFor)) // a kept disk's: no supervisor ends it
 		}
 		os.RemoveAll(dir)
 	})

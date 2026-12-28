@@ -57,6 +57,11 @@ A size that lends other images than the daemon's build pins (the daemon moves it
 than this version pins"; `host status` prints a line per size with why, and `--json` carries them as
 `images_behind`.
 
+A job that has ended and whose box or disk the host cannot delete yet still holds its slot, and so does a kept box
+that is being stopped and is not off yet. `host status` prints a line per such job with why and, for one that has
+ended or has not gone off for 15 minutes, the command that frees the slot, `--json` carries them as `stuck`, and the
+job's line in `host jobs` says that it still holds its slot.
+
 A size whose boxes cannot be counted (its driver timed out, could not start or answered with an error, such as an
 image it does not have) is left out of the cores, and the note names it: "not counted (host status says why)". `host
 status` prints a line per such size with the reason, `--json` carries them as `not_counted`, and `lending.unknown`

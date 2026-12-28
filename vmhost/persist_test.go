@@ -194,7 +194,7 @@ func TestOCIKeptBox(t *testing.T) {
 	if b, _ := os.ReadFile(filepath.Join(dir, "c", "zmrt-x-r2", "args")); !strings.Contains(string(b), "--annotation\ndev.gvisor.flag.overlay2=none\n") {
 		t.Fatalf("a kept runsc box keeps its root (overlay2 none): %s", b)
 	}
-	gv.Destroy("zmrt-x-r2", 0)
+	gv.Destroy("zmrt-x-r2", 0, time.Now().Add(destroyFor))
 	cmd, held, err := o.BootKept("zmrt-x-r1", true, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -213,8 +213,8 @@ func TestOCIKeptBox(t *testing.T) {
 	if vs, err := o.List(); err != nil || len(vs) != 1 || vs[0].Running {
 		t.Fatalf("a kept box after its supervisor: %+v %v, want one stopped container", vs, err)
 	}
-	o.PowerOff("zmrt-x-r1", 0) // off already: fine
-	o.Destroy("zmrt-x-r1", 0)
+	o.PowerOff("zmrt-x-r1", 0, time.Now().Add(destroyFor)) // off already: fine
+	o.Destroy("zmrt-x-r1", 0, time.Now().Add(destroyFor))
 	calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
 	if !strings.Contains(string(calls), "volume rm zmrt-x-r1-home") {
 		t.Errorf("Destroy left the HOME volume: %s", calls)

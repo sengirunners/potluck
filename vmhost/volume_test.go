@@ -301,6 +301,9 @@ func TestVolumeQuota(t *testing.T) {
 		for {
 			s, err := call(t, m, "status", h, nil)
 			if err == nil && s["state"] == "reclaimed" && strings.Contains(fmt.Sprint(s["why"]), "volume quota") {
+				if s["why_code"] != "volume_quota" {
+					t.Errorf("%s box ended for its quota: %v, want why_code volume_quota", mode, s)
+				}
 				break
 			}
 			if time.Now().After(deadline) {

@@ -42,6 +42,13 @@ func TestOneMachineTrialWithoutTailscale(t *testing.T) {
 func onePoolMachine(t *testing.T, images ...string) *machine {
 	t.Helper()
 	m := soloMachine(t, "")
+	poolOn(t, m, images...)
+	return m
+}
+
+// poolOn makes m a pool of one that lends images.
+func poolOn(t *testing.T, m *machine, images ...string) {
+	t.Helper()
 	if out := m.ok(t, "create", "--via", "tunnel", "trial"); !strings.Contains(out, "pool trial is ready") {
 		t.Fatalf("create:\n%s", out)
 	}
@@ -52,7 +59,6 @@ func onePoolMachine(t *testing.T, images ...string) *machine {
 	if out := m.ok(t, args...); !strings.Contains(out, "shared solo-c1m2") {
 		t.Fatalf("host:\n%s", out)
 	}
-	return m
 }
 
 // soloMachine is a Linux machine named solo, in no pool, that shares

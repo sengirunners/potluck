@@ -30,7 +30,7 @@ what the caller does.
 | `Boot(vm string, isolated bool, log io.Writer) (cmd *exec.Cmd, held io.WriteCloser, err error)` | Start the VM headless, with no shared directory, clipboard, audio or display from the host. `cmd` is a started host process, in its own process group, that lives as long as the VM: killing the group powers the VM off, and its exit tells the supervisor the VM is gone. `held` is the write end of a pipe the layer reads. When it closes (the supervisor exited or was killed) the layer must power the VM off and delete it, with no help from anyone. Write the layer's own output to `log`. |
 | `Exec(vm string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) *exec.Cmd` | Return a command, not yet started, that runs `argv` in the guest with no SSH and no credential. Stdout and stderr stay apart, stdin is passed through, and the command's exit code is the guest command's. It must fail (not hang) when the VM is not running. |
 | `List() ([]vmInfo, error)` | The VMs this layer made on this host: `Name`, `Running`, and `Local` (made here, not a pulled image). The sweep uses it to find what a dead supervisor left. |
-| `Destroy(vm string, runPID int)` | Power the VM off and delete it. `runPID` is `Boot`'s process (0 when no supervisor of ours holds it). It has no error return and must be safe to call twice, and on a VM that is already gone. |
+| `Destroy(vm string, runPID int, until time.Time) error` | Power the VM off and delete it, trying at least once and until `until`. `runPID` is `Boot`'s process (0 when no supervisor of ours holds it). `nil` means the VM is gone: deleted now or before, or not running and never to run again. The volumes made for that VM alone are part of it: while one is left, that is an error that names it. "No such VM" is `nil`; a runtime that fails or does not answer is an error. A box's end is told to its caller, and its slot and admission lease given back, only on that `nil` (`vmhost/ending.go`). It must be safe to call twice, and on a VM that is already gone. |
 
 What the caller guarantees:
 
@@ -48,7 +48,10 @@ What the caller guarantees:
   `git fetch` in the guest, or, when the host fetches (`fetch=host`, or a local remote), the host streams a git
   bundle in on the stdin of an `Exec`.
 - `Destroy` may be called from the supervisor at the end of every run, from `release`, from the expiry path, and by
-  the sweep on a VM whose supervisor died. Expect several in a row for one VM.
+  the sweep on a VM whose supervisor died. Expect several in a row for one VM, and more while it returns an error:
+  the supervisor tries again for an hour, and the sweeps after that (they join in after 15 minutes). A sweep gives one
+  try 2 seconds, with the state directory's lock held, so a try must end near `until`. A power-off that needs longer to
+  keep its disk whole returns an error meanwhile and goes on.
 
 ## The fail-closed isolation rule
 
@@ -73,7 +76,7 @@ None of this is the layer's job. Each lives in `vmhost/`:
 | One detached supervisor per run, which clones, boots, waits for the guest, checks out the commit, runs the script or the box, and deletes the VM when the run ends | `supervise.go` (`supervise`, `sup.run`, `sup.watch`) |
 | Lease expiry: `expires_at` is enforced by the supervisor itself with no call from the daemon, and `renew` moves it within the lifetime cap (`ttl_max_s`) | `supervise.go` (`watch`), `driver.go` (`renew`) |
 | Idempotent acquire: the same `request_id` returns the same run, and a changed request under an old `request_id` is refused | `driver.go` (`acquire`) |
-| Cleanup after a crash: a sweep ends the run of a supervisor that died and deletes this state directory's VMs that no live run holds, using your `List` and `Destroy` | `driver.go` (`sweep`) |
+| Cleanup after a crash: a sweep ends the run of a supervisor that died and deletes this state directory's VMs that no live run holds, using your `List` and `Destroy` | `driver.go` (`sweep`), `ending.go` |
 | Slots per OS (`linux_slots`, `macos_slots`) | `driver.go` (`free`), `config.go` |
 | Admission: with `admission_url` set, every VM first takes a lease from the host's admission controller, renews it while the VM lives, and ends the VM if the lease is lost | `admission.go`, `supervise.go` (`takeRoom`) |
 | The reclaim policy (`window`, `windows`, `reclaim_idle_s`) and the host override (`host set`, drains) | `reclaim.go`, `hostmode.go`, `drain.go`, `hostset.go` |
@@ -164,7 +167,8 @@ and driven by an environment variable that points at a state directory. Read the
 - `fakeOCI` in `vmhost/oci_test.go`, with `TestOCILayer` and `TestOCIBootEndsWithTheContainer`.
 
 Test at least: `Clone` and `Boot` send the arguments you expect; `Exec` passes the exit code and stdin; `List` shows
-only your VMs; `Destroy` twice is fine; closing the `held` pipe deletes the VM; a refusal on an unsafe `isolated`.
+only your VMs; `Destroy` twice is fine, and it is an error while the
+runtime does not answer; closing the `held` pipe deletes the VM; a refusal on an unsafe `isolated`.
 There is no fake Tart: Tart's code is exercised through the fake layer below.
 
 **The fake layer and the whole supervisor.** `dirLayer` in `vmhost/fake_test.go` is a layer whose VMs are

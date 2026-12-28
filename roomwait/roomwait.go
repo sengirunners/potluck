@@ -97,7 +97,7 @@ func (w Wait) Do(ctx context.Context, ask func(context.Context) error) error {
 		now = time.Now
 	}
 	if sleep == nil {
-		sleep = timer
+		sleep = Sleep
 	}
 	start := now()
 	backoff := firstAsk
@@ -170,7 +170,8 @@ func (w Wait) say(line string) {
 	}
 }
 
-func timer(ctx context.Context, d time.Duration) error {
+// Sleep waits d, or until ctx ends (its error).
+func Sleep(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
 	select {

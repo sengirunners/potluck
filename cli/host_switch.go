@@ -91,6 +91,7 @@ status leaves them out.`,
 				sw += "; the host's admission controller refuses new work now (above)"
 			}
 			lines = append(lines, sw)
+			lines = append(lines, st.Stuck...)
 			lines = append(lines, st.NotCounted...)
 			lines = append(lines, st.ImagesBehind...)
 			lines = append(lines, st.Followed...)
@@ -144,11 +145,11 @@ var hostNow = vmhost.HostNow
 // on this machine with their live boxes, the host switch, and the cores.
 func (a *app) hostFacts(ctx context.Context) menubar.Facts {
 	f := menubar.Facts{Cores: hostprobe.SystemFacts{}.Cores(), Loc: time.Local,
-		Start: a.cmd("daemon --detach"), Share: a.cmd("host")}
+		Start: a.cmd("daemon --detach"), Share: a.cmd("host"), Stuck: a.recordedBoxJobs(vmhost.StuckJobs)}
 	targets, running, err := a.liveBindings(ctx)
 	switch {
 	case !running:
-		f.Daemon, f.Running = err.Error(), a.runningBoxJobs()
+		f.Daemon, f.Running = err.Error(), a.recordedBoxJobs(vmhost.RunningJobs)
 		if h, herr := a.home(); herr == nil && h.Down != nil { // another program's daemon: that program is the one to start
 			f.Daemon, f.Owner = othersHome(h), h.Down.Program
 		}

@@ -4,7 +4,7 @@ package project
 // core needs no TOML dependency:
 //
 //	# comments
-//	key = "basic string" | 'literal' | 42 | true | ["a", "b"] (may span lines) | { k = "v" }
+//	key = "basic string" | 'literal' | 42 | 4.5 | true | ["a", "b"] (may span lines) | { k = "v" }
 //	[table]
 //	[[array_of_tables]]
 //
@@ -12,6 +12,7 @@ package project
 
 import (
 	"fmt"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -21,7 +22,7 @@ import (
 // tomlDoc is a decoded document: root keys, plus tables and arrays of tables by name.
 type tomlDoc = map[string]any
 
-// DecodeTOML decodes src: strings, int64, bool, []any, map[string]any
+// DecodeTOML decodes src: strings, int64, float64, bool, []any, map[string]any
 // (inline tables and [table]s) and []map[string]any ([[tables]]).
 func DecodeTOML(src string) (tomlDoc, error) {
 	root := tomlDoc{}
@@ -160,6 +161,10 @@ func depth(s string) int {
 	return d
 }
 
+// decimal is a float with a point and no exponent, the one form read and
+// written here.
+var decimal = regexp.MustCompile(`^[+-]?[0-9]+\.[0-9]+$`)
+
 func parseValue(s string) (any, string, error) {
 	s = strings.TrimLeft(s, " \t")
 	switch {
@@ -235,8 +240,14 @@ func parseValue(s string) (any, string, error) {
 		if end < 0 {
 			end = len(s)
 		}
-		n, err := strconv.ParseInt(strings.ReplaceAll(s[:end], "_", ""), 10, 64)
+		word := strings.ReplaceAll(s[:end], "_", "")
+		n, err := strconv.ParseInt(word, 10, 64)
 		if err != nil {
+			if decimal.MatchString(word) {
+				if f, ferr := strconv.ParseFloat(word, 64); ferr == nil {
+					return f, s[end:], nil
+				}
+			}
 			return nil, "", fmt.Errorf("unsupported value %q", s[:end])
 		}
 		return n, s[end:], nil
@@ -332,6 +343,12 @@ func tomlValue(v any) string {
 		return TOMLString(x)
 	case int64:
 		return strconv.FormatInt(x, 10)
+	case float64:
+		f := strconv.FormatFloat(x, 'f', -1, 64)
+		if !strings.Contains(f, ".") {
+			f += ".0"
+		}
+		return f
 	case bool:
 		return strconv.FormatBool(x)
 	case []any:
@@ -495,6 +512,20 @@ func (r *TOMLReader) Int(k string) int64 {
 		r.Fail("%s must be an integer", k)
 	}
 	return n
+}
+
+// Float reads a number, whole or decimal (0 when absent).
+func (r *TOMLReader) Float(k string) float64 {
+	if f, ok := r.m[k].(float64); ok {
+		r.seen[k] = true
+		return f
+	}
+	if _, ok := r.m[k].(int64); !ok && r.m[k] != nil {
+		r.seen[k] = true
+		r.Fail("%s must be a number", k)
+		return 0
+	}
+	return float64(r.Int(k))
 }
 
 // Done is the first error, or the unknown keys.

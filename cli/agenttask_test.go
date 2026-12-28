@@ -79,6 +79,7 @@ type agentTaskResultJSON struct {
 	Commits                           int
 	Kept, Released                    bool
 	Last                              []string
+	Lost                              *lostBox
 }
 
 // agent-task runs the agent in a box on the pushed commit with the

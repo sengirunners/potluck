@@ -102,7 +102,7 @@ func TestCloudHVLogsAreBounded(t *testing.T) {
 		return files == 2
 	})
 	c.until("the kept VM naps", func() bool { return c.state("vm3").State == "napping" })
-	c.l.PowerOff("vm3", cmd.Process.Pid)
+	c.l.PowerOff("vm3", cmd.Process.Pid, time.Now().Add(destroyFor))
 	if _, _, files := c.logParts("vm3", cloudhvConsoleLog); files != 0 || !c.has("vm3", "disk.qcow2") {
 		t.Errorf("a stopped kept VM has %d console files, want none beside its disk", files)
 	}
@@ -244,7 +244,7 @@ func (c chTest) bootLogged(vm string, kept bool) (*lockedBuffer, *exec.Cmd) {
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	c.t.Cleanup(func() { c.l.Destroy(vm, cmd.Process.Pid); held.Close(); <-done })
+	c.t.Cleanup(func() { c.l.Destroy(vm, cmd.Process.Pid, time.Now().Add(destroyFor)); held.Close(); <-done })
 	c.until("the guest answers", func() bool { return c.l.Exec(vm, nil, io.Discard, io.Discard, "true").Run() == nil })
 	return &runlog, cmd
 }
@@ -273,7 +273,7 @@ func TestCloudHVHypervisorThatExitsLeavesWhatItSaid(t *testing.T) {
 	_, cmd := c.bootLogged("vm1", true)
 	c.says("vm1", 2, "echo WORDS-OF-AN-EARLIER-BOOT")
 	c.said("vm1", cloudhvHypervisorLog, "WORDS-OF-AN-EARLIER-BOOT")
-	c.l.PowerOff("vm1", cmd.Process.Pid)
+	c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor))
 	runlog, _ := c.bootLogged("vm1", true)
 	if _, said, _ := c.logParts("vm1", cloudhvHypervisorLog); !bytes.Contains(said, []byte("WORDS-OF-AN-EARLIER-BOOT")) {
 		t.Fatalf("the kept VM's hypervisor log holds %q, want what was said before its stop", said)

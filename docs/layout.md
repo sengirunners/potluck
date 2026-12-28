@@ -11,8 +11,10 @@
 | `docs/daemon.md` | what the daemon does around a driver: bindings, leases, relays, the runner broker, clients |
 | `docs/conformance.md` | the driver conformance suite |
 | `docs/vm-layers.md` | how to add a VM layer (a new hypervisor) to `vmhost/` |
+| `docs/admission-controller.md` | the admission controller of a Linux host that lends beside other work (`potluck admission`) |
 | `protocol/` | its wire types |
 | `vmhost/` | the VM driver: Tart, OCI and Incus layers, supervisors, hand-back, Actions runners |
+| `admissionapi/`, `admitd/`, `hostguard/` | the lease contract with a host's admission controller, Potluck's own controller, and how busy a Linux host is |
 | `boxproc/` | the host side of a box's background processes and terminals (used by the VM and reference drivers) |
 | `cmd/potluck-driver-tart/` | the VM driver's command, its setup guide, and the box image Dockerfiles |
 | `cmd/potluck-driver-local/` | the local driver: jobs on this machine, as the daemon's user (`internal/localdriver`) |

@@ -157,10 +157,14 @@ esac
 				_ = hold.Close()
 			}
 			start := time.Now()
-			o.Destroy("owned-vm", 0)
+			gone := o.Destroy("owned-vm", 0, time.Now().Add(destroyFor))
+			if (gone != nil) != (mode == "cleanup-fails") {
+				t.Fatalf("Destroy says %v", gone)
+			}
 			if time.Since(start) > 13*time.Second {
 				t.Fatal("cleanup not bounded despite Docker failure")
 			}
+			s.ended = true // finish's word; the parent below still has its own
 			if mode == "cleanup-fails" {
 				s.releaseRoom()
 				s.adm = nil

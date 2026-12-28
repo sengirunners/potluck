@@ -1,5 +1,5 @@
 // Front matter of a blog post and of a page. A post carries the fields the growth content job writes
-// (farm/sengi-content-job in agent-hub: slug, kind, engine, path, title, page_title, page_description,
+// (slug, kind, engine, path, title, page_title, page_description,
 // target_searches, data_sources, drafted, model), plus `date` (first published) and `updated` (last changed), both
 // written by hand and committed, never read from git, an optional `summary` (the short answer shown above the post;
 // without it the post's first paragraph leads) and an optional `author` (a person's name; without it the byline,

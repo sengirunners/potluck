@@ -136,6 +136,7 @@ func cleanAndMeasure(v volumer, image, vol string, keep []string) int64 {
 // cleanup and measurement (those not in kept); one whose cleanup or
 // measurement failed (-1 in kept) is deleted. Lock held.
 func (d *drv) settleBuilds(id string, seal bool, kept map[string]int64) (left bool, clean []string) {
+	defer d.bound(time.Now().Add(sweepEndFor))()
 	r, err := d.st.load(id)
 	if err != nil || r.live() {
 		return false, nil
@@ -193,7 +194,7 @@ func (d *drv) sweepBuilds() {
 			continue
 		}
 		r, err := d.st.load(m.Build)
-		if err == nil && (r.live() || r.Seal && time.Since(r.End) < sealWindow || alive(r.Supervisor)) {
+		if err == nil && (r.up() || r.Seal && time.Since(r.End) < sealWindow || alive(r.Supervisor)) {
 			continue
 		}
 		d.dropVolume(m)

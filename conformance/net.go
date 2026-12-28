@@ -21,6 +21,7 @@ const (
 	exitUsage       = 64 // a probe older than the net subcommand
 	exitNoTools     = 65 // the guest lacks nc or bash, ip, ping
 	exitUnreliable  = 66 // the guest's nc cannot listen, or cannot tell open from closed
+	exitNoNetwork   = 68 // the send failed, and the guest has no network but its loopback
 	exitNoReaddress = 67 // root could not change the box's addresses, routes or neighbours
 )
 

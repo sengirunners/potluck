@@ -379,12 +379,14 @@ func TestQueuedJobRunningOnAnotherBrokersRunner(t *testing.T) {
 	}
 }
 
-// No in_progress came (a lost delivery): the sweep stands the job down.
+// No in_progress came (a lost delivery): the sweep stands the job down. The
+// box is recorded first: the queued delivery is applied once launch has
+// recorded its handle (a box can be up before that).
 func TestSweepStandsDownAJobRunningElsewhere(t *testing.T) {
 	f := linkedFixture(t)
 	ctx := context.Background()
 	f.deliver(t, "workflow_job", jobEvent("queued", 9401, 940, "acme/app", true, sengi...))
-	eventuallyBox(t, "the box", func() bool { return f.readyBoxes(t) == 1 })
+	eventuallyBox(t, "the box recorded", func() bool { return f.readyBoxes(t) == 1 && f.svc.Undone(ctx) == 0 })
 	f.svc.Sweep(ctx) // GitHub names no runner yet: kept
 	if f.readyBoxes(t) != 1 || f.jobs(t)[9401].State != "serving" {
 		t.Fatalf("a sweep with no runner named stood the job down")
@@ -395,6 +397,42 @@ func TestSweepStandsDownAJobRunningElsewhere(t *testing.T) {
 	f.svc.Sweep(ctx)
 	eventuallyBox(t, "the stand-down", func() bool {
 		return f.readyBoxes(t) == 0 && slices.Equal(f.deleted(), []string{"potluck-a1-9401"}) && f.jobs(t)[9401].State == "done"
+	})
+	if !f.logged("job 9401 started on another broker's runner potluck-a2-9401: box released") {
+		t.Error("no stand-down line in the log")
+	}
+}
+
+// The same while the box still boots (no handle recorded yet): the sweep
+// ends the record, and launch, once the box is up, releases it and deletes
+// its runner.
+func TestSweepStandsDownAJobWhileTheBoxBoots(t *testing.T) {
+	f := linkedFixture(t)
+	ctx := context.Background()
+	if err := os.WriteFile(f.gate, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(f.gate) })
+	f.deliver(t, "workflow_job", jobEvent("queued", 9451, 945, "acme/app", true, sengi...))
+	eventually(t, "the acquire", func() bool {
+		b, _ := os.ReadFile(f.seen)
+		return strings.Contains(string(b), `"verb":"acquire"`)
+	})
+	f.gh.mu.Lock()
+	f.gh.status[9451], f.gh.runnerOf[9451] = "in_progress", "potluck-a2-9451"
+	f.gh.mu.Unlock()
+	f.svc.Sweep(ctx)
+	if j := f.jobs(t)[9451]; j.State != "done" || !strings.Contains(j.Why, "potluck-a2-9451") {
+		t.Fatalf("after the sweep: state %s, why %q; want done, on potluck-a2-9451", j.State, j.Why)
+	}
+	if !f.logged("job 9451 started on another broker's runner potluck-a2-9451: its box is released as it comes up") {
+		t.Error("no stand-down line in the log")
+	}
+	if err := os.Remove(f.gate); err != nil {
+		t.Fatal(err)
+	}
+	eventuallyBox(t, "the box released, the runner deleted", func() bool {
+		return f.svc.Undone(ctx) == 0 && f.readyBoxes(t) == 0 && slices.Equal(f.deleted(), []string{"potluck-a1-9451"})
 	})
 }
 

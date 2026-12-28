@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // told is what the tests' hypervisor of vm was last told for flag (--disk,
@@ -55,7 +56,7 @@ func TestCloudHVLimitsAreTheHypervisors(t *testing.T) {
 		t.Errorf("a command in a VM with rates answered %q", got)
 	}
 
-	c.l.PowerOff("vm2", cmd.Process.Pid)
+	c.l.PowerOff("vm2", cmd.Process.Pid, time.Now().Add(destroyFor))
 	c.l.c.Limits = cloudhvLimits{DiskOps: 300}
 	c.start("vm2", c.l.BootKept)
 	if d, n := c.told("vm2", "--disk"), c.told("vm2", "--net"); !strings.HasSuffix(d, ",ops_size=300,ops_refill_time=1000") || strings.Contains(d+n, "bw_") {

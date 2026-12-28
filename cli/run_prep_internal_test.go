@@ -397,26 +397,52 @@ func TestBoxJobEndCtrlCOnlyStopsAskingAgain(t *testing.T) {
 	}
 }
 
-// A renewal the pool refuses (the sandbox gone) stops the renewals, and the
-// run says the last one failed.
+// A renewal refused for good (the sandbox ended) stops the renewals, and the
+// run says the last one failed. not_found is not that: a host that restarts,
+// or is out of the pool for a moment, answers it too, and is asked again.
 func TestBoxJobStopsRenewingAtARefusal(t *testing.T) {
 	oldTTL, oldEvery := runLeaseTTL, runRenewEvery
 	t.Cleanup(func() { runLeaseTTL, runRenewEvery = oldTTL, oldEvery })
 	runLeaseTTL, runRenewEvery = 3*time.Second, 20*time.Millisecond
-	d := &prepDaemon{verbs: []string{"renew"}, renewFail: map[int]*api.Error{2: api.Errorf(api.CodeNotFound, "no handle box:small/h1")}}
-	var errw strings.Builder
-	o := boxJobOptions{timeout: time.Minute, out: io.Discard, errw: &errw}
-	stop := errors.New("stop")
-	if _, err := boxJob(context.Background(), client.WithHandler(d), o, jobResult{}, func(context.Context, acquiredBox) (string, error) {
-		time.Sleep(300 * time.Millisecond)
-		return "", stop
-	}); !errors.Is(err, stop) {
-		t.Fatal(err)
+	for _, tc := range []struct {
+		refusal *api.Error
+		final   bool
+	}{
+		{api.Errorf(api.CodeConflict, "handle box:small/h1 is expired"), true},
+		{api.Errorf(api.CodeForbidden, "handle box:small/h1 is held by another actor"), true},
+		{api.Errorf(api.CodeNotFound, "this machine is not in that project"), false},
+	} {
+		d := &prepDaemon{verbs: []string{"renew"}, renewFail: map[int]*api.Error{2: tc.refusal}}
+		var errw strings.Builder
+		o := boxJobOptions{timeout: time.Minute, out: io.Discard, errw: &errw}
+		stop := errors.New("stop")
+		if _, err := boxJob(context.Background(), client.WithHandler(d), o, jobResult{}, func(context.Context, acquiredBox) (string, error) {
+			time.Sleep(300 * time.Millisecond)
+			return "", stop
+		}); !errors.Is(err, stop) {
+			t.Fatal(err)
+		}
+		d.mu.Lock()
+		n := len(d.renews)
+		d.mu.Unlock()
+		if (n == 2) != tc.final || n < 2 || strings.Contains(errw.String(), "the last renewal of small/h1's lease failed") != tc.final {
+			t.Errorf("%v: %d renewals, stderr %q; final %t", tc.refusal, n, errw.String(), tc.final)
+		}
 	}
-	d.mu.Lock()
-	n := len(d.renews)
-	d.mu.Unlock()
-	if n != 2 || !strings.Contains(errw.String(), "the last renewal of small/h1's lease failed") {
-		t.Errorf("%d renewals, stderr %q: want 2 and the failure said", n, errw.String())
+}
+
+// A machine that hangs while it makes a sandbox takes no more of a budget
+// than getting one may: what it made is ended, and the job says why.
+func TestBoxJobBudgetBoundsAHangingAcquire(t *testing.T) {
+	d := &prepDaemon{onlySmall: true, hook: map[int]func(*http.Request){1: func(r *http.Request) { <-r.Context().Done() }}}
+	o := boxJobOptions{timeout: time.Minute, out: io.Discard, errw: io.Discard, p: "potluck", runLeast: time.Second}
+	o.budget = newJobBudget(time.Now(), o.afterCommand()+o.runLeast+300*time.Millisecond)
+	began := time.Now()
+	r, err := boxJob(context.Background(), client.WithHandler(d), o, jobResult{State: "failed"}, func(ctx context.Context, _ acquiredBox) (string, error) {
+		return "", ctx.Err() // the box came just as the time was over
+	})
+	if err == nil || !strings.Contains(err.Error(), "--within ran out before the command started") || r.State != "failed" || !r.Released || time.Since(began) > 10*time.Second ||
+		!slices.Equal(d.seen(), []string{"acquire small", "release small"}) {
+		t.Fatalf("after %v: %+v %v, asked %q", time.Since(began), r, err, d.seen())
 	}
 }

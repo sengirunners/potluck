@@ -1,12 +1,17 @@
 package scripts_test
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
 	"testing"
+	"unicode/utf16"
 )
 
 // syncRepos makes a private clone that carries this checkout's public-sync.sh, the repository it calls origin,
@@ -72,7 +77,27 @@ esac
 	git(t, private, "remote", "add", "origin", filepath.Join(dir, "origin.git"))
 	commit(t, private, "scripts/public-sync.sh", string(script))
 	git(t, private, "push", "--quiet", public, "main")
+	privateNames(t, private, "# invented\nbuild-box-7\n")
 	return private, public
+}
+
+// privateNames puts the list on origin's branch for it, apart from main.
+func privateNames(t *testing.T, repo, list string) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "list")
+	if err := os.WriteFile(path, []byte(list), 0600); err != nil {
+		t.Fatal(err)
+	}
+	blob := git(t, repo, "hash-object", "-w", path)
+	mktree := exec.Command("git", "mktree")
+	mktree.Dir, mktree.Env = repo, gitEnv()
+	mktree.Stdin = strings.NewReader("100644 blob " + blob + "\tprivate-names.txt\n")
+	tree, err := mktree.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list = git(t, repo, "commit-tree", strings.TrimSpace(string(tree)), "-m", "names")
+	git(t, repo, "push", "--quiet", "--force", "origin", list+":refs/heads/public-sync-names")
 }
 
 // gitEnv is the environment without the variables git sets for a hook (GIT_DIR and the like), which would point
@@ -448,4 +473,174 @@ func TestPublicSyncSupersedesCandidateWithoutMovingMain(t *testing.T) {
 	}
 	t.Setenv("CHECK_SHA", next)
 	promote(t, private, public, ".", next)
+}
+
+// refused runs --push and the dry run over origin/main: the push is refused and leaves the public repository
+// alone, the dry run says it would be, and neither prints the fixture name.
+func refused(t *testing.T, private, want string) string {
+	t.Helper()
+	out, err := sync(t, private, ".", "origin/main", "--push")
+	if err == nil || !strings.Contains(out, want) {
+		t.Fatalf("want a refusal saying %q: %v: %s", want, err, out)
+	}
+	dry, err := sync(t, private, ".", "origin/main")
+	if err != nil || !strings.Contains(dry, want) || !strings.Contains(dry, "--push would refuse") {
+		t.Fatalf("dry run: want %q: %v: %s", want, err, dry)
+	}
+	if all := strings.ToLower(out + dry); strings.Contains(all, "build-box-7") {
+		t.Fatalf("the output carries the name: %s", all)
+	}
+	return out
+}
+
+func TestPublicSyncRefusesAPrivateName(t *testing.T) {
+	for name, file := range map[string]struct{ path, body, want string }{
+		"content": {"docs/notes.md", "first\nssh Build-Box-7.local\n", "private name at docs/notes.md:2 (private-names.txt line 2)"},
+		"binary":  {"blob.bin", "\x00\xff build-box-7 \xfe\x00", "private name at blob.bin:1 (private-names.txt line 2)"},
+		"path":    {"notes/old-build-box-7-logs/a.txt", "nothing here\n", "private name in a path: notes/***/a.txt (private-names.txt line 2)"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			private, _ := syncRepos(t)
+			commit(t, private, file.path, file.body)
+			refused(t, private, file.want)
+		})
+	}
+}
+
+// git archive leaves out what .gitattributes marks export-ignore; the sync publishes it, so it is read all the same.
+func TestPublicSyncReadsEveryFileThatGoesOver(t *testing.T) {
+	private, _ := syncRepos(t)
+	commit(t, private, ".gitattributes", "hidden.txt export-ignore\n")
+	commit(t, private, "hidden.txt", "build-box-7\n")
+	refused(t, private, "private name at hidden.txt:1")
+}
+
+func TestPublicSyncMatchesNamesAsWholeWords(t *testing.T) {
+	private, public := syncRepos(t)
+	privateNames(t, private, "# build-box-8 in a comment\n\nbuild-box-7\n  # indented comment\nre:lab-[0-9]{2}\\b\n")
+	commit(t, private, "near.txt", "prebuild-box-7 build-box-70 build_box_7 build-box-8 lab-123 comment\n")
+	promote(t, private, public, ".", stage(t, private, public, "."))
+	commit(t, private, "near.txt", "on LAB-12, then\n")
+	out, err := sync(t, private, ".", "origin/main", "--push")
+	if err == nil || !strings.Contains(out, "private name at near.txt:1 (private-names.txt line 5)") {
+		t.Fatalf("a re: entry: %v: %s", err, out)
+	}
+}
+
+func TestPublicSyncFindsANameAfterAnEscape(t *testing.T) {
+	private, _ := syncRepos(t)
+	escaped := []string{`a\nbuild-box-7`, `a\tbuild-box-7`, `a%2Fbuild-box-7`, `\x20build-box-7`, `\u0020build-box-7`,
+		`\x1b[31mbuild-box-7`, `\033[1;31mbuild-box-7`, "\x1b[0mbuild-box-7"}
+	commit(t, private, "escaped.txt", strings.Join(escaped, "\n")+"\n")
+	out := refused(t, private, "private name at escaped.txt:1 ")
+	for i := range escaped {
+		if want := fmt.Sprintf("private name at escaped.txt:%d ", i+1); !strings.Contains(out, want) {
+			t.Errorf("%q not found: %s", escaped[i], out)
+		}
+	}
+}
+
+func TestPublicSyncReadsUTF16(t *testing.T) {
+	private, _ := syncRepos(t)
+	encode := func(order binary.ByteOrder, text string) string {
+		var b bytes.Buffer
+		if err := binary.Write(&b, order, utf16.Encode([]rune(text))); err != nil {
+			t.Fatal(err)
+		}
+		return b.String()
+	}
+	files := map[string]string{
+		"le-bom.txt": encode(binary.LittleEndian, "\ufeffone\r\nbuild-box-7\r\n"),
+		"be-bom.txt": encode(binary.BigEndian, "\ufeffone\nbuild-box-7\n"),
+		"le.txt":     encode(binary.LittleEndian, "one\nbuild-box-7\n"),
+		"be.txt":     encode(binary.BigEndian, "one\nbuild-box-7\n"),
+	}
+	for name, body := range files {
+		commit(t, private, name, body)
+	}
+	out := refused(t, private, "private name at le.txt:2 ")
+	for name := range files {
+		if !strings.Contains(out, "private name at "+name+":2 ") {
+			t.Errorf("%s not found: %s", name, out)
+		}
+	}
+}
+
+func TestPublicSyncRefusesAListThatIsADirectory(t *testing.T) {
+	private, _ := syncRepos(t)
+	commit(t, private, "new.txt", "two\n")
+	// main's tree has a scripts directory; renamed, it is a directory where the list's file should be.
+	entry := strings.Replace(git(t, private, "ls-tree", "HEAD", "scripts"), "\tscripts", "\tprivate-names.txt", 1)
+	mktree := exec.Command("git", "mktree")
+	mktree.Dir, mktree.Env, mktree.Stdin = private, gitEnv(), strings.NewReader(entry+"\n")
+	tree, err := mktree.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	list := git(t, private, "commit-tree", strings.TrimSpace(string(tree)), "-m", "names")
+	git(t, private, "push", "--quiet", "--force", "origin", list+":refs/heads/public-sync-names")
+	refused(t, private, "cannot read private-names.txt")
+}
+
+// The list is read at every run, so a name added between staging and promotion stops the promotion.
+func TestPublicSyncRechecksNamesBeforePromotion(t *testing.T) {
+	private, public := syncRepos(t)
+	before := git(t, public, "rev-parse", "main")
+	commit(t, private, "new.txt", "ask build-box-9\n")
+	stage(t, private, public, ".")
+	privateNames(t, private, "build-box-9\n")
+	t.Setenv("CHECK_RESULT", "success")
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil || !strings.Contains(out, "private name at new.txt:1") {
+		t.Fatalf("a name added after staging: %v: %s", err, out)
+	}
+	if got := git(t, public, "rev-parse", "main"); got != before {
+		t.Fatalf("public main moved to %s", got)
+	}
+}
+
+func TestPublicSyncRefusesWithoutAUsableList(t *testing.T) {
+	for name, c := range map[string]struct{ list, want string }{
+		"no branch":     {"", "If there is no such branch"},
+		"no entries":    {"# only a comment\n\n", "private-names.txt lists nothing"},
+		"bad regex":     {"ok-name\nre:build-box-7(\n", "private-names.txt line 2 is not a valid regular expression"},
+		"matches empty": {"re:x*\n", "private-names.txt line 1 matches the empty string"},
+		"not UTF-8":     {"\xff\xfe\n", "private-names.txt is not UTF-8"},
+		"Re:":           {"ok-name\nRe:lab-[0-9]+\n", "private-names.txt line 2: write re: in lower case"},
+		"comment after": {"re:build-box-[0-9] #[a-z]+\n", "private-names.txt line 1 has ' #'"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			private, _ := syncRepos(t)
+			commit(t, private, "new.txt", "two\n")
+			if c.list == "" {
+				git(t, private, "push", "--quiet", "origin", ":refs/heads/public-sync-names")
+			} else {
+				privateNames(t, private, c.list)
+			}
+			refused(t, private, c.want)
+		})
+	}
+}
+
+// The refusal prints the .names-reviewed line that allows a mention; it pins the whole line, not the place.
+func TestPublicSyncAllowsAReviewedMentionUntilItsLineChanges(t *testing.T) {
+	private, public := syncRepos(t)
+	commit(t, private, "a doc.md", "the example is build-box-7\n")
+	out := refused(t, private, "private name at a doc.md:1")
+	entry := regexp.MustCompile(`\.names-reviewed line is: (a doc\.md [0-9a-f]{64})`).FindStringSubmatch(out)
+	if entry == nil {
+		t.Fatalf("no line to add: %s", out)
+	}
+	commit(t, private, ".names-reviewed", "# reviewed\n"+entry[1]+"\n")
+	commit(t, private, "a doc.md", "moved down\nthe example is build-box-7\n")
+	promote(t, private, public, ".", stage(t, private, public, "."))
+	commit(t, private, "a doc.md", "the example is still build-box-7\n")
+	refused(t, private, "private name at a doc.md:1")
+}
+
+func TestPublicSyncScansTheReviewedFile(t *testing.T) {
+	private, _ := syncRepos(t)
+	// The entry is the hash of the comment above it, which would allow that line in any other file.
+	line := "# build-box-7"
+	commit(t, private, ".names-reviewed", fmt.Sprintf("%s\n.names-reviewed %x\n", line, sha256.Sum256([]byte(line))))
+	refused(t, private, "private name at .names-reviewed:1")
 }

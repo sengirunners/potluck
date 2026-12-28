@@ -216,13 +216,17 @@ func (d *drv) preemptWarm(os string) bool {
 	return d.endWarm(*pick, "a cold acquire took its slot")
 }
 
-// endWarm ends warm box r. Lock held.
+// endWarm ends warm box r. It holds its slot until its VM is gone, which is
+// its supervisor's to finish when this one try does not. Lock held.
 func (d *drv) endWarm(r record, why string) bool {
-	r.State, r.End, r.Why = stReleased, time.Now().UTC(), why
+	r.ends(stReleased, time.Now().UTC(), because(why))
 	if d.st.save(r) != nil {
 		return false
 	}
-	r.bindLayer(d.vm).Destroy(r.VM, r.RunPID)
+	if l, err := d.layerOf(r); err == nil && l.Destroy(r.VM, r.RunPID, time.Now().Add(sweepEndFor)) == nil && !r.mayMake() {
+		r.Ending = false
+		_ = d.st.save(r)
+	}
 	return true
 }
 
@@ -310,13 +314,13 @@ func (s *sup) waitTaken(exited <-chan struct{}) bool {
 		case !r.Warm:
 			return r.State == stStarting
 		case time.Now().After(r.Deadline):
-			s.vm.Destroy(r.VM, s.runPID)
-			s.end(stExpired, nil, "")
+			s.end(stExpired, nil, cause{})
+			s.finish(false)
 			return false
 		}
 		select {
 		case <-exited:
-			s.end(stLost, nil, "the VM stopped")
+			s.end(stLost, nil, because("the VM stopped"))
 			return false
 		default:
 		}
@@ -324,8 +328,8 @@ func (s *sup) waitTaken(exited <-chan struct{}) bool {
 			lastPolicy = time.Now()
 			// hostmode.go: an idle warm box ends in a drain as on a close.
 			if h := s.cfg.host(); h.verdict == hostDrains || h.verdict == hostCloses {
-				s.vm.Destroy(r.VM, s.runPID)
-				s.end(stReclaimed, nil, h.why)
+				s.end(stReclaimed, nil, because(h.why))
+				s.finish(false)
 				return false
 			}
 		}

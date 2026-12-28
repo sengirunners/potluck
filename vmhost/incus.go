@@ -119,7 +119,7 @@ func (l incusCLI) run(a ...string) (string, error) {
 
 func notFound(s string) bool {
 	s = strings.ToLower(s)
-	return strings.Contains(s, "not found")
+	return strings.Contains(s, "instance not found")
 }
 
 // restricted refuses the admin socket: the remote must be a certificate one.
@@ -335,7 +335,7 @@ func (l incusCLI) Boot(vm string, isolated bool, log io.Writer) (*exec.Cmd, io.W
 		err = check(in)
 	}
 	if err != nil {
-		l.Destroy(vm, 0)
+		_ = l.Destroy(vm, 0, time.Now().Add(destroyFor)) // the supervisor tries again (finish)
 		return nil, nil, err
 	}
 	cmd := exec.Command("sh", "-c", incusBoot, "sh", l.ref(vm), l.bin, l.project,
@@ -384,18 +384,18 @@ func (l incusCLI) List() ([]vmInfo, error) {
 	return vs, nil
 }
 
-func (l incusCLI) Destroy(vm string, runPID int) {
+func (l incusCLI) Destroy(vm string, runPID int, until time.Time) error {
 	if runPID > 0 {
 		_ = syscall.Kill(-runPID, syscall.SIGKILL)
 	}
-	for deadline := time.Now().Add(30 * time.Second); ; time.Sleep(time.Second) {
-		out, err := l.run("delete", "--force", l.ref(vm), "--project", l.project)
-		if err == nil || notFound(out) {
-			return
+	for {
+		out, err := boundedHostCommandEnv(tryTime(until), l.command().Env, l.bin, "delete", "--force", l.ref(vm), "--project", l.project)
+		if err == nil || notFound(string(out)) {
+			return nil
 		}
-		if !time.Now().Before(deadline) {
-			fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
-			return
+		if !time.Now().Before(until) {
+			return err
 		}
+		time.Sleep(time.Second)
 	}
 }

@@ -33,7 +33,10 @@ import (
 //   - List shows the VMs this layer made on this host (Local: made here, not a
 //     pulled image), so sweeps find what a dead supervisor left.
 //   - Destroy powers a VM off (runPID is Boot's process, 0 when no supervisor
-//     of ours holds it) and deletes it. It is safe to call twice.
+//     of ours holds it) and deletes it, trying at least once and until until.
+//     nil says the VM is gone: deleted now or before, or not running and
+//     never to run again, and the volumes made for it alone with it. A
+//     runtime that does not answer is an error, never nil. It is safe to call twice.
 //   - OSOf answers "linux" or "darwin" for an image or VM.
 type vmLayer interface {
 	OSOf(name string) (string, error)
@@ -41,7 +44,7 @@ type vmLayer interface {
 	Boot(vm string, isolated bool, log io.Writer) (cmd *exec.Cmd, held io.WriteCloser, err error)
 	Exec(vm string, stdin io.Reader, stdout, stderr io.Writer, argv ...string) *exec.Cmd
 	List() ([]vmInfo, error)
-	Destroy(vm string, runPID int)
+	Destroy(vm string, runPID int, until time.Time) error
 }
 
 // napper is a layer whose idle VMs nap and then hold none of the binding's

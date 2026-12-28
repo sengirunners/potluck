@@ -1,0 +1,48 @@
+# A host of 100 GiB and 40 processors that runs batch work beside the boxes.
+# For every scenario here without a config of its own name.
+[listen]
+addr = "127.0.0.1:9000"
+[leases]
+file = "/var/lib/admission/leases.json"
+[docker]
+list_wait_s = 3
+[readings]
+look_every_s = 3
+max_age_s = 20
+window_s = 20
+[[guard]]
+name = "mem"
+close = 70
+reopen = 60
+[[guard]]
+name = "iowait"
+close = 40
+reopen = 20
+[[guard]]
+name = "net"
+interface = "eth0"
+close = 200
+reopen = 100
+[[tenant]]
+name = "batch"
+token_file = "/etc/admission/batch-token"
+max_age_s = 20
+[boxes]
+share_mem_pct = 40
+share_vcpu_pct = 40
+reserve_mem_mib = 16384
+reserve_vcpu = 4
+gap_mem_mib = 1024
+protected = 1
+spared_by = ["net"]
+usage_max_age_s = 20
+ttl_max_s = 2000
+retry_s = 10
+[reclaim]
+every_s = 10
+cooldown_s = 300
+[pacing]
+admit_pct = 50
+per_box_mbit = 10
+ramp_s = 60
+hold_box_mbit = 80

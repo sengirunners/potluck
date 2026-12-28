@@ -130,8 +130,9 @@ Flags that set up what it can see:
   shows a datagram sent from here arrives; if none does (a machine whose multicast is blocked for this process, as
   macOS's local network privacy can do to an app) the check is a SKIP. A guest without `nc` is a SKIP; a committed
   probe from before it fails with "commit --print-probe again". A failed interface join is not proof of isolation,
-  and a failed guest send cannot pass. Run targets skip this check because their VM bridge may be created after
-  the suite starts listening; only an already acquired box has the required listening setup.
+  and a failed guest send cannot pass: it is a SKIP for a driver that lists `net:none` (its boxes have no network)
+  when the probe sees no interface up in the guest but its loopback, and a failure for any other. Run targets skip
+  this check because their VM bridge may be created after the suite starts listening; only an already acquired box has the required listening setup.
 
 For every kind it checks:
 

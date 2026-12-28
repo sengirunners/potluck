@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -131,10 +132,14 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 	}
 	var r record
 	var existing bool
-	err := d.st.locked(func() error {
+	preempted := time.Time{}
+	place := func() error {
 		for _, o := range d.st.all() {
 			if o.Target == d.cfg.Target && o.Key == a.RequestID {
 				if o.State == stFailed {
+					if o.Ending {
+						return refuse("unavailable", "the last start with request_id %q failed, and its VM is not deleted yet: try again in a moment", a.RequestID)
+					}
 					d.st.remove(o)
 					continue
 				}
@@ -180,11 +185,15 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 		if err != nil {
 			return refuse("unavailable", "%v", err)
 		}
-		if free == 0 && d.preemptWarm(os) { // warm boxes are the first reclaimed
+		if free == 0 && preempted.IsZero() && d.preemptWarm(os) { // warm boxes are the first reclaimed
+			preempted = time.Now()
 			free, why, err = d.room(os)
 		}
 		if err != nil {
 			return refuse("unavailable", "%v", err)
+		}
+		if free == 0 && !preempted.IsZero() && time.Since(preempted) < preemptFor {
+			return errPreempting
 		}
 		if free == 0 {
 			return fullNow(why, why, 0)
@@ -249,7 +258,11 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 		}
 		r.Supervisor = pid
 		return d.st.save(r)
-	})
+	}
+	err := d.st.locked(place)
+	for ; errors.Is(err, errPreempting); err = d.st.locked(place) { // the warm box's supervisor deletes it outside the lock
+		time.Sleep(warmPoll)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -263,6 +276,12 @@ func (d *drv) acquire(raw json.RawMessage) (any, error) {
 	}
 	return d.answer(r), nil
 }
+
+// preemptFor is how long an acquire waits for the warm box it preempted to
+// be gone and leave its slot; errPreempting asks it to look again.
+const preemptFor = 20 * time.Second
+
+var errPreempting = errors.New("the preempted warm box is still going")
 
 // rawConfig is what a supervisor needs to rebuild the config.
 func (d *drv) rawConfig() map[string]string {
@@ -357,6 +376,7 @@ func (d *drv) waitStarted(id string) (record, error) {
 // the record still starting.
 func (d *drv) waitSupervisor(id string, stop func(record) bool) (record, error) {
 	deadline := time.Now().Add(time.Duration(d.cfg.BootTimeout+15) * time.Second)
+	var failed time.Time
 	for {
 		r, err := d.st.read(id)
 		if err != nil {
@@ -365,8 +385,14 @@ func (d *drv) waitSupervisor(id string, stop func(record) bool) (record, error) 
 		switch {
 		case r.State == stStarting && stop(r):
 			return r, errCancelled
+		case r.State == stFailed && r.Ending && (failed.IsZero() || time.Since(failed) < failedGoneFor):
+			if failed.IsZero() {
+				failed = time.Now()
+			}
 		case r.State == stFailed:
-			_ = d.st.locked(func() error { d.st.remove(r); return nil })
+			if !r.Ending { // else it holds its slot until its VM is gone; a sweep removes it
+				_ = d.st.locked(func() error { d.st.remove(r); return nil })
+			}
 			if f := r.NoRoom; f != nil { // the admission controller had no room (supervise.go fail): its answer is the whole story
 				return r, fullNow(noRoom{reason: f.Why, retry: f.RetryS}.Error(), f.Why, f.RetryS)
 			}

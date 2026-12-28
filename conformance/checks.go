@@ -910,7 +910,7 @@ func (r *run) renew() {
 		// (expiringTries, lostRace), whatever it answered: then the check
 		// starts over, while a longer ttl still leaves room to renew.
 		next := r.retryTTL(short, try)
-		if next == 0 || next >= limit || !r.lostRace(h, short, first, answered) {
+		if next == 0 || next >= limit || !r.lostRace(h, short, first, answered, time.Now()) {
 			break
 		}
 		r.endHeld(h)
@@ -990,10 +990,12 @@ const endSlack = 2 * time.Second
 // (status expired by the deadline and grace), and the resource lived until
 // then, as far as the suite can tell: a heartbeat seen growing kept on until
 // endSlack before expires_at; a resource never seen alive (no heartbeat yet,
-// or none to see) was answered with under half its ttl left. A target that
-// ends a resource early, or a run that cannot reach the suite's files, is no
-// race and fails at once.
-func (r *run) lostRace(h held, ttl int, exp, answered time.Time) bool {
+// or none to see) was answered with under half its ttl left, or its check
+// was still out at expires_at (probed, when the check's last call answered,
+// is after it: a box's exec whose setup on a loaded host outlasts a short
+// ttl). A target that ends a resource early, or a run that cannot reach the
+// suite's files, is no race and fails at once.
+func (r *run) lostRace(h held, ttl int, exp, answered, probed time.Time) bool {
 	if time.Now().Before(exp) {
 		return false
 	}
@@ -1001,7 +1003,7 @@ func (r *run) lostRace(h held, ttl int, exp, answered time.Time) bool {
 		if lastBeat(h.beat).Before(exp.Add(-endSlack)) {
 			return false
 		}
-	} else if exp.Sub(answered) >= time.Duration(ttl)*time.Second/2 {
+	} else if exp.Sub(answered) >= time.Duration(ttl)*time.Second/2 && probed.Before(exp) {
 		return false
 	}
 	st, err := r.pollState(h.Handle, exp.Add(r.opt.Grace), "expired", "ended", "lost", "released")
@@ -1036,7 +1038,7 @@ func (r *run) expiry() {
 			err = r.alive(h)
 		}
 		next := r.retryTTL(ttl, try)
-		if err == nil || next == 0 || !r.lostRace(h, ttl, exp, answered) {
+		if err == nil || next == 0 || !r.lostRace(h, ttl, exp, answered, time.Now()) {
 			r.add("alive before its deadline", err)
 			break
 		}

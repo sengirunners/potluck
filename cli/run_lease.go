@@ -69,8 +69,9 @@ func askAgain(err error) bool {
 // why renewing stopped early, nil if it did not), by runLeaseTTL from now
 // and never past end. A renewal that fails is tried again at the next tick,
 // while the failure may pass (no answer, a dropped relay, a driver's
-// failure), and stops at a refusal (the sandbox gone or ended, the lease
-// past its cap): the lease outlasts a few missed renewals, and when none
+// failure, not_found, which a host that restarts or is out of the pool for a
+// moment answers too), and stops at any other refusal (the sandbox ended, the
+// lease past its cap): the lease outlasts a few missed renewals, and when none
 // gets through the sandbox ends at the lease, which is the point. It writes
 // nothing itself: the caller's streams are not its to share.
 func keepLease(ctx context.Context, c *client.Client, target, id string, end time.Time) (stop func() error) {
@@ -99,7 +100,7 @@ func keepLease(ctx context.Context, c *client.Client, target, id string, end tim
 				return
 			}
 			last = err
-			if err != nil && !boxpush.Transient(err) && !errors.Is(err, context.DeadlineExceeded) {
+			if err != nil && !boxpush.Transient(err) && !api.IsCode(err, api.CodeNotFound) && !errors.Is(err, context.DeadlineExceeded) {
 				return
 			}
 		}

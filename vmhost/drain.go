@@ -82,12 +82,11 @@ func (s *sup) hostTick(r record) bool {
 		}
 	}
 	if r.Persist { // the owner's machine back at once; the box's disk kept
-		s.powerOff()
-		s.stopKept("reclaimed: " + why)
+		s.stopKept(because("reclaimed: " + why))
 	} else {
-		s.vm.Destroy(r.VM, s.runPID)
-		s.end(stReclaimed, nil, why)
+		s.end(stReclaimed, nil, because(why))
 	}
+	s.finish(false)
 	if h.mode == modeAuto && h.verdict == hostCloses && !h.rd.outside {
 		fmt.Fprintln(s.log, reclaimTiming(h.rd.at, time.Now(), h.rd.idle, h.rd.byInput))
 	} else {

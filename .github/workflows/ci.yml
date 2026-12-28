@@ -16,6 +16,7 @@ jobs:
   # potluck-pool's runs-on, which can only name a job's output (internal/forkguard): the pool label in the repository
   # variable POTLUCK_POOL_CI (for example pool:c1m2).
   route:
+    if: ${{ github.event_name == 'push' }}
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-2-ubuntu-2404' }}
     timeout-minutes: 3
     outputs:
@@ -25,8 +26,8 @@ jobs:
         env:
           POOL: ${{ vars.POTLUCK_POOL_CI }}
   go:
-    # Eight Sengi cores: the go test step is CPU-bound (its binaries below run at once), and Sengi's queue is seconds
-    # where the four-core thefactory pool's was minutes.
+    # Eight Sengi cores, the largest size Sengi offers: the go test step is CPU-bound (its binaries below run at
+    # once), and Sengi's queue is seconds.
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || 'sengi-standard-8-ubuntu-2404' }}
     timeout-minutes: 40
     steps:
@@ -34,8 +35,8 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      # vmhost/shelfhelper runs its helper with node and npm (Node 22, the agent image's), and fails under CI
-      # without them.
+      # The site tests below, and vmhost/shelfhelper, which runs its helper with node and npm (Node 22, the agent
+      # image's) and fails under CI without them.
       - uses: actions/setup-node@v7
         with:
           node-version: 22
@@ -108,6 +109,11 @@ jobs:
           scripts/ci/go-test-json.sh "$GITHUB_WORKSPACE/go-test.json" -timeout 30m $slow $rest || code=$?
           for pid in $pids; do wait "$pid" || code=$?; done
           exit "$code"
+      # After go test, and run even when that fails, so one failure does not hide the other's results.
+      - name: site tests
+        if: ${{ !cancelled() }}
+        working-directory: site
+        run: npm test
       - if: ${{ always() }}
         continue-on-error: true # a report for a person and the loop to read; a full storage quota must not red the run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -164,12 +170,11 @@ jobs:
   # A few fast, hermetic checks on a Potluck pool runner (a box on a machine lent to the pool), so Potluck's own CI
   # uses Potluck. A shadow: no required check names it and no job needs it, so a pool that is down, busy or broken
   # by the change under test never blocks a merge; go above still runs the whole suite off the pool. It runs only
-  # when the repository variable POTLUCK_POOL_CI names the pool label (unset: skipped), for pushes to main and pull
-  # requests from this repository's own branches; a fork's pull request is skipped, and the runs-on guard sends it
-  # to ubuntu-latest anyway.
+  # on pushes (route, which it needs, is skipped on pull requests: on the small box it takes about as long as go),
+  # and only when the repository variable POTLUCK_POOL_CI names the pool label (unset: skipped).
   potluck-pool:
     needs: route
-    if: ${{ needs.route.result == 'success' && needs.route.outputs.pool != '' && !(github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository) }}
+    if: ${{ needs.route.result == 'success' && needs.route.outputs.pool != '' }}
     runs-on: ${{ github.event.pull_request && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || needs.route.outputs.pool || 'ubuntu-latest' }}
     timeout-minutes: 15
     # One run per branch: a newer push cancels the older one still queued for, or running on, the small box.
@@ -186,12 +191,6 @@ jobs:
         with:
           go-version-file: go.mod
           cache: false
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 22
-      - name: site tests
-        working-directory: site
-        run: npm test
       - name: go test (a few small packages)
         run: |
           umask 022

@@ -49,7 +49,7 @@ func TestFollowDrainsTerminalOutputAndReportsCaptureLoss(t *testing.T) {
 			}
 			var stderr bytes.Buffer
 			opts := boxJobOptions{out: io.MultiWriter(capture, io.Discard), errw: &stderr, stdoutDropped: func(n int64) { capture.dropped += n }}
-			result, err := follow(context.Background(), c, "box", "handle", opts, time.Now().Add(time.Minute), jobResult{PID: "pid"})
+			result, err := follow(context.Background(), c, acquiredBox{target: "box", id: "handle"}, opts, time.Now().Add(time.Minute), &computeapi.OutputRunTargetRequest{}, jobResult{PID: "pid"})
 			if err != nil || result.State != "exited" {
 				t.Fatalf("follow: %+v %v", result, err)
 			}

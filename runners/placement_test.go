@@ -198,11 +198,16 @@ func TestFreedBoxAsksAFullHostAfterItsRetryTime(t *testing.T) {
 		return func() bool { return len(f.minted()) == minted && f.jobs(t)[8121].State == "waiting" }
 	}
 	eventually(t, "refused once", func() bool { return between(1)() && strings.Contains(f.jobs(t)[8121].Why, "no box took it") })
-	f.svc.Nudge(ctx)
-	eventually(t, "held for the host's time", func() bool { return between(1)() && strings.Contains(f.jobs(t)[8121].Why, "retry after") })
+	// Nudged until it holds: a nudge before the job's try is settled skips it.
+	eventually(t, "held for the host's time", func() bool {
+		f.svc.Nudge(ctx)
+		return between(1)() && strings.Contains(f.jobs(t)[8121].Why, "retry after")
+	})
 	f.clock.advance(31 * time.Second)
-	f.svc.Nudge(ctx)
-	eventually(t, "asked again", between(2))
+	eventually(t, "asked again", func() bool {
+		f.svc.Nudge(ctx)
+		return between(2)()
+	})
 }
 
 // Three full hosts whose holds are over do not take every try from a free host

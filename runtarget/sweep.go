@@ -87,7 +87,10 @@ func (s *Service) Sweep(ctx context.Context) {
 					Released bool `json:"released"`
 				}
 				if err := s.call(ctx, b, verbRelease, rw.Handle, nil, &rel); err != nil {
-					failed[rw.Target] = true
+					// Unavailable from a driver that answers is about this box: it is not gone yet.
+					if !api.IsCode(err, api.CodeUnavailable) || s.call(ctx, b, verbStatus, rw.Handle, nil, nil) != nil {
+						failed[rw.Target] = true
+					}
 					continue
 				}
 				_ = s.record(ctx, p.ID, p.DB, rw.Target, rw.RequestID, upd{state: stateReleased})
@@ -102,7 +105,13 @@ func (s *Service) Sweep(ctx context.Context) {
 				exp = c.Add(24 * time.Hour)
 			}
 			if now.Before(exp.Add(sweepGrace)) {
-				if bound && s.renewHeld(ctx, p.DB, b, rw, exp, now) != nil {
+				if !bound {
+					continue
+				}
+				switch err := s.renewHeld(ctx, p.DB, b, rw, exp, now); {
+				case api.IsCode(err, api.CodeConflict): // it has ended: its status says since when
+					_, _ = s.refresh(ctx, p.ID, b, p.DB, rw)
+				case err != nil:
 					failed[rw.Target] = true // a slow or failing driver waits for the next pass
 				}
 				continue
@@ -114,7 +123,7 @@ func (s *Service) Sweep(ctx context.Context) {
 				failed[rw.Target] = true
 			}
 			if !bound || now.After(exp.Add(lostAfter)) {
-				_ = s.record(ctx, p.ID, p.DB, rw.Target, rw.RequestID, upd{state: stateLost, why: "its lease ended and its machine did not say how"})
+				_ = s.record(ctx, p.ID, p.DB, rw.Target, rw.RequestID, upd{state: stateLost, end: handleEnd{why: "its lease ended and its machine did not say how"}})
 			}
 		}
 	}
@@ -128,11 +137,11 @@ const renewEvery = time.Minute
 // long run goes idle) once a third of its TTL is left, at most once a
 // minute. A handle held by a person or a socket caller, by a holder that
 // ended, or with no check registered (no session module) is not renewed:
-// the target ends it at expires_at. Nor is one acquired with self_renew: its
+// the target ends it at expires_at. Nor is one past its deadline, or one acquired with self_renew: its
 // client renews it, so a client that dies lets it end at its TTL though the
 // holder's session lives on.
 func (s *Service) renewHeld(ctx context.Context, db *sql.DB, b computeapi.RunTarget, rw row, exp, now time.Time) error {
-	if rw.recovered || rw.SelfRenew || rw.TTLS <= 0 || rw.State == stateStopped || exp.Sub(now) > time.Duration(rw.TTLS)*time.Second/3 {
+	if rw.recovered || rw.SelfRenew || rw.TTLS <= 0 || rw.State == stateStopped || !now.Before(exp) || exp.Sub(now) > time.Duration(rw.TTLS)*time.Second/3 {
 		return nil
 	}
 	a, err := api.ParseAddress(rw.Actor)

@@ -396,7 +396,7 @@ func (c chTest) start(vm string, boot func(string, bool, io.Writer) (*exec.Cmd, 
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
 	c.t.Cleanup(func() {
-		c.l.Destroy(vm, cmd.Process.Pid)
+		c.l.Destroy(vm, cmd.Process.Pid, time.Now().Add(destroyFor))
 		held.Close()
 		<-done
 	})
@@ -588,7 +588,7 @@ func TestCloudHVDestroyLeavesNothing(t *testing.T) {
 	if vs, err := c.l.List(); err != nil || len(vs) != 1 || vs[0].Name != "vm1" || !vs[0].Running {
 		t.Fatalf("list: %+v, %v", vs, err)
 	}
-	c.l.Destroy("vm1", cmd.Process.Pid)
+	c.l.Destroy("vm1", cmd.Process.Pid, time.Now().Add(destroyFor))
 	c.until("its processes end", func() bool { return chGone(hv) && !cloudhvMonAlive(c.l.dir("vm1")) })
 	if c.has("vm1", "") {
 		t.Error("the VM's directory is still there")
@@ -641,7 +641,7 @@ func TestCloudHVKeptDiskSurvivesAStop(t *testing.T) {
 	cmd, _ := c.boot("vm1", true)
 	mem := c.run("vm1", "sh", "-c", "echo $FAKE_MEM")
 	c.until("it naps", func() bool { return c.state("vm1").State == "napping" })
-	c.l.PowerOff("vm1", cmd.Process.Pid)
+	c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor))
 	_ = os.Remove(filepath.Join(c.l.dir("vm1"), "flushed")) // the nap's own shutdown left it
 	if cloudhvMonAlive(c.l.dir("vm1")) || !c.has("vm1", "disk.qcow2") || !c.has("vm1", "vm.json") || c.has("vm1", "snap") || c.has("vm1", "state.json") {
 		t.Fatal("a stopped kept VM keeps its disk and record, and nothing of the boot that ended")
@@ -656,7 +656,7 @@ func TestCloudHVKeptDiskSurvivesAStop(t *testing.T) {
 	}
 	// Stopped while awake: the hypervisor is shut down, so the disk has all of it.
 	done := make(chan struct{})
-	go func() { c.l.PowerOff("vm1", cmd.Process.Pid); close(done) }()
+	go func() { c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor)); close(done) }()
 	c.until("the stop ends the command and the VM", func() bool { return !cloudhvMonAlive(c.l.dir("vm1")) })
 	release()
 	<-done
@@ -709,7 +709,7 @@ func TestCloudHVAVMWhoseTapHasAnotherAddressIsNotStarted(t *testing.T) {
 	}
 	_ = cmd.Wait()
 	held.Close()
-	defer c.l.Destroy("vm1", 0)
+	defer c.l.Destroy("vm1", 0, time.Now().Add(destroyFor))
 	if said := log.String(); !strings.Contains(said, "has the hardware address ee:00:00:00:00:01, not its own 02:70:63:") {
 		t.Fatalf("the monitor said %q", said)
 	}
@@ -1002,7 +1002,7 @@ func TestCloudHVAVMNapsAsItsBindingSaysNow(t *testing.T) {
 	if err := secretsListed(noNaps, record{Handle: "box:a/r3", OS: "linux", VM: "none"}, 1); err != nil {
 		t.Errorf("a secret for a VM with no record: %v", err)
 	}
-	c.l.PowerOff("vm1", cmd.Process.Pid)
+	c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor))
 	c.start("vm1", c.l.BootKept)
 	if err := secretsListed(now, r, 1); err != nil {
 		t.Errorf("a secret once the VM was started again: %v", err)
@@ -1054,7 +1054,7 @@ func TestCloudHVDestroyWaitsForABootsHelper(t *testing.T) {
 	}
 	cloudhvNetWait = 10 * time.Second
 	done := make(chan struct{})
-	go func() { c.l.Destroy("vm1", 0); close(done) }()
+	go func() { c.l.Destroy("vm1", 0, time.Now().Add(destroyFor)); close(done) }()
 	select {
 	case <-done:
 		t.Fatal("destroy did not wait for the helper")
@@ -1108,7 +1108,7 @@ func TestCloudHVCloneGivesEachVMItsOwnLink(t *testing.T) {
 	if err := c.l.Clone("img", "c", 0, 0); err == nil || !strings.Contains(err.Error(), "no free link") {
 		t.Fatalf("a third VM in a range of two links: %v", err)
 	}
-	c.l.Destroy("a", 0)
+	c.l.Destroy("a", 0, time.Now().Add(destroyFor))
 	if err := c.l.Clone("img", "c", 0, 0); err != nil {
 		t.Fatalf("after one was destroyed: %v", err)
 	}
@@ -1126,7 +1126,7 @@ func TestCloudHVCloneDoesNotReuseALinkAtOnce(t *testing.T) {
 		return v.GuestIP
 	}
 	a := link("a")
-	c.l.Destroy("a", 0)
+	c.l.Destroy("a", 0, time.Now().Add(destroyFor))
 	if b := link("b"); b == a {
 		t.Fatalf("the next VM got %s, the link a VM just left", b)
 	}

@@ -213,8 +213,10 @@ func TestGoodDrivers(t *testing.T) {
 		{name: "box that is up past its deadline", kind: "box", edit: superviseLate, wantRan: []string{renewOutlives}},
 		{name: "db that is up past its deadline", kind: "db", edit: superviseLate, wantRan: []string{renewOutlives}},
 		{name: "run that is up past its deadline", kind: "run", edit: superviseLate, wantRan: []string{renewOutlives}},
-		// A loaded host: an exec's setup takes longer than its 1 s timeout_s.
-		{name: "box whose exec setup is slow", kind: "box", edit: func(o *Options) { o.Config["exec_setup_ms"] = "1500"; o.Only = []string{"lifecycle", "expiry"} },
+		// A loaded host: an exec's setup takes longer than its 1 s timeout_s, and
+		// longer than the short ttl, so expiry's alive check is still out when
+		// the box's deadline ends it.
+		{name: "box whose exec setup is slow", kind: "box", edit: func(o *Options) { o.Config["exec_setup_ms"] = "2500"; o.Only = []string{"lifecycle", "expiry"} },
 			wantRan: []string{"exec past timeout_s answers exit 124 in time and ends what the command started", "a timed-out command's secrets are gone", "alive before its deadline"}},
 		// A slow guest: a command with a 1 s timeout_s is cut off before it starts.
 		{name: "box whose commands start late", kind: "box", edit: func(o *Options) { o.Config["exec_start_ms"] = "1500"; o.Only = []string{"lifecycle"} },

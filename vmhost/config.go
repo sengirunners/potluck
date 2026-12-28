@@ -18,6 +18,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/sengirunners/potluck/admissionapi"
 	kitconfig "github.com/sengirunners/potluck/kit/config"
 	"github.com/sengirunners/potluck/protocol"
 )
@@ -207,8 +208,8 @@ func parseConfig(m map[string]string) (config, error) {
 			c.AdmissionTTL = n
 		}
 		if c.AdmissionTokenFile != "" {
-			if _, err := readTokenFile(c.AdmissionTokenFile); err != nil {
-				bad = append(bad, err.Error())
+			if _, err := admissionapi.ReadToken(c.AdmissionTokenFile); err != nil {
+				bad = append(bad, "admission_token_file: "+err.Error())
 			}
 		}
 	} else if c.AdmissionTokenFile != "" {

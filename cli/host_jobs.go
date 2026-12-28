@@ -237,20 +237,21 @@ func boxJobs(configs []map[string]string, read func(dir string) ([]vmhost.Job, e
 	return jobs, unread
 }
 
-// runningBoxJobs is the box jobs running now in the state directories this
-// machine's own bindings file and the driver's default name: what host
-// status counts when the daemon does not answer, since a driver's
-// supervisor runs its job on without it. It reads the drivers' records
+// recordedBoxJobs is the box jobs read finds in the state directories this
+// machine's own bindings file and the driver's default name: the ones that
+// hold their slot past their end (vmhost.StuckJobs), and, when the daemon
+// does not answer, those running (vmhost.RunningJobs), since a driver's
+// supervisor runs its job on without it. Both read the drivers' records
 // only, not their archives of ended jobs, which the menu would otherwise
 // parse every few seconds. What cannot be read counts no job (host jobs
 // says why).
-func (a *app) runningBoxJobs() []vmhost.Job {
+func (a *app) recordedBoxJobs(read func(dir string, now time.Time) ([]vmhost.Job, error)) []vmhost.Job {
 	var configs []map[string]string
 	if cfg, err := a.loadClient(); err == nil {
 		configs, _ = hostFileBoxes(cfg.Home)
 	}
 	now := time.Now()
-	js, _ := boxJobs(configs, func(dir string) ([]vmhost.Job, error) { return vmhost.RunningJobs(dir, now) })
+	js, _ := boxJobs(configs, func(dir string) ([]vmhost.Job, error) { return read(dir, now) })
 	return js
 }
 

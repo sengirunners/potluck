@@ -457,31 +457,45 @@ func TestOnlyAMissingHandleIsALostBox(t *testing.T) {
 // once it ended; a box its host no longer has says that.
 func TestAnEndedHandleSaysWhy(t *testing.T) {
 	rp := newRelayPair(t)
+	var last computeapi.RunTargetHandle
 	why := func(h computeapi.RunTargetHandle) (string, string) {
 		t.Helper()
 		st, err := computeclient.RunTargetStatus(context.Background(), rp.owner, lent, idOf(h.Handle))
 		if err != nil {
 			t.Fatal(err)
 		}
+		last = st
 		return st.State, st.Why
 	}
 	answers := func(v string) func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) {
 		return func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) { return json.RawMessage(v), nil }
 	}
 	h := rp.acquire(t, "r1", 60)
-	rp.answer = answers(`{"handle":"x","state":"ready","why":"not over yet"}`)
-	if st, w := why(h); st != "ready" || w != "" {
+	rp.answer = answers(`{"handle":"x","state":"ready","why":"not over yet","why_code":"signal","limit_mb":1}`)
+	if st, w := why(h); st != "ready" || w != "" || last.WhyCode != "" || last.LimitMB != 0 {
 		t.Errorf("a live box: %s %q; want ready and no why", st, w)
 	}
-	rp.answer = answers(`{"handle":"x","state":"lost","why":"the box was killed:\nout of memory\u001b[31m\u009b (limit 8192 MB)"}`)
+	rp.answer = answers(`{"handle":"x","state":"lost","why":"the box was killed:\nout of memory\u001b[31m\u009b (limit 8192 MB)","why_code":"out_of_memory","limit_mb":8192}`)
 	const want = "the box was killed: out of memory [31m (limit 8192 MB)"
 	for range 2 { // the second is the record: an ended handle's host is not asked
 		if st, w := why(h); st != "lost" || w != want {
 			t.Errorf("a lost box: %s %q; want lost and %q", st, w, want)
 		}
-		rp.answer = answers(`{"handle":"x","state":"lost","why":"another story"}`)
+		if last.WhyCode != "out_of_memory" || last.LimitMB != 8192 {
+			t.Errorf("a lost box: code %q, limit %d", last.WhyCode, last.LimitMB)
+		}
+		rp.answer = answers(`{"handle":"x","state":"lost","why":"another story","why_code":"signal","limit_mb":1}`)
 	}
 	rp.answer = nil
+	// A driver from before the code, and one whose code is no code.
+	for i, more := range []string{"", `,"why_code":"Out of memory!","limit_mb":8192`} {
+		old := rp.acquire(t, fmt.Sprintf("old%d", i), 60)
+		rp.answer = answers(`{"handle":"x","state":"lost","why":"the box was killed"` + more + `}`)
+		if st, w := why(old); st != "lost" || w != "the box was killed" || last.WhyCode != "" || last.LimitMB != 0 {
+			t.Errorf("status with %q: %+v; want its words and no code", more, last)
+		}
+		rp.answer = nil
+	}
 	g := rp.acquire(t, "r2", 60)
 	rp.answer = func(context.Context, computeapi.RunTargetOp) (json.RawMessage, error) {
 		return nil, rt.NoHandle(api.NotFound("handle", g.Handle))

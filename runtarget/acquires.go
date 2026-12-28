@@ -546,7 +546,7 @@ func (s *Service) releaseRow(ctx context.Context, project string, db *sql.DB, b 
 		Released bool `json:"released"`
 	}
 	if err := s.call(ctx, b, verbRelease, handle, args, &rel); err != nil {
-		return err
+		return s.notGone(ctx, project, b, db, handle, err)
 	}
 	return s.record(ctx, project, db, b.Name, requestID, upd{state: stateReleased})
 }
@@ -714,7 +714,8 @@ func (s *Service) recordFound(ctx context.Context, project string, db *sql.DB, b
 			recovered = !rw.pendingRelease()
 		}
 	}
-	return s.record(ctx, project, db, b.Name, requestID, upd{handle: h.Handle, recovered: recovered, state: state, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish, why: h.Why})
+	return s.record(ctx, project, db, b.Name, requestID, upd{handle: h.Handle, recovered: recovered, state: state, expiresAt: h.ExpiresAt, exit: h.Exit, publish: h.Publish,
+		end: handleEnd{why: h.Why, code: h.WhyCode, limitMB: h.LimitMB}})
 }
 
 // notRelayed ends HostCall's refusal of a verb it does not relay; daemons

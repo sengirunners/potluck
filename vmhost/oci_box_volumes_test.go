@@ -191,7 +191,9 @@ func TestOCIBoxVolumesNamedAndDestroyed(t *testing.T) {
 		t.Errorf("HOME, already a volume, got a second one:\n%s", args)
 	}
 	addFakeVols(t, dir, "b2-home", "b2-anon0", "b1x-home")
-	o.Destroy("b1", 0)
+	if err := o.Destroy("b1", 0, time.Now().Add(destroyFor)); err != nil {
+		t.Fatal(err)
+	}
 	have := fakeVols(t, dir)
 	for _, v := range []string{"b1-home", "b1-anon0", "b1-anon1", "b1-anon2"} {
 		if have[v] {
@@ -296,4 +298,39 @@ func TestOCIDiskTmp(t *testing.T) {
 			t.Errorf("%s, VOLUME %q, taken %v: mounts %v, want %v", c.runtime, c.volumes, c.taken, got, c.want)
 		}
 	}
+}
+
+// Destroy fails, naming the volume, while a volume of the box's own is left
+// or the CLI does not say, its cow copies' included; another box's never
+// counts, and one already gone is success.
+func TestOCIDestroyFailsWhileAVolumeIsLeft(t *testing.T) {
+	o, dir := newFakeOCI(t, "none")
+	o.stateDir = t.TempDir()
+	addFakeVols(t, dir, "b2-home", "v0123456789abcdef")
+	for _, v := range []string{"b2-home", "v0123456789abcdef"} {
+		cliFault(t, filepath.Join(dir, "rmfail-"+v))
+	}
+	destroy := func() error { return o.Destroy("b1", 0, time.Now()) }
+	for _, c := range []struct{ fault, says string }{
+		{"rmfail-b1-home", "b1-home"}, {"inuse-b1-home", "b1-home"}, {"ls-fails", "volume ls"}, {"rmfail-b1-cow0u", "b1-cow0u"},
+	} {
+		addFakeVols(t, dir, "b1-home", "b1-cow0u")
+		if err := o.noteCOW("b1", []string{"b1-cow0u", "b1-cow0w"}); err != nil { // b1-cow0w was never made
+			t.Fatal(err)
+		}
+		mend := cliFault(t, filepath.Join(dir, c.fault))
+		if err := destroy(); err == nil || !strings.Contains(err.Error(), c.says) {
+			t.Errorf("%s: Destroy says %v, want an error that names %s", c.fault, err, c.says)
+		}
+		mend()
+	}
+	for range 2 {
+		if err := destroy(); err != nil {
+			t.Errorf("nothing of the box is left: %v", err)
+		}
+	}
+	if have := fakeVols(t, dir); len(have) != 2 || !have["b2-home"] || !have["v0123456789abcdef"] {
+		t.Errorf("volumes left: %v", have)
+	}
+	noForcedVolumeRm(t, dir)
 }

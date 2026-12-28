@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 // With its isolated network off (network=nat), every layer describes
@@ -98,7 +99,7 @@ func TestIncusRefusesAnACLThatLetsMailOut(t *testing.T) {
 			if err := l.Clone("ci-vm", "zmrt-x-m", 0, 0); err != nil {
 				t.Fatal(err)
 			}
-			defer l.Destroy("zmrt-x-m", 0)
+			defer l.Destroy("zmrt-x-m", 0, time.Now().Add(destroyFor))
 			cmd, held, err := l.Boot("zmrt-x-m", true, io.Discard)
 			if err == nil {
 				held.Close()
@@ -121,7 +122,7 @@ func TestIncusRefusesAnACLThatLetsMailOut(t *testing.T) {
 	if err := l.Clone("ci-vm", "zmrt-x-n", 0, 0); err != nil {
 		t.Fatal(err)
 	}
-	defer l.Destroy("zmrt-x-n", 0)
+	defer l.Destroy("zmrt-x-n", 0, time.Now().Add(destroyFor))
 	cmd, held, err := l.Boot("zmrt-x-n", false, io.Discard)
 	if err != nil {
 		t.Fatalf("an unisolated boot: %v", err)

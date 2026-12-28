@@ -174,6 +174,11 @@ func (d *drv) exec(req request) (any, error) {
 	// that long.
 	if slow := time.Duration(atoi(d.cfg["exec_setup_ms"])) * time.Millisecond; slow > time.Duration(a.Timeout)*time.Second {
 		time.Sleep(slow)
+		// The box's deadline may have ended it during the setup (its
+		// directory is gone): that is the conflict of an exec after it.
+		if now, err := load(p); (err != nil || now.State != "ready" || time.Now().After(now.Deadline)) && !d.is("box-exec-after-release") {
+			return nil, refuse("conflict", "%s ended during the exec's setup", r.Handle)
+		}
 	}
 	stdout := &capWriter{max: limit, tail: d.is("box-cap-tail")}
 	stderr := &capWriter{max: errLimit}

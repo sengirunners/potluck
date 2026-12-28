@@ -1,0 +1,16 @@
+{"note": "five jobs ask at once on a quiet uplink: three fit under 63 Mbit/s at 20 each", "host": {"memory_mib": 131072, "vcpu": 32}}
+{"readings": {"net": 0}, "boxes": [], "look": true, "statements": {"the CI pool": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 131072, "vcpu": 32}, "grow_mib": 0}}, "expect": {"not_open": {}, "leases": []}}
+{"ask": {"holder": "zm:t/j0", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 201, "expires_in_s": 600}}
+{"ask": {"holder": "zm:t/j1", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 201}}
+{"ask": {"holder": "zm:t/j2", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 201}}
+{"ask": {"holder": "zm:t/j3", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 409, "retry_s": 30, "reason": "this host is letting its uplink settle between new boxes"}}
+{"note": "the guard closes: the newest goes back, the two oldest are protected", "wait_s": 95, "readings": {"net": 100}, "look": true, "expect": {"not_open": {"net": "closed"}, "leases": ["zm:t/j0", "zm:t/j1", "zm:t/j2"], "wanted_back": {"zm:t/j2": "uplink is at its limit of 90 Mbit/s"}}}
+{"renew": {"holder": "zm:t/j2"}, "expect": {"status": 410}}
+{"renew": {"holder": "zm:t/j1", "ttl_s": 600}, "expect": {"status": 200}}
+{"release": {"holder": "zm:t/j2"}, "expect": {"status": 204}}
+{"note": "quiet again, but nothing new until the cooldown is over", "wait_s": 35, "readings": {"net": 3}, "boxes": [], "look": true, "statements": {"the CI pool": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 131072, "vcpu": 32}, "grow_mib": 0}}, "expect": {"cooldown_s": 600}}
+{"ask": {"holder": "zm:t/j3", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 409, "retry_s": 600}}
+{"wait_s": 601, "readings": {"net": 3}, "boxes": [], "look": true, "statements": {"the CI pool": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 131072, "vcpu": 32}, "grow_mib": 0}}, "expect": {"cooldown_s": 0}}
+{"ask": {"holder": "zm:t/j3", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 201}}
+{"note": "a restart keeps the leases and gives none before the first look", "restart": true, "renew": {"holder": "zm:t/j3"}, "expect": {"status": 200, "expires_in_s": 600}}
+{"ask": {"holder": "zm:t/j5", "vcpu": 2, "memory_mib": 4096, "ttl_s": 600}, "expect": {"status": 409, "reason": "this host's controller is starting"}}

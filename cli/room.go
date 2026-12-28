@@ -24,11 +24,26 @@ func roomFlag(f *pflag.FlagSet, d *time.Duration, def time.Duration, while strin
 // noRoomWhile is --wait's words for a command that acquires a box.
 const noRoomWhile = "every machine that fits has no room now (every slot in use, its reclaim policy or admission controller saying no for now)"
 
-// roomSleep and roomNow stand in for roomwait's clock (tests; nil: the real one).
+// roomSleep and roomNow stand in for the clock of a command's long waits (tests; nil: the real one).
 var (
 	roomSleep func(ctx context.Context, d time.Duration) error
 	roomNow   func() time.Time
 )
+
+// clockNow and clockSleep are that clock, for a wait that is not roomwait's.
+func clockNow() time.Time {
+	if roomNow != nil {
+		return roomNow()
+	}
+	return time.Now()
+}
+
+func clockSleep(ctx context.Context, d time.Duration) error {
+	if roomSleep != nil {
+		return roomSleep(ctx, d)
+	}
+	return roomwait.Sleep(ctx, d)
+}
 
 // roomWait waits up to d, its lines on w as "<name>: <line>" (nil w: none).
 func roomWait(d time.Duration, w io.Writer, name string) roomwait.Wait {
@@ -37,6 +52,15 @@ func roomWait(d time.Duration, w io.Writer, name string) roomwait.Wait {
 		rw.Say = func(line string) { fmt.Fprintf(w, "%s: %s\n", name, line) }
 	}
 	return rw
+}
+
+// roomWait is roomWait for o, by its budget's clock.
+func (o boxJobOptions) roomWait() roomwait.Wait {
+	w := roomWait(o.room, o.errw, o.p.name())
+	if o.budget != nil {
+		w.Now = o.budget.now
+	}
+	return w
 }
 
 // acquireRoom is pushbase.Acquire, asked again through w while its only

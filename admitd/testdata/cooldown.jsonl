@@ -1,0 +1,19 @@
+{"note": "the disk guard takes the newest box back", "host": {"memory_mib": 102400, "vcpu": 40}, "readings": {"mem": 10, "iowait": 0, "net": 0}, "boxes": [], "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "look": true, "expect": {"not_open": {}, "wanted_back": {}}}
+{"ask": {"holder": "zm:t/a", "vcpu": 1, "memory_mib": 4096, "ttl_s": 2000}, "expect": {"status": 201}}
+{"ask": {"holder": "zm:t/b", "vcpu": 1, "memory_mib": 4096, "ttl_s": 2000}, "expect": {"status": 201}}
+{"ask": {"holder": "zm:t/c", "vcpu": 1, "memory_mib": 4096, "ttl_s": 2000}, "expect": {"status": 201}}
+{"wait_s": 5, "readings": {"iowait": 50}, "look": true, "expect": {"wanted_back": {"zm:t/c": "waiting for the disk is at its limit of 40%"}}}
+{"release": {"holder": "zm:t/c"}, "expect": {"status": 204}}
+{"note": "not a second within 10 seconds", "wait_s": 5, "look": true, "expect": {"wanted_back": {}}}
+{"wait_s": 5, "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "boxes": [], "look": true, "expect": {"wanted_back": {"zm:t/b": "waiting for the disk is at its limit of 40%"}}}
+{"note": "nor while one is on its way out", "wait_s": 15, "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "boxes": [], "look": true, "expect": {"wanted_back": {"zm:t/b": "waiting for the disk is at its limit of 40%"}}}
+{"release": {"holder": "zm:t/b"}, "expect": {"status": 204}}
+{"wait_s": 5, "look": true, "expect": {"wanted_back": {"zm:t/a": "waiting for the disk is at its limit of 40%"}}}
+{"release": {"holder": "zm:t/a"}, "expect": {"status": 204}}
+{"note": "between reopen and close the guard stays closed", "wait_s": 5, "readings": {"iowait": 30}, "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "boxes": [], "look": true, "expect": {"wanted_back": {}, "not_open": {"iowait": "closed"}}}
+{"note": "open: 300 seconds from now", "wait_s": 5, "readings": {"iowait": 10}, "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "boxes": [], "look": true, "expect": {"wanted_back": {}, "not_open": {}, "cooldown_s": 300}}
+{"note": "a restart forgets none of it", "wait_s": 5, "restart": true}
+{"wait_s": 5, "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "boxes": [], "look": true, "expect": {"wanted_back": {}, "cooldown_s": 290}}
+{"ask": {"holder": "zm:t/d", "vcpu": 1, "memory_mib": 4096, "ttl_s": 2000}, "expect": {"status": 409, "reason": "this host is settling after it took a box's room back", "retry_s": 290}}
+{"wait_s": 290, "statements": {"batch": {"held": {"memory_mib": 0, "vcpu": 0}, "need": {"memory_mib": 0, "vcpu": 0}, "spare": {"memory_mib": 0, "vcpu": 0}, "room": {"memory_mib": 102400, "vcpu": 36}, "grow_mib": 0}}, "boxes": [], "look": true, "expect": {"wanted_back": {}, "cooldown_s": 0}}
+{"ask": {"holder": "zm:t/d", "vcpu": 1, "memory_mib": 4096, "ttl_s": 2000}, "expect": {"status": 201}}

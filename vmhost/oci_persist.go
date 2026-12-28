@@ -3,7 +3,6 @@ package vmhost
 import (
 	"fmt"
 	"io"
-	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
@@ -67,13 +66,11 @@ func (o ociCLI) BootKept(vm string, isolated bool, log io.Writer) (*exec.Cmd, io
 	return o.boot(vm, isolated, log, ociKeptDeadman)
 }
 
-func (o ociCLI) PowerOff(vm string, runPID int) {
+func (o ociCLI) PowerOff(vm string, runPID int, until time.Time) error {
 	if runPID > 0 {
 		_ = syscall.Kill(-runPID, syscall.SIGKILL)
 	}
-	if _, err := o.run("stop", "-t", "0", vm); err != nil && !strings.Contains(strings.ToLower(err.Error()), "no such container") {
-		fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
-	}
+	return o.until(until, "stop", "-t", "0", vm)
 }
 
 // ociRunscKeepRoot is the annotation that turns runsc's root overlay off

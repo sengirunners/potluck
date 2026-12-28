@@ -587,17 +587,32 @@ func cloudhvMonAlive(dir string) bool {
 	return true
 }
 
+// cloudhvStopAsked, a file in a VM's directory, dates the first ask of its
+// monitor to stop.
+const cloudhvStopAsked = "stop-asked"
+
 // stop ends the VM's processes: asked first (the monitor powers off and
-// cleans up as its mode says) when grace is above 0, then killed. The pids
+// cleans up as its mode says) when grace is above 0, then killed. grace is
+// counted from the first ask: a try whose until comes sooner kills nothing. The pids
 // are read from a file, so each is signalled only while it is still a
 // process of this VM (cloudhvPidOf): never a later process that got the
-// number. That also ends a hypervisor whose monitor died without it.
-func (l cloudhvCLI) stop(dir string, runPID int, grace time.Duration) {
+// number. That also ends a hypervisor whose monitor died without it. An
+// error says one still runs, and its files must stay: they name it.
+func (l cloudhvCLI) stop(dir string, runPID int, grace time.Duration, until time.Time) error {
 	mon, ch := cloudhvPids(dir)
 	if grace > 0 && cloudhvMonAlive(dir) && cloudhvPidOf(mon, dir) {
+		first := time.Now()
+		mark := filepath.Join(dir, cloudhvStopAsked)
+		if fi, err := os.Stat(mark); err == nil {
+			first = fi.ModTime()
+		} else {
+			_ = os.WriteFile(mark, nil, 0o600)
+		}
 		_ = syscall.Kill(mon, syscall.SIGTERM)
-		for end := time.Now().Add(grace); time.Now().Before(end) && cloudhvMonAlive(dir); {
-			time.Sleep(50 * time.Millisecond)
+		for ; cloudhvMonAlive(dir) && time.Since(first) < grace; time.Sleep(50 * time.Millisecond) {
+			if !time.Now().Before(until) {
+				return errors.New("the VM's monitor is still shutting it down")
+			}
 		}
 	}
 	if runPID > 0 {
@@ -608,15 +623,23 @@ func (l cloudhvCLI) stop(dir string, runPID int, grace time.Duration) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)
 		}
 	}
-	for end := time.Now().Add(5 * time.Second); time.Now().Before(end) && (cloudhvMonAlive(dir) || cloudhvPidOf(ch, dir)); {
+	for end := time.Now().Add(min(5*time.Second, tryTime(until))); cloudhvMonAlive(dir) || cloudhvPidOf(ch, dir); {
+		if !time.Now().Before(end) {
+			return errors.New("the VM's monitor or hypervisor still runs after SIGKILL")
+		}
 		time.Sleep(20 * time.Millisecond)
 	}
+	return nil
 }
 
-func (l cloudhvCLI) Destroy(vm string, runPID int) {
+// Destroy is one try: a process that outlives SIGKILL is stuck in the
+// kernel, and the caller tries again.
+func (l cloudhvCLI) Destroy(vm string, runPID int, until time.Time) error {
 	dir := l.dir(vm)
 	v, err := cloudhvLoad(dir)
-	l.stop(dir, runPID, 0)
+	if err := l.stop(dir, runPID, 0, until); err != nil {
+		return err
+	}
 	// The network lock is held until the directory is gone, so a boot that
 	// was waiting for it finds no VM and makes no tap.
 	held, _ := cloudhvNetLock(dir, cloudhvNetWait)
@@ -636,6 +659,7 @@ func (l cloudhvCLI) Destroy(vm string, runPID int) {
 	if held != nil {
 		held.Close()
 	}
+	return nil
 }
 
 // netDown removes a stopped VM's tap, once no helper of an earlier boot is
@@ -650,15 +674,20 @@ func (cloudhvCLI) netDown(dir string, v cloudhvVM) {
 
 // PowerOff is keeper's: the VM stops and its disk stays. A napping VM's saved
 // memory goes with the stop: a stopped box starts from its disk.
-func (l cloudhvCLI) PowerOff(vm string, runPID int) {
+func (l cloudhvCLI) PowerOff(vm string, runPID int, until time.Time) error {
 	dir := l.dir(vm)
 	v, err := cloudhvLoad(dir)
-	if err != nil {
-		return
+	if os.IsNotExist(err) {
+		return nil // no such VM
 	}
-	l.stop(dir, runPID, cloudhvStopFor)
-	l.netDown(dir, v)
+	if serr := l.stop(dir, runPID, cloudhvStopFor, until); serr != nil {
+		return serr
+	}
+	if err == nil {
+		l.netDown(dir, v)
+	}
 	cloudhvClearRuntime(dir)
+	return nil
 }
 
 // KeepsRoot is keeper's: the whole disk survives a stop.
@@ -668,7 +697,7 @@ func (cloudhvCLI) KeepsRoot() bool { return true }
 // disk and record.
 func cloudhvClearRuntime(dir string) {
 	_ = cloudhvMemClear(dir)
-	for _, n := range append([]string{"snap", "snap.tmp", "api.sock", "vsock.sock", "ctl.sock", "state.json"}, cloudhvLogFiles(cloudhvConsoleLog)...) {
+	for _, n := range append([]string{"snap", "snap.tmp", "api.sock", "vsock.sock", "ctl.sock", "state.json", cloudhvStopAsked}, cloudhvLogFiles(cloudhvConsoleLog)...) {
 		_ = os.RemoveAll(filepath.Join(dir, n))
 	}
 	if ents, err := os.ReadDir(dir); err == nil {

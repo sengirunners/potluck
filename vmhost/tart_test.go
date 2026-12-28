@@ -239,8 +239,8 @@ func TestRenewAndRelease(t *testing.T) {
 	if rel, err := call(t, m, "release", e.Handle, nil); err != nil || rel["released"] != false || rel["exit"] != 7.0 {
 		t.Errorf("release of an ended run: %v %v, want released false, exit 7", rel, err)
 	}
-	if _, err := call(t, m, "renew", e.Handle, map[string]int{"ttl_s": 60}); code(err) != "bad_request" {
-		t.Errorf("renew of an ended run: %v, want bad_request", err)
+	if _, err := call(t, m, "renew", e.Handle, map[string]int{"ttl_s": 60}); code(err) != "conflict" {
+		t.Errorf("renew of an ended run: %v, want conflict", err)
 	}
 }
 

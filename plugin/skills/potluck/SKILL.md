@@ -80,7 +80,8 @@ The daemon must be running and a pool made before tool calls work.
 ## Other things Potluck does
 
 - `potluck agent-task <agent> --prompt-file <file>`: run Claude Code, Codex or another coding agent once in a fresh
-  sandbox on a pushed commit; its commits come back as a local ref.
+  sandbox on a pushed commit; its commits come back as a local ref. `--retry-lost N`, `--grow-on-oom` and
+  `--within D` run it again when its sandbox was lost.
 - `potluck agent-runner claude --secret-file <file>`: Claude Code's self-hosted runner, one fresh sandbox per session.
 - `potluck-e2b`: answers the E2B Python and TypeScript SDK calls, so code written for E2B runs on your own machines.
 - `potluck ci pr <owner/repo>`: prepares a pull request that moves one GitHub Actions job onto a lent Mac;

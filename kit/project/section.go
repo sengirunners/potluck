@@ -23,8 +23,8 @@ import (
 type Section interface {
 	// Parse reads the decoded value (DecodeTOML): []map[string]any for
 	// [[name]] tables, map[string]any for a [name] table; for a top-level
-	// key a string, int64, bool, []any or map[string]any (an inline
-	// table). where is the file's name, for errors.
+	// key a string, int64, float64, bool, []any or map[string]any (an
+	// inline table). where is the file's name, for errors.
 	Parse(where string, raw any) (any, error)
 	// Validate checks a parsed (or set) value against the whole file.
 	Validate(v any, f File) error

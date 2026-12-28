@@ -183,7 +183,7 @@ printf '1048576\n' > "$cg/memory.max"; printf '100000 100000\n' > "$cg/cpu.max";
 				case "stop":
 					_ = os.MkdirAll(cg, 0o700)
 					_ = os.WriteFile(filepath.Join(cg, "cgroup.events"), []byte("populated 0\n"), 0o600)
-					err = (&ownedHostParent{name: name, path: cg, budget: hostBudget{CPU: 1, MemoryMiB: 1}}).stop()
+					err = (&ownedHostParent{name: name, path: cg, budget: hostBudget{CPU: 1, MemoryMiB: 1}}).stop(time.Now().Add(hostCleanupTimeout))
 				case "guard":
 					_ = os.MkdirAll(cg, 0o700)
 					_ = os.WriteFile(filepath.Join(cg, "cgroup.events"), []byte("populated 0\n"), 0o600)

@@ -54,6 +54,36 @@ name = "x"
 	}
 }
 
+func TestTOMLNumbers(t *testing.T) {
+	for in, want := range map[string]any{"42": int64(42), "4_2.5": 42.5, "-0.25": -0.25, "80.0": 80.0} {
+		doc, err := DecodeTOML("k = " + in)
+		if err != nil || doc["k"] != want {
+			t.Errorf("%s: %v (%T) %v, want %v", in, doc["k"], doc["k"], err, want)
+			continue
+		}
+		if back, err := DecodeTOML(tomlTable(doc)); err != nil || back["k"] != want {
+			t.Errorf("%s written back: %q %v", in, tomlTable(doc), err)
+		}
+		f, _ := want.(float64)
+		if n, ok := want.(int64); ok {
+			f = float64(n)
+		}
+		r := NewTOMLReader("t", doc)
+		if got := r.Float("k"); got != f || r.Done() != nil {
+			t.Errorf("Float of %s: %v %v", in, got, r.Done())
+		}
+	}
+	for _, bad := range []string{"1.", ".5", "nan", "inf", "0x1p-2", "1.5.2", "1.5x"} {
+		if doc, err := DecodeTOML("k = " + bad); err == nil {
+			t.Errorf("accepted %s as %v", bad, doc["k"])
+		}
+	}
+	r := NewTOMLReader("t", map[string]any{"k": "1.5"})
+	if r.Float("gone"); r.Float("k") != 0 || r.Done() == nil {
+		t.Error("a string read as a number")
+	}
+}
+
 func TestNormalizeRemoteAndGlob(t *testing.T) {
 	for in, want := range map[string]string{
 		"https://github.com/acme/Orchid.git":          "github.com/acme/Orchid",

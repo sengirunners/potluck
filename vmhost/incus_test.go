@@ -206,7 +206,7 @@ func bootIncus(t *testing.T, l incusCLI, vm string) (io.WriteCloser, <-chan stru
 	if err := waitReady(l, vm, time.Now().Add(5*time.Second), exited); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { held.Close(); l.Destroy(vm, 0) })
+	t.Cleanup(func() { held.Close(); l.Destroy(vm, 0, time.Now().Add(destroyFor)) })
 	return held, exited
 }
 
@@ -250,7 +250,7 @@ func TestIncusLayer(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "i", "zmrt-x-r1")); !os.IsNotExist(err) {
 		t.Fatalf("the VM outlived its supervisor: %v", err)
 	}
-	l.Destroy("zmrt-x-r1", 0) // gone already: fine
+	l.Destroy("zmrt-x-r1", 0, time.Now().Add(destroyFor)) // gone already: fine
 }
 
 func TestIncusRefusesAnUnfencedProfile(t *testing.T) {

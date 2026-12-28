@@ -1,10 +1,12 @@
 package vmhost
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
-	"github.com/sengirunners/potluck/softnet"
 	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +14,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/sengirunners/potluck/softnet"
 )
 
 // tartCLI is the Tart VM layer: it runs the tart binary.
@@ -25,10 +29,12 @@ func (t tartCLI) run(a ...string) (string, error) {
 	return string(out), nil
 }
 
-func (t tartCLI) List() ([]vmInfo, error) {
-	out, err := exec.Command(t.bin, "list", "--format", "json").Output()
+func (t tartCLI) List() ([]vmInfo, error) { return t.list(context.Background()) }
+
+func (t tartCLI) list(ctx context.Context) ([]vmInfo, error) {
+	out, err := exec.CommandContext(ctx, t.bin, "list", "--format", "json").Output()
 	if err != nil {
-		return nil, fmt.Errorf("tart list: %v", err)
+		return nil, fmt.Errorf("tart list: %w", err)
 	}
 	var ts []struct {
 		Name, Source string
@@ -250,42 +256,72 @@ func (t tartCLI) Exec(vm string, stdin io.Reader, stdout, stderr io.Writer, argv
 
 // Destroy kills the tart run process group (powering the VM off) and deletes
 // the clone; with no runPID it stops the VM through tart.
-func (t tartCLI) Destroy(vm string, runPID int) {
-	if !t.powerOff(vm, runPID) {
-		return // no such VM
-	}
-	if _, err := t.run("delete", vm); err != nil {
-		fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
+func (t tartCLI) Destroy(vm string, runPID int, until time.Time) error {
+	for {
+		found, running, err := t.powerOff(vm, runPID, until)
+		switch {
+		case err == nil && !found:
+			return nil
+		case running:
+			err = fmt.Errorf("tart VM %s still runs", vm)
+		default: // a list that fails says nothing: tart itself refuses to delete a VM that runs
+			var out []byte
+			if out, err = boundedHostCommand(tryTime(until), t.bin, "delete", vm); err == nil || tartNoVM(string(out), vm) {
+				return nil
+			}
+		}
+		if !time.Now().Before(until) {
+			return err
+		}
+		runPID = 0
+		time.Sleep(200 * time.Millisecond)
 	}
 }
 
-// powerOff stops the VM and says whether it exists.
-func (t tartCLI) powerOff(vm string, runPID int) bool {
+// tartListFor is the least a list gets: a busy Mac takes seconds to answer.
+const tartListFor = 5 * time.Second
+
+// tartNoVM says whether tart's words are that it has no VM vm.
+func tartNoVM(out, vm string) bool {
+	return strings.Contains(out, fmt.Sprintf("the specified VM %q does not exist", vm))
+}
+
+// powerOff is one try to stop the VM, and what tart then says of it. Where
+// the tart program itself is gone there is none (found false): a VM is a
+// tart process of its supervisor's guard, which ends it with the supervisor,
+// and nothing is left to run it again.
+//
+// A list gets tartListFor even in a shorter try: cut off it says nothing,
+// every time. One that fails cannot say the VM is off, so it is told to stop.
+func (t tartCLI) powerOff(vm string, runPID int, until time.Time) (found, running bool, err error) {
 	if runPID > 0 {
 		_ = syscall.Kill(-runPID, syscall.SIGKILL)
 	}
-	for deadline := time.Now().Add(15 * time.Second); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
-		vs, err := t.List()
-		if err != nil {
-			break
+	for stopped := false; ; stopped = true {
+		ctx, cancel := context.WithTimeout(context.Background(), max(tryTime(until), tartListFor))
+		vs, err := t.list(ctx)
+		cancel()
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, exec.ErrNotFound) {
+			return false, false, nil
 		}
-		running, found := false, false
+		found, running := false, false
 		for _, v := range vs {
 			if v.Name == vm {
 				found, running = true, v.Running
 			}
 		}
-		if !found {
-			return false
+		if err != nil && runPID <= 0 && !stopped {
+			_, _ = boundedHostCommand(tryTime(until), t.bin, "stop", "--timeout", "0", vm)
 		}
-		if !running {
-			break
+		if err != nil || !running || stopped {
+			return found, running, err
 		}
 		if runPID <= 0 { // a VM no supervisor of ours holds: stop it through tart
-			_, _ = t.run("stop", "--timeout", "0", vm)
+			_, _ = boundedHostCommand(tryTime(until), t.bin, "stop", "--timeout", "0", vm)
+		} else { // the kill takes a moment to show
+			time.Sleep(100 * time.Millisecond)
 		}
 	}
-	return true
 }
 
 // pulledOS reads a pulled OCI image's OS from Tart's cache, which tart get
@@ -332,7 +368,22 @@ func (t tartCLI) BootKept(vm string, isolated bool, log io.Writer) (*exec.Cmd, i
 	return t.boot(vm, isolated, log, keptDeadman)
 }
 
-func (t tartCLI) PowerOff(vm string, runPID int) { t.powerOff(vm, runPID) }
+func (t tartCLI) PowerOff(vm string, runPID int, until time.Time) error {
+	for {
+		_, running, err := t.powerOff(vm, runPID, until)
+		switch {
+		case err == nil && !running:
+			return nil
+		case err == nil:
+			err = fmt.Errorf("tart VM %s still runs", vm)
+		}
+		if !time.Now().Before(until) {
+			return err
+		}
+		runPID = 0
+		time.Sleep(200 * time.Millisecond)
+	}
+}
 
 // KeepsRoot: the whole VM disk stays.
 func (tartCLI) KeepsRoot() bool { return true }

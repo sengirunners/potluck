@@ -1,6 +1,7 @@
 package vmhost
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path"
@@ -18,8 +19,9 @@ import (
 //     only thing that ever deletes it). Under gVisor /tmp is one too
 //     (ociDiskTmp).
 //
-// Destroy deletes them once the container is gone, and the sweep deletes
-// those of any box it does not keep, so one that outlived a failed Destroy or
+// Destroy deletes them once the container is gone, and fails while one is left,
+// so the box holds its slot until they are gone (ending.go). The sweep deletes
+// those of any box it does not keep, so one that outlived a box given up or
 // a container removed some other way goes too. The name is the proof: a box
 // name starts with its state directory's prefix, and no other volume of this
 // driver's ends in -home or -anon<N> (a layer volume is <prefix>v<hex>, a cow
@@ -51,7 +53,7 @@ func ociBoxOfVolume(vol string) (string, bool) {
 
 // volumeNames lists the CLI's volumes.
 func (o ociCLI) volumeNames() ([]string, error) {
-	out, err := o.run("volume", "ls", "-q")
+	out, err := o.ask("volume", "ls", "-q")
 	if err != nil {
 		return nil, err
 	}
@@ -79,11 +81,11 @@ func (o ociCLI) boxVolumes() (map[string][]string, error) {
 // CLI refuses a volume a container uses. A volume the CLI says it cannot
 // delete counts as deleted only when its list no longer has it.
 func (o ociCLI) rmVolumes(vols ...string) error {
-	var failed []string
-	var last error
+	failed := map[string]error{}
+	var first error
 	for _, v := range vols {
-		if _, err := o.run("volume", "rm", v); err != nil {
-			failed, last = append(failed, v), err
+		if _, err := o.ask("volume", "rm", v); err != nil {
+			failed[v], first = err, cmp.Or(first, err)
 		}
 	}
 	if len(failed) == 0 {
@@ -91,42 +93,35 @@ func (o ociCLI) rmVolumes(vols ...string) error {
 	}
 	names, err := o.volumeNames()
 	if err != nil {
-		return last
+		return first
 	}
-	have := map[string]bool{}
 	for _, n := range names {
-		have[n] = true
-	}
-	for _, v := range failed {
-		if have[v] {
-			return last
+		if err := failed[n]; err != nil {
+			return err
 		}
 	}
 	return nil // gone all the same (deleted by another sweep, or never made)
 }
 
 // dropBoxVolumes deletes a box's own volumes (Destroy, once the container is
-// gone), unless a container still mounts one: the sweep retries what is left.
-func (o ociCLI) dropBoxVolumes(vm string) {
+// gone). nil: none is left.
+func (o ociCLI) dropBoxVolumes(vm string) error {
 	by, err := o.boxVolumes()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "potluck-driver-tart: volumes of", vm, "kept for the next sweep:", err)
-		return
+		return err
 	}
-	o.dropOwn(vm, by[vm])
+	return o.dropOwn(by[vm])
 }
 
-func (o ociCLI) dropOwn(vm string, vols []string) {
+// dropOwn deletes a box's volumes, unless a container still mounts one.
+func (o ociCLI) dropOwn(vols []string) error {
 	if len(vols) == 0 {
-		return
+		return nil
 	}
 	if o.inUse(vols...) {
-		fmt.Fprintln(os.Stderr, "potluck-driver-tart: volumes of", vm, "are still in use; kept for the next sweep")
-		return
+		return fmt.Errorf("a container still uses a volume of the box (%s), or %s did not say", strings.Join(vols, ", "), o.bin)
 	}
-	if err := o.rmVolumes(vols...); err != nil {
-		fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
-	}
+	return o.rmVolumes(vols...)
 }
 
 // SweepLeaks deletes what boxes keep does not name left behind on the CLI:
@@ -148,7 +143,9 @@ func (o ociCLI) SweepLeaks(keep func(vm string) bool) {
 	sort.Strings(vms)
 	for _, vm := range vms {
 		if !keep(vm) {
-			o.dropOwn(vm, by[vm])
+			if err := o.dropOwn(by[vm]); err != nil {
+				fmt.Fprintln(os.Stderr, "potluck-driver-tart: volumes of", vm, "kept for the next sweep:", err)
+			}
 		}
 	}
 }

@@ -333,6 +333,16 @@ func TestLendDialsIgnored(t *testing.T) {
 // A size whose boxes are not counted is named in the note, and host status
 // gets a line with why; a counted size of the same name (a pool's, beside a
 // machine-level one) does not take the other's error (zm-crjtz).
+func TestBuildSaysWhichEndedJobsHoldASlot(t *testing.T) {
+	j := vmhost.Job{Handle: "box:t/x", State: "ready", Stuck: "why, and what to do"}
+	if st := Build(Facts{Stuck: []vmhost.Job{j}}); !slices.Equal(st.Stuck, []string{"box:t/x: why, and what to do"}) {
+		t.Errorf("host status: %q", st.Stuck)
+	}
+	if v := BuildJobs(JobFacts{Jobs: []vmhost.Job{j}}); v.Jobs[0].Ended != "not gone yet: it still holds its slot (host status says why)" {
+		t.Errorf("host jobs: %q", v.Jobs[0].Ended)
+	}
+}
+
 func TestNotCountedSaysWhy(t *testing.T) {
 	erred := box("c4m16", "", "macos", 4, 1, nil, nil)
 	erred.Describe, erred.Error = nil, "image tahoe is not pulled here: run potluck host"

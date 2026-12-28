@@ -54,6 +54,9 @@ type Job struct {
 	State string `json:"state"`
 	Why   string `json:"why,omitempty"`
 	Exit  *int   `json:"exit,omitempty"`
+	// Stuck is why a job that has ended or is being stopped holds its slot
+	// still, and what to do about it: its VM or its disk is not gone yet.
+	Stuck string `json:"stuck,omitempty"`
 }
 
 // Running is whether the job holds its cores now.
@@ -62,6 +65,7 @@ func (j Job) Running() bool { return j.End.IsZero() && j.State != stStopped && j
 // job is r as the list shows it, up to now while it has no End. A record
 // that is going (removed) while still starting never started.
 func (r record) job(now time.Time, going bool) Job {
+	r.Ending = r.Ending && !going
 	cpu, _ := strconv.Atoi(r.Config["cpu"])
 	mem, _ := strconv.Atoi(r.Config["memory"])
 	j := Job{Handle: r.Handle, Binding: r.Target, Kind: r.Kind, Size: r.Config["size"], CPU: cpu, MemoryMB: mem,
@@ -72,7 +76,15 @@ func (r record) job(now time.Time, going bool) Job {
 	if r.End.IsZero() {
 		j.End = time.Time{}
 	}
-	if r.State == stFailed || going && r.live() {
+	if r.Ending && r.EndWhy != "" {
+		j.Stuck = r.stuck()
+	}
+	if r.unsaid() { // its VM may still run; the time it was up ended with its end (ending.go)
+		j.End, j.Why, j.Exit = time.Time{}, "", nil
+		if !r.End.IsZero() {
+			now = r.End
+		}
+	} else if r.State == stFailed || going && r.live() {
 		j.State = stFailed
 		if j.End.IsZero() {
 			j.End = now.UTC()
@@ -86,6 +98,25 @@ func (r record) job(now time.Time, going bool) Job {
 		j.UpS = max(float64(r.upMs(end))/1000, 0)
 	}
 	return j
+}
+
+// stuck is a job's Stuck for an Ending record whose last try failed. One that
+// is being stopped likely still runs: giving it up by hand is offered only once
+// the tries have failed for movedFor.
+func (r record) stuck() string {
+	why := "it has ended but holds its slot, because it could not be deleted yet (" + r.EndWhy + "). The host keeps trying; fix the cause"
+	if r.State == stStopped {
+		why = "it is being stopped but is not off yet, so it holds its slot (" + r.EndWhy + "). The host keeps trying; fix the cause"
+		if time.Since(r.cutAt()) <= movedFor {
+			return why
+		}
+	}
+	gone := "potluck-driver-tart host gone "
+	if d := r.Config["state_dir"]; d != "" {
+		gone += "--state-dir " + d + " "
+	}
+	return why + ", or, " +
+		"once you know its VM does not run, free the slot with: " + gone + r.Handle
 }
 
 // didNotStart begins the reason a kept box's failed start leaves (fail).
@@ -179,7 +210,7 @@ func (s store) trimJobs(p string) {
 // sweep days later counts it up for none of that time. The sweep and Jobs
 // both end it here.
 func (s store) endNeverStarted(r *record) {
-	r.State, r.Why, r.End = stLost, "its supervisor never started", s.lastSeen(*r)
+	r.ends(stLost, s.lastSeen(*r), because("its supervisor never started"))
 }
 
 // gone: no process has pid (one of another user's still counts as there).
@@ -238,13 +269,14 @@ func recordJobs(dir string, now time.Time) ([]Job, error) {
 			case r.live() && r.Supervisor > 0 && gone(r.Supervisor):
 				// Its time up counts to the last its files show of it.
 				if r.Persist { // the sweep stops it, its disk kept (persist.go)
-					r.State, r.Why = stStopped, "its supervisor died"
+					r.State, r.cause = stStopped, because("its supervisor died")
 				} else {
-					r.State, r.Why, r.End = stLost, "its supervisor died", s.lastSeen(r)
+					r.State, r.cause, r.End = stLost, because("its supervisor died"), s.lastSeen(r)
 					at = r.End
 				}
 			case r.supervisorNeverStarted(r.bootTimeoutS(), now): // as the sweep ends it (driver.go)
 				s.endNeverStarted(&r)
+				r.Ending = false
 				at = r.End
 			}
 			out = append(out, r.job(at, false))
@@ -260,6 +292,12 @@ func recordJobs(dir string, now time.Time) ([]Job, error) {
 func RunningJobs(dir string, now time.Time) ([]Job, error) {
 	js, err := recordJobs(dir, now)
 	return slices.DeleteFunc(js, func(j Job) bool { return !j.Running() }), err
+}
+
+// StuckJobs is the jobs a state directory's records show with a Stuck.
+func StuckJobs(dir string, now time.Time) ([]Job, error) {
+	js, err := recordJobs(dir, now)
+	return slices.DeleteFunc(js, func(j Job) bool { return j.Stuck == "" }), err
 }
 
 // Jobs is every job a state directory has run, newest start first: its

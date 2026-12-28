@@ -26,6 +26,7 @@ func testAgentCollectionFailure(t *testing.T, m *machine, args []string) {
 		exit        int
 	}{
 		{"lost", "lost", false, 0},
+		{"reclaimed", "reclaimed", false, 0},
 		{"failed agent", "lost", false, 3},
 		{"explicit keep", "lost", true, 0},
 		{"recoverable", "ready", false, 0},
@@ -57,7 +58,7 @@ func testAgentCollectionFailure(t *testing.T, m *machine, args []string) {
 						} else {
 							parts := strings.Split(p, "/")
 							handle := "box:" + parts[len(parts)-3] + "/" + parts[len(parts)-1]
-							api.WriteJSON(w, 200, computeapi.RunTargetHandle{Handle: handle, State: tc.state})
+							api.WriteJSON(w, 200, computeapi.RunTargetHandle{Handle: handle, State: tc.state, WhyCode: "out_of_memory", LimitMB: 8192})
 						}
 						return
 					case handlePath + "/release":
@@ -91,20 +92,21 @@ func testAgentCollectionFailure(t *testing.T, m *machine, args []string) {
 			if code, _, ok := ExitCode(err); !ok || code != max(1, tc.exit) || r.Exit == nil || *r.Exit != tc.exit || r.ErrorCode != api.CodeConflict {
 				t.Fatalf("code=%d err=%v result=%+v", code, err, r)
 			}
-			release := tc.state == "lost" && !tc.keep
-			if probes != 1 || r.Kept == release || r.Released != release || (releases == 1) != release || releases > 1 {
+			lost := tc.state == "lost" || tc.state == "reclaimed"
+			release := lost && !tc.keep
+			if probes < 1 || lost && probes != 1 || r.Kept == release || r.Released != release || (releases == 1) != release || releases > 1 {
 				t.Fatalf("probes=%d releases=%d: %+v %s", probes, releases, r, stderr.String())
 			}
-			if tc.state == "lost" {
-				if r.State != "lost" {
-					t.Fatalf("state: %s", r.State)
+			if lost {
+				if r.State != "lost" || r.Lost == nil || r.Lost.State != tc.state || r.Lost.Code != "out_of_memory" || r.Lost.LimitMB != 8192 {
+					t.Fatalf("state %s, lost %+v", r.State, r.Lost)
 				}
 				for _, hint := range []string{"sandbox exec", "sandbox cp", "sandbox extend", "work is not lost"} {
 					if strings.Contains(r.Error+stderr.String(), hint) {
 						t.Fatalf("suggested %s for lost box", hint)
 					}
 				}
-			} else if r.State == "lost" || !strings.Contains(r.Error, "example sandbox cp ") {
+			} else if r.State == "lost" || r.Lost != nil || !strings.Contains(r.Error, "example sandbox cp ") {
 				t.Fatalf("potentially recoverable work: %+v", r)
 			}
 		})

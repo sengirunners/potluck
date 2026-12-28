@@ -60,6 +60,7 @@ func supervise(dir, id string) int {
 	cfg, err := parseConfig(r.Config)
 	if err != nil {
 		fail(st, r, err)
+		st.gone(r) // it made no VM
 		return 1
 	}
 	cfg = cfg.jobNet(r.JIT, r.Net) // the box's network, from its acquire
@@ -74,6 +75,7 @@ func supervise(dir, id string) int {
 	logf, err := os.OpenFile(r.Log, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		fail(st, r, err)
+		st.gone(r)
 		return 1
 	}
 	defer logf.Close()
@@ -90,10 +92,14 @@ type sup struct {
 	name         string // the VM
 	log          io.Writer
 	runPID       int
+	made         bool           // it began to make or boot a VM
+	ended        bool           // the VM is where the record says: finish has nothing left to do
+	finishBy     time.Time      // when finish stops trying (its first call sets it)
 	held         io.WriteCloser // the deadman guard's stdin
 	jit          string         // a box's JIT runner config, held in memory only
 	adm          *held          // the host admission controller's lease, if it has one
 	host         *ociHostLease  // one admitted, finite host budget for a standalone OCI VM
+	exited       chan struct{}  // closed once the boot process is reaped
 	stop         func()         // ends the lease's keepAlive
 	starts       int            // the record's Starts this supervisor serves (persist.go): a later start's is another's
 	lastBeat     time.Time      // when beat last marked this supervisor alive
@@ -111,26 +117,60 @@ func (s *sup) stillStarting() bool {
 	return err == nil && r.State == stStarting && r.Starts == s.starts
 }
 
-// finish ends the VM as the record says: a stopped persistent box is powered
-// off and kept (persist.go), any other deleted. A box another start took
-// over is left to that start's supervisor.
-func (s *sup) finish() {
-	r, err := s.st.load(s.id)
-	if err == nil && r.Persist && r.Starts != s.starts {
-		return
+// finish ends the VM as the record says (a stopped persistent box is powered
+// off and kept, persist.go; any other deleted), deletes its build volumes and
+// records it gone, trying for finishFor while the runtime fails (the sweep
+// tries on after that). The admission lease is renewed meanwhile: the room is
+// still in use. A box another start took over is left to that start's
+// supervisor. wants reads the box's shelf wants first (shelf_queue.go).
+func (s *sup) finish(wants bool) {
+	pid, pause := s.runPID, 500*time.Millisecond
+	if s.finishBy.IsZero() {
+		s.finishBy = time.Now().Add(finishFor)
 	}
-	if err == nil { // while the box still runs (shelf_queue.go)
-		collectShelfWants(s.cfg, s.vm, r, s.log, shelfWantsEndFor)
+	for !s.ended {
+		r, err := s.st.load(s.id)
+		if err != nil { // the record is gone: its VM still goes
+			r = record{ID: s.id, VM: s.name, Starts: s.starts}
+		}
+		if r.Persist && r.Starts != s.starts {
+			s.ended = true
+			return
+		}
+		if wants && err == nil && s.made {
+			wants = false
+			collectShelfWants(s.cfg, s.vm, r, s.log, shelfWantsEndFor)
+		}
+		var derr error
+		if s.made {
+			derr = r.endVM(s.vm, pid, time.Now().Add(destroyFor))
+		}
+		if derr == nil || err == nil && !r.up() { // or given up by hand (goneCmd)
+			s.dropBuilds(r)
+			if s.ended = err != nil || s.st.gone(r); s.ended {
+				return
+			}
+		} else {
+			fmt.Fprintln(s.log, "potluck-driver-tart: the VM is not gone yet:", derr)
+			if err == nil {
+				s.st.notGone(r, derr)
+			}
+		}
+		if _, err := os.Stat(s.st.dir); err != nil || time.Now().After(s.finishBy) {
+			return
+		}
+		select {
+		case <-s.exited: // reaped: the number may be another's by now
+			pid = 0
+		default:
+		}
+		time.Sleep(pause)
+		pause = min(2*pause, 10*time.Second)
 	}
-	if k, ok := s.vm.(keeper); ok && err == nil && r.Persist && r.State == stStopped {
-		k.PowerOff(s.name, s.runPID)
-		return
-	}
-	s.vm.Destroy(s.name, s.runPID)
 }
 
 // stopKept stops a live persistent box, keeping its disk (finish powers it off).
-func (s *sup) stopKept(why string) {
+func (s *sup) stopKept(why cause) {
 	_, _ = s.st.update(s.id, func(r *record) error {
 		if r.live() && r.Starts == s.starts {
 			stopped(r, why)
@@ -140,13 +180,14 @@ func (s *sup) stopKept(why string) {
 }
 
 func (s *sup) run(r record) int {
-	defer func() { s.finish(); s.dropBuilds(r); s.releaseRoom(); s.finished(); s.measureVolumes(r) }()
+	defer func() { s.finish(true); s.releaseRoom(); s.finished(); s.measureVolumes(r) }()
 	if r.Warm { // warm.go: a warm box asks for room when it is taken
 	} else if err := s.takeRoom(r); err != nil {
 		fail(s.st, r, err)
 		return 1
 	}
 	bootBy := time.Now().Add(time.Duration(s.cfg.BootTimeout) * time.Second)
+	s.made = true
 	if s.startsRunner(r) {
 		s.runnerFetch = prefetchRunner(s.st.dir, r.OS)
 	}
@@ -185,6 +226,9 @@ func (s *sup) run(r record) int {
 	if !s.phase(r, "booting") {
 		return 1
 	}
+	if !s.stillStarting() { // released while cloning: its VM never boots
+		return 0
+	}
 	boot := s.vm.Boot
 	if keep {
 		boot = k.BootKept
@@ -198,6 +242,7 @@ func (s *sup) run(r record) int {
 	s.holdAwake()
 	s.held = held // never closed: it closes when this process exits, after the deferred destroy
 	exited := make(chan struct{})
+	s.exited = exited
 	go func() { _ = booted.Wait(); close(exited) }()
 	if _, err := s.st.update(s.id, func(r *record) error { r.RunPID = s.runPID; return nil }); err != nil {
 		return 1
@@ -324,11 +369,12 @@ func (s *sup) watch(done <-chan int, exited <-chan struct{}) int {
 				}
 			}
 			if s.vmAlive(exited) {
-				s.end(stEnded, &code, "")
+				s.end(stEnded, &code, cause{})
 			} else {
-				why := "the VM stopped under the run"
-				if w, named := boxEnd(s.vm, s.name); named { // before finish destroys it
-					why += ": " + w
+				why := because("the VM stopped under the run")
+				if end, named := boxEnd(s.vm, s.name); named { // before finish destroys it
+					end.Why = why.Why + ": " + end.Why
+					why = end
 				}
 				s.end(stLost, nil, why)
 			}
@@ -337,13 +383,13 @@ func (s *sup) watch(done <-chan int, exited <-chan struct{}) int {
 			why, named := boxEnd(s.vm, s.name) // before finish destroys it
 			if s.persistent() {                // the guest shut itself down (or was killed): its disk is kept
 				if !named {
-					why = "the box shut itself down"
+					why = because("the box shut itself down")
 				}
 				s.stopKept(why)
 				return 0
 			}
 			if !named {
-				why = "the VM stopped"
+				why = because("the VM stopped")
 			}
 			s.end(stLost, nil, why)
 			return 0
@@ -356,42 +402,40 @@ func (s *sup) watch(done <-chan int, exited <-chan struct{}) int {
 		}
 		if time.Now().After(r.Deadline) && r.Persist { // a persistent box's lease ends in a stop
 			guestSync(s.vm, r.VM)
-			s.stopKept("")
+			s.stopKept(cause{})
 			return 0
 		}
 		if time.Now().After(r.Deadline) {
-			collectShelfWants(s.cfg, s.vm, r, s.log, shelfWantsEndFor) // before the box goes (shelf_queue.go)
-			s.vm.Destroy(r.VM, s.runPID)
 			var exit *int // a box never has one
 			if done != nil {
 				code := 124
 				exit = &code
 			}
-			s.end(stExpired, exit, "")
+			s.end(stExpired, exit, cause{})
 			return 0
 		}
 		if err := s.adm.gone(); err != nil {
 			if r.Persist {
-				s.stopKept("reclaimed: " + err.Error())
+				s.stopKept(because("reclaimed: " + err.Error()))
 				return 0
 			}
-			s.vm.Destroy(r.VM, s.runPID)
-			s.end(stReclaimed, nil, err.Error())
+			s.end(stReclaimed, nil, because(err.Error()))
+			s.finish(false)
 			return 0
 		}
 		if r.writesVolumes() && time.Since(lastQuota) >= s.cfg.volCheckEvery() { // volume.go
 			lastQuota = time.Now()
 			if why := s.quotaCheck(); why != "" {
-				s.vm.Destroy(r.VM, s.runPID)
-				s.end(stReclaimed, nil, why)
+				s.end(stReclaimed, nil, cause{Why: why, WhyCode: protocol.EndVolumeQuota})
+				s.finish(false)
 				return 0
 			}
 		}
 		if time.Since(lastPolicy) >= time.Second {
 			lastPolicy = time.Now()
 			if s.endedByCancel(r) { // progress.go
-				s.vm.Destroy(r.VM, s.runPID)
-				s.end(stFailed, nil, errAcquireCancelled.Error())
+				s.end(stFailed, nil, because(errAcquireCancelled.Error()))
+				s.finish(false)
 				return 0
 			}
 			if s.hostTick(r) { // drain.go: the override and the policy
@@ -422,28 +466,26 @@ func (s *sup) vmAlive(exited <-chan struct{}) bool {
 	}
 }
 
-// end records a live run's end; a release that got there first wins. Its
-// build volumes go at once (volume_seal.go), not only after finish, so an
-// acquire that sees the end never finds them still there; one a container
-// still references is left to finish's dropBuilds.
-func (s *sup) end(state string, exit *int, why string) {
-	r, err := s.st.update(s.id, func(r *record) error {
+// end records a live run's end, before its VM is deleted, so a slow delete
+// never counts as time up; a release that got there first wins. No caller
+// sees the end until finish, which every end is followed by, has deleted the
+// VM and its build volumes (ending.go).
+func (s *sup) end(state string, exit *int, why cause) {
+	_, _ = s.st.update(s.id, func(r *record) error {
 		if r.live() {
-			r.State, r.Exit, r.Why, r.End = state, exit, why, time.Now().UTC()
+			r.ends(state, time.Now().UTC(), why)
+			r.Exit = exit
 		}
 		return nil
 	})
-	if err == nil {
-		s.dropBuilds(r)
-	}
 }
 
 // failStarted is fail for a start whose VM booted: when the VM ended under
 // the start, its layer's words of why (boxEnd: out of memory, a signal) lead
 // the failure and its report, not only what the guest command answered.
 func (s *sup) failStarted(r record, err error) {
-	if why, named := boxEnd(s.vm, s.name); named {
-		err = fmt.Errorf("%s: %w", why, err)
+	if end, named := boxEnd(s.vm, s.name); named {
+		err = fmt.Errorf("%s: %w", end.Why, err)
 	}
 	fail(s.st, r, err)
 }
@@ -464,9 +506,9 @@ func fail(st store, r record, err error) {
 		switch {
 		case o.State != stStarting || o.Starts != r.Starts:
 		case o.Persist && o.Starts > 0: // a start that failed: the box stays stopped, its disk kept
-			stopped(o, "the box did not start: "+why)
+			stopped(o, because("the box did not start: "+why))
 		default:
-			o.State, o.Why, o.End = stFailed, why, time.Now().UTC()
+			o.ends(stFailed, time.Now().UTC(), because(why))
 			if nr := (noRoom{}); errors.As(err, &nr) {
 				o.NoRoom = &protocol.Busy{Reason: protocol.ReasonNoRoom, RetryS: nr.retry, Why: nr.reason}
 			}
@@ -639,13 +681,19 @@ func (s *sup) takeRoom(r record) error {
 	return nil
 }
 
-// releaseRoom gives the room back, whatever ended the VM.
+// releaseRoom gives the room back once the VM is gone, whatever ended it. A
+// VM this supervisor could not end keeps its room until the lease, no longer
+// renewed, runs out: a runtime that never answers does not hold it for ever.
 func (s *sup) releaseRoom() {
 	if s.adm == nil {
 		return
 	}
 	s.stop()
 	<-s.adm.done
+	if !s.ended {
+		fmt.Fprintln(s.log, "potluck-driver-tart: not releasing admission: the VM is not known to be gone")
+		return
+	}
 	if s.host != nil && s.host.parent != nil && !s.host.parent.empty() {
 		fmt.Fprintln(s.log, "not releasing admission: owned host parent is still populated or unreadable")
 		return

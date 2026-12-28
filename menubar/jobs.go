@@ -281,6 +281,9 @@ func ended(j vmhost.Job) string {
 		}
 		return s + ": " + j.Why
 	}
+	if j.Stuck != "" {
+		return "not gone yet: it still holds its slot (host status says why)"
+	}
 	switch j.State {
 	case "running", "ready", "starting":
 		if j.Running() {

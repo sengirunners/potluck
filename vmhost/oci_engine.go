@@ -49,46 +49,32 @@ func inspectDockerRuntime(bin, runtime string) (dockerIdentity, error) {
 	return inspectPinnedDockerRuntime(bin, runtime, "")
 }
 func inspectPinnedDockerRuntime(bin, runtime, endpoint string) (dockerIdentity, error) {
+	return inspectDockerRuntimeWithin(engineCheckWait, bin, runtime, endpoint)
+}
+
+// inspectDockerRuntimeWithin gives the engine's info, and the runtime's
+// --version, wait each.
+func inspectDockerRuntimeWithin(wait time.Duration, bin, runtime, endpoint string) (dockerIdentity, error) {
 	var id dockerIdentity
 	if !OCIEngineVerificationSupported(bin) {
 		return id, fmt.Errorf("live OCI runtime verification requires Docker")
 	}
-	if endpoint == "" {
-		endpoint = os.Getenv("DOCKER_HOST")
-	}
-	if endpoint == "" {
-		out, err := boundedHostCommand(2*time.Second, bin, "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}")
-		if err != nil {
-			return id, fmt.Errorf("resolve selected Docker context: %w", err)
-		}
-		if err := json.Unmarshal(out, &endpoint); err != nil {
-			return id, fmt.Errorf("unverifiable Docker context endpoint: %w", err)
-		}
-	}
-	u, err := url.Parse(endpoint)
-	if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) || u.RawQuery != "" || u.Fragment != "" {
-		return id, fmt.Errorf("Docker endpoint must be a verified local Unix engine, got %q", endpoint)
+	endpoint, socket, err := dockerEndpoint(bin, endpoint)
+	if err != nil {
+		return id, err
 	}
 	var owner dockerEngineOwner
-	tr := &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-		c, err := (&net.Dialer{}).DialContext(ctx, "unix", u.Path)
-		if err != nil {
-			return nil, err
-		}
-		owner, err = verifyDockerPeer(c)
-		if err != nil {
-			_ = c.Close()
-			return nil, err
-		}
-		return c, nil
-	}}
-	defer tr.CloseIdleConnections()
-	client := &http.Client{Transport: tr, Timeout: engineCheckWait, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := dockerClient(func(ctx context.Context) (c net.Conn, err error) {
+		c, owner, err = dialDocker(ctx, socket)
+		return c, err
+	})
+	client.Timeout = wait
+	defer client.CloseIdleConnections()
 	resp, err := client.Get("http://docker/info")
 	if err != nil {
 		var slow interface{ Timeout() bool }
 		if errors.As(err, &slow) && slow.Timeout() {
-			return id, fmt.Errorf("verify local Docker engine: timed out after %v: %w", engineCheckWait, err)
+			return id, fmt.Errorf("verify local Docker engine: timed out after %v: %w", wait.Round(time.Second), err)
 		}
 		return id, fmt.Errorf("verify local Docker engine: %w", err)
 	}
@@ -131,7 +117,7 @@ func inspectPinnedDockerRuntime(bin, runtime, endpoint string) (dockerIdentity, 
 	if !filepath.IsAbs(executable) {
 		return id, fmt.Errorf("live Docker runtime registration omits an absolute executable/type or its options; this engine cannot establish native runtime identity")
 	}
-	version, err := boundedHostCommand(engineCheckWait, executable, "--version")
+	version, err := boundedHostCommand(wait, executable, "--version")
 	if err != nil {
 		return id, fmt.Errorf("verify active runtime executable: %w", err)
 	}
@@ -150,6 +136,64 @@ func inspectPinnedDockerRuntime(bin, runtime, endpoint string) (dockerIdentity, 
 		return id, fmt.Errorf("Kata requires exposed live shim options and Docker systemd cgroup v2")
 	}
 	return id, nil
+}
+
+// dockerEndpoint is the engine at endpoint, or when that is empty the one bin
+// selects here, and its socket: only a local Unix one is taken.
+func dockerEndpoint(bin, endpoint string) (_, socket string, err error) {
+	if endpoint == "" {
+		endpoint = os.Getenv("DOCKER_HOST")
+	}
+	if endpoint == "" {
+		out, err := boundedHostCommand(2*time.Second, bin, "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}")
+		if err != nil {
+			return "", "", fmt.Errorf("resolve selected Docker context: %w", err)
+		}
+		if err := json.Unmarshal(out, &endpoint); err != nil {
+			return "", "", fmt.Errorf("unverifiable Docker context endpoint: %w", err)
+		}
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil || u.Scheme != "unix" || u.Host != "" || !filepath.IsAbs(u.Path) || u.RawQuery != "" || u.Fragment != "" {
+		return "", "", fmt.Errorf("Docker endpoint must be a verified local Unix engine, got %q", endpoint)
+	}
+	return endpoint, u.Path, nil
+}
+
+// dialDocker connects to an engine's socket and checks whose it is.
+func dialDocker(ctx context.Context, socket string) (net.Conn, dockerEngineOwner, error) {
+	c, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, dockerEngineOwner{}, err
+	}
+	owner, err := verifyDockerPeer(c)
+	if err != nil {
+		_ = c.Close()
+		return nil, owner, err
+	}
+	return c, owner, nil
+}
+
+func dockerClient(dial func(context.Context) (net.Conn, error)) *http.Client {
+	tr := &http.Transport{MaxIdleConnsPerHost: 4, // each new connection costs an ownership read
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) { return dial(ctx) }}
+	return &http.Client{Transport: tr, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+// DockerClient speaks the API of the engine cli selects here, at
+// http://docker/, to a reader outside the driver. Each new connection finds
+// the engine and checks its socket's owner as the driver does, so the client
+// may be made before the engine is up. A request's context bounds it; the
+// client has no limit of its own.
+func DockerClient(cli string) *http.Client {
+	return dockerClient(func(ctx context.Context) (net.Conn, error) {
+		_, socket, err := dockerEndpoint(cli, "")
+		if err != nil {
+			return nil, err
+		}
+		c, _, err := dialDocker(ctx, socket)
+		return c, err
+	})
 }
 
 // Pinned operations ignore later context/config selection changes.
@@ -193,7 +237,7 @@ func (r record) bindLayer(vm vmLayer) vmLayer {
 	return vm
 }
 func (o ociCLI) verifyEngine() (dockerIdentity, error) {
-	id, err := inspectPinnedDockerRuntime(o.bin, o.runtime, o.engineHost)
+	id, err := inspectDockerRuntimeWithin(o.wait(), o.bin, o.runtime, o.engineHost)
 	if err != nil {
 		return id, err
 	}

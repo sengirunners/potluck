@@ -274,13 +274,13 @@ test("a page may not take a reserved slug or a hand-written file's name", (t) =>
 test("a post's author names a person in the byline, the feed and the JSON-LD; without one it is Sengi", (t) => {
   const dir = emptyDir(t);
   const text = readFileSync(join(FIXTURES, `${SLUG}.md`), "utf8");
-  writeFileSync(join(dir, `${SLUG}.md`), text.replace("updated: 2026-11-15", "updated: 2026-11-15\nauthor: \"Jackson Cantrell\""));
+  writeFileSync(join(dir, `${SLUG}.md`), text.replace("updated: 2026-11-15", "updated: 2026-11-15\nauthor: \"Ada Example\""));
   writeFileSync(join(dir, "other-post.md"), text.replace(`slug: ${SLUG}`, "slug: other-post"));
   const { files } = build({ contentDir: dir, pagesDir: emptyDir(t) });
   const page = files.get(`blog/${SLUG}.html`);
-  assert.match(page, / · by Jackson Cantrell<\/p>/);
-  assert.deepEqual(graphOf(page)[0].author, { "@type": "Person", name: "Jackson Cantrell" });
-  assert.match(files.get("feed.xml"), /<id>https:\/\/potluck\.sh\/blog\/run-a-coding-agent-in-a-sandbox<\/id>[\s\S]*?<author><name>Jackson Cantrell<\/name><\/author>/);
+  assert.match(page, / · by Ada Example<\/p>/);
+  assert.deepEqual(graphOf(page)[0].author, { "@type": "Person", name: "Ada Example" });
+  assert.match(files.get("feed.xml"), /<id>https:\/\/potluck\.sh\/blog\/run-a-coding-agent-in-a-sandbox<\/id>[\s\S]*?<author><name>Ada Example<\/name><\/author>/);
   const other = files.get("blog/other-post.html");
   assert.match(other, / · by <a href="https:\/\/sengi\.run">Sengi<\/a><\/p>/);
   assert.deepEqual(graphOf(other)[0].author, { "@id": "https://sengi.run/#organization" });

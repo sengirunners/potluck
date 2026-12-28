@@ -19,6 +19,9 @@ running it with `--push`. A pull request that fixes a security flaw also adds a 
 | `docs/protocol.md` | the driver protocol (potluck/1; the old names it still reads: "Names") |
 | `protocol/` | its wire types |
 | `vmhost/` | VM host layer: Tart, Incus, OCI (Kata, gVisor), cloud-hypervisor; supervisor, leases, admission |
+| `admissionapi/` | the lease contract with a host's admission controller: wire types, paths, status meanings; its client is `vmhost/admission.go` (`docs/hosts.md`, "Admission controllers") |
+| `admitd/` | an admission controller for a Linux host, which `potluck admission` (`cli/admission.go`) runs: its config (TOML, no policy default), the pure decision core (`core.go`), the lease file and its format (`Store`, `state.go`), the boxes that are Docker containers (`DockerUsage`, `usage_docker.go`), the controller that joins them (`controller.go`), its HTTP calls, the tenants' among them (`server.go`), and the scenario player (`simulate.go`); `docs/admission-controller.md` |
+| `hostguard/` | how busy a Linux host really is (memory, CPU, CPU pressure, iowait, one interface's receive rate) and an open/closed decision per configured guard, with hysteresis; `admitd/` decides with it. No threshold has a default; a reading that is missing is never open. `hostmem/` is the lender's memory view for the menu bar |
 | `vmhost/cloudhv*.go`, `vmhost/cloudhvguest/`, `cmd/potluck-guest` | the cloud-hypervisor layer (`docs/cloudhv.md`): VMs that nap when idle; its guest agent and their protocol |
 | `boxproc/` | host side of a box's background processes and PTYs |
 | `vmhost/shelfhelper/` | `potluck-deps`, the in-box helper for the package shelf (`docs/shelf.md`), embedded as `shelfhelper.Script` |

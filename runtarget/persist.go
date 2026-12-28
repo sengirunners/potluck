@@ -94,7 +94,7 @@ func (s *Service) stop(r *http.Request) (any, error) {
 		Spend     *computeapi.RunTargetSpend `json:"spend"`
 	}
 	if err := s.call(context.WithoutCancel(ctx), b, verbStop, rw.Handle, nil, &ans); err != nil {
-		return nil, err
+		return nil, s.notGone(ctx, pid, b, db, rw.Handle, err)
 	}
 	if !ans.Stopped {
 		return nil, api.Errorf(api.CodeInternal, "potluck-driver-%s did not stop %s", b.Driver, rw.Handle)

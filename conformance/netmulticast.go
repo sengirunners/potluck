@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -54,6 +55,9 @@ func (r *run) multicast(in func(...string) (int, error)) {
 	case code == exitNoTools:
 		r.skip(check, "the guest has no nc")
 		return
+	case r.noNetwork(code):
+		r.skip(check, "the box could not send: its driver gives it no network (capability "+noNetCap+")")
+		return
 	case code == exitUsage:
 		err = errors.New("the committed probe predates the multicast check: commit --print-probe again")
 	case code != 0:
@@ -62,6 +66,16 @@ func (r *run) multicast(in func(...string) (int, error)) {
 		err = fmt.Errorf("a datagram the %s sent to %s reached a program on this machine that joined the group", r.kind, to)
 	}
 	r.add(check, err)
+}
+
+// noNetCap is a driver's capability that its boxes have no network at all.
+const noNetCap = "net:none"
+
+// noNetwork says whether the probe's exit code is what a box with no network
+// gives: its send failed, and the driver says it has none. A box said to have
+// none that does send is judged like any other.
+func (r *run) noNetwork(code int) bool {
+	return code == exitNoNetwork && r.desc.Capabilities != nil && slices.Contains(*r.desc.Capabilities, noNetCap)
 }
 
 // mcastJoin is a multicast group joined on every interface that takes it, all on

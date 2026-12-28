@@ -15,14 +15,24 @@ import (
 // never a pass), interrupted (Ctrl-C), failed (potluck
 // could not start it; Error says why).
 type jobResult struct {
-	boxLost        bool               // confirmed by status, even when timeout or interrupt keeps its own exit code
-	Handle         string             `json:"handle,omitempty"`
-	Target         string             `json:"target,omitempty"`
-	Commit         string             `json:"commit,omitempty"`
-	PID            string             `json:"pid,omitempty"`
-	State          string             `json:"state"`
-	Exit           *int               `json:"exit,omitempty"`
-	Error          string             `json:"error,omitempty"`
+	boxLost   bool // confirmed by status, even when timeout or interrupt keeps its own exit code
+	takenAway bool // someone else released the box while the job ran
+	unmade    bool // the acquire failed, and certainly made nothing
+	unread    bool // its exit could not be read, and nothing says its box ended: its work may be there
+	collected bool // that work was brought back already
+	// host serves the box and size is what it stated, for a rerun (agent-task).
+	host   string
+	size   computeapi.RunTargetSize
+	Handle string `json:"handle,omitempty"`
+	Target string `json:"target,omitempty"`
+	Commit string `json:"commit,omitempty"`
+	PID    string `json:"pid,omitempty"`
+	State  string `json:"state"`
+	Exit   *int   `json:"exit,omitempty"`
+	Error  string `json:"error,omitempty"`
+	// Lost is how the box ended, only with state lost and only when the
+	// handle's status confirmed it (lostbox.go).
+	Lost           *lostBox           `json:"lost,omitempty"`
 	ErrorCode      string             `json:"error_code,omitempty"`
 	SetupS         *float64           `json:"setup_s,omitempty"`
 	Phases         map[string]float64 `json:"phases"`
@@ -44,7 +54,7 @@ type jobResult struct {
 func (r jobResult) code() int {
 	switch {
 	case r.State == "lost" && r.Exit != nil && *r.Exit != 0:
-		// Collection failed after the command exited. Keep its failure code.
+		// The box went after the command exited. Keep its failure code.
 		return *r.Exit
 	case r.State == "exited" && r.Exit != nil:
 		return *r.Exit

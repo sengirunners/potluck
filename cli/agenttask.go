@@ -10,6 +10,7 @@ package cli
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -26,7 +27,6 @@ import (
 	"github.com/sengirunners/potluck/boxcp"
 	"github.com/sengirunners/potluck/boxpush"
 	"github.com/sengirunners/potluck/computeapi"
-	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/taskproxy"
 )
@@ -37,6 +37,10 @@ const (
 	agentTaskPromptMax = 1 << 20
 	agentTaskLast      = 20
 )
+
+// agentTaskGrace is the time kept after the agent's own for the box to stop
+// it and bundle its work.
+var agentTaskGrace = time.Minute
 
 // AgentTaskRefs is where a task's commits land in the checkout: one ref per
 // sandbox under it.
@@ -51,6 +55,12 @@ type agentTaskOptions struct {
 	model, effort, stdoutFile string
 	prompt                    []byte
 	proxy                     taskproxy.Options
+	retry                     retryPolicy
+	// credential, when set, reads the credential again each time it is
+	// needed, and secret is empty: with --within a task can hold for longer
+	// than one lasts.
+	credential func() (string, error)
+	src        *boxpush.Source // the commit, once resolved: every attempt starts from it
 }
 
 // agentTaskResult is --json's answer: run's, with the agent, the ref its
@@ -63,8 +73,17 @@ type agentTaskResult struct {
 	Commits    int      `json:"commits"`
 	Diagnostic string   `json:"diagnostic,omitempty"`
 	Last       []string `json:"last,omitempty"`
+	// Attempts are the task's runs, with --retry-lost or --grow-on-oom; the
+	// fields beside it are the last one's.
+	Attempts []taskAttempt `json:"attempts,omitempty"`
 	// Proxy records requested cooperative settings, not enforced network policy.
 	Proxy *taskproxy.Options `json:"cooperative_proxy,omitempty"`
+
+	// For a rerun's decision: the agent's own result was read from the box,
+	// the ref its commits are in although collecting them failed, and the file
+	// its stdout went to.
+	gotResult            bool
+	savedRef, stdoutPath string
 }
 
 func (a *app) agentTaskCmd() *cobra.Command {
@@ -76,7 +95,7 @@ func (a *app) agentTaskCmd() *cobra.Command {
 	)
 	def := agenttasks.Default()
 	cmd := &cobra.Command{
-		Use:   "agent-task [" + strings.Join(agenttasks.Names(), "|") + "] --prompt-file <file|-> [--secret-file <file>] [--on <machine-size>] [--image-digest sha256:<hex>] [--vm] [--database <recipe>] [--ref HEAD] [--dirty] [--timeout 1h] [--wait 0] [--keep]",
+		Use:   "agent-task [" + strings.Join(agenttasks.Names(), "|") + "] --prompt-file <file|-> [--secret-file <file>] [--on <machine-size>] [--image-digest sha256:<hex>] [--vm] [--database <recipe>] [--ref HEAD] [--dirty] [--timeout 1h] [--wait 0] [--keep] [--retry-lost N] [--grow-on-oom] [--within D]",
 		Short: "Run a coding agent once in a fresh sandbox on this checkout's commit; its commits come back as a local ref",
 		Long: `Places a sandbox from the agent template (network on; with --database, the
 project's database recipe image instead) as ` + a.cmd("run") + ` does,
@@ -93,6 +112,14 @@ sandbox ends at the end, also on Ctrl-C, an error or the timeout (exit
 With --wait, while every machine that fits has no room now, it waits for
 one as ` + a.cmd("run") + ` does, for up to that long (default 0: it fails at
 once); --timeout starts when the agent does, after the wait.
+
+With --retry-lost N the task runs again, up to N times, in a fresh sandbox
+of the same size when its sandbox was lost or taken back before the agent
+finished, holding 0, 10, 20, then 40 minutes first; with --grow-on-oom once
+more on the next larger size when a kill for memory was recorded. Each run
+starts from the same commit. --within, required by both, limits all of it.
+An agent with secrets of its own can act outside its sandbox: a rerun does
+that again (docs/agent-tasks.md, Running a task again).
 
 Codex requires --local-provider responses --model NAME and --image with a server for
 the Responses API on 127.0.0.1:11434/v1. It takes no login or secret flags.
@@ -122,6 +149,7 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			o.started = time.Now()
+			entered := clockNow()
 			o.adapter = def
 			if len(args) == 1 {
 				ad, ok := agenttasks.Lookup(args[0])
@@ -135,6 +163,9 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 				return err
 			}
 			if err = o.checkProvider(cmd, localProvider); err != nil {
+				return err
+			}
+			if err = o.checkRetry(cmd, entered); err != nil {
 				return err
 			}
 			if err = o.checkProxy(cmd); err != nil {
@@ -154,6 +185,12 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 			} else if o.secretName, o.secret, err = taskCredential(o.adapter, secretFile, secretName, envOf); err != nil {
 				return err
 			}
+			if o.budget != nil && o.secret != "" {
+				o.secret, o.credential = "", func() (string, error) {
+					_, v, err := taskCredential(o.adapter, secretFile, o.secretName, envOf)
+					return v, err
+				}
+			}
 			c, err := a.inPool(cmd.Context())
 			if err != nil {
 				return err
@@ -169,7 +206,11 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 			if err := o.requestDeps(cmd); err != nil {
 				return err
 			}
-			r, err := agentTask(cmd.Context(), c, o)
+			run := agentTask
+			if o.budget != nil {
+				run = agentTaskWithin
+			}
+			r, err := run(cmd.Context(), c, o)
 			code := r.code()
 			if err != nil && code == 0 {
 				code = 1
@@ -219,6 +260,7 @@ Agents: ` + strings.Join(agenttasks.Names(), ", ") + ` (default ` + def.Name + `
 	f.StringVar(&o.effort, "effort", "", "the agent's reasoning effort (default: the agent's own)")
 	f.StringVar(&o.stdoutFile, "stdout-file", "", "write the full stdout locally to a new file with mode 0600")
 	o.addProxyFlags(cmd)
+	o.retry.addFlags(f)
 	o.df.Add(f)
 	o.push.add(f)
 	databaseFlags(cmd, &o.database)
@@ -318,10 +360,18 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		res.jobResult = r
 		return res, err
 	}
-	b, err := o.source(ctx)
-	if err != nil {
-		res.jobResult, err = r.stopped(ctx, err)
-		return res, err
+	b := o.src
+	if b == nil {
+		if b, err = o.source(ctx); err != nil {
+			res.jobResult, err = r.stopped(ctx, err)
+			return res, err
+		}
+	}
+	if o.credential != nil { // one that is gone is found before a box is asked for
+		if _, err := o.credential(); err != nil {
+			res.jobResult = r
+			return res, err
+		}
 	}
 	capture, err := openTaskOutput(o.stdoutFile)
 	if err != nil {
@@ -335,6 +385,7 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 				capture.discard()
 				return
 			}
+			res.stdoutPath = capture.path
 			err = errors.Join(err, capture.close())
 		}()
 		o.out = io.MultiWriter(capture, o.out)
@@ -345,18 +396,18 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 	o.out = io.MultiWriter(o.out, tail)
 	stderr := &tailWriter{max: 4096}
 	o.errw = io.MultiWriter(o.errw, stderr)
-	o.finishGrace = time.Minute
+	o.finishGrace = agentTaskGrace
 	o.drain = o.finishGrace
 	if o.want.BoxSecrets {
 		o.roomNote = "the sandbox-scope secret grant is checked only once a sandbox is made, after this wait; without one the task fails then"
 	}
 
 	o.collect = func(ctx context.Context, bx acquiredBox, r jobResult, ferr error) (jobResult, bool, error) {
-		if *r.Exit == agenttasks.ExitNotStarted {
+		if r.Exit != nil && *r.Exit == agenttasks.ExitNotStarted {
 			return r, false, ferr
 		}
 		// Cancellation stops the agent, not the bounded attempt to save its work.
-		collectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		collectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobCollectFor)
 		defer cancel()
 		collectCtx, stop := o.untilAgain(collectCtx)
 		defer stop()
@@ -365,31 +416,38 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		if changes, err = bringBack(collectCtx, c, bx, b); err != nil {
 			// Only the handle's status can confirm loss. A failed copy may
 			// instead mean a temporary outage or a malformed bundle.
-			probe, cancel := context.WithTimeout(collectCtx, 2*time.Second)
-			h, statusErr := computeclient.RunTargetStatus(probe, c, bx.target, bx.id)
-			cancel()
+			res.gotResult = res.gotResult || changes.state != "" // an earlier try may have read it
+			res.savedRef = cmp.Or(changes.ref, res.savedRef)
+			if r.Exit == nil { // asked for once, and the box ends all the same
+				return r, false, ferr
+			}
 			sid := sandboxID(bx.handle)
-			if statusErr == nil && h.Handle == bx.handle && h.State == "lost" {
-				r.boxLost = true
-				if r.State == "exited" {
-					r.State = "lost"
-				}
-				why := ""
-				if h.Why != "" {
-					why = " (" + h.Why + ")"
-				}
-				return r, false, fmt.Errorf("%w; sandbox %s was lost%s before collection completed, its commits could not be recovered", err, sid, why)
+			if l := lostBoxOf(collectCtx, c, bx, lostBoxWait); l != nil {
+				return r.lostTo(l), false, fmt.Errorf("%w; sandbox %s was %s before collection completed, its commits could not be recovered", err, sid, l)
 			}
 			return r, true, fmt.Errorf("%w; keeping the sandbox until its lease ends. If available, try %s to copy its work, %s to end it or %s for more time", err,
 				o.p.cmd("sandbox cp "+sid+" :"+agentTaskDir(bx.key)+"/"+agenttasks.OutDir+" ./agent-task-out"), o.p.cmd("sandbox rm "+sid), o.p.cmd("sandbox extend "+sid+" --ttl 1h"))
 		}
 		res.Ref, res.Commits = changes.ref, changes.commits
+		if r.Exit == nil { // how the agent ended is not known: never a pass
+			res.gotResult, r.collected = true, true
+			switch {
+			case r.State == "interrupted":
+			case changes.state == "timeout":
+				r.State = "timeout"
+				ferr = fmt.Errorf("the agent ran past %s; its exit was not read, its work was collected", o.timeLimit())
+			case r.State == "timeout":
+				r.State = "lost"
+				ferr = errors.New("the agent finished, but its exit could not be read (lost, never a pass); its work was collected")
+			}
+			return r, false, ferr
+		}
 		if r.State == "interrupted" {
 			return r, false, ferr
 		}
 		r.State = changes.state
 		if r.State == "timeout" {
-			return r, false, fmt.Errorf("the agent ran past --timeout %v (exit 124); its work was collected", o.timeout)
+			return r, false, fmt.Errorf("the agent ran past %s (exit 124); its work was collected", o.timeLimit())
 		}
 		return r, false, nil
 	}
@@ -442,16 +500,25 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		if o.proxy.Profile != "" {
 			res.Proxy = &o.proxy
 		}
+		limit, err := o.commandTime()
+		if err != nil {
+			return "", err
+		}
 		fmt.Fprintf(o.errw, "%s: %s: starting %s\n", o.p.name(), sandboxID(bx.handle), o.adapter.About)
-		spawnArgv := append([]string{"sh", "-c", agenttasks.Entry, "potluck-agent-task", dir, pushed.Dir, b.Head, o.secretName, strconv.FormatFloat(o.timeout.Seconds(), 'f', -1, 64)}, taskArgv...)
-		name := o.secretName
+		spawnArgv := append([]string{"sh", "-c", agenttasks.Entry, "potluck-agent-task", dir, pushed.Dir, b.Head, o.secretName, strconv.FormatFloat(limit.Seconds(), 'f', -1, 64)}, taskArgv...)
+		name, secret := o.secretName, o.secret
+		if o.credential != nil { // read now: the wait for room may have been long
+			if secret, err = o.credential(); err != nil {
+				return "", err
+			}
+		}
 		if o.lease { // the pool puts the credential in the box: nothing is sent from here
 			if err := leaseAgentCredential(ctx, c, o.timing, bx, o.adapter, o.model); err != nil {
 				return "", err
 			}
 			name = ""
 		}
-		return spawnAgentTask(ctx, box, o.timing, spawnArgv, name, o.secret, int((o.timeout+o.finishGrace+time.Second-1)/time.Second), bx.key, func() { started = true })
+		return spawnAgentTask(ctx, box, o.timing, spawnArgv, name, secret, int((limit+o.finishGrace+time.Second-1)/time.Second), bx.key, func() { started = true })
 	})
 	res.Last = tail.lines(agentTaskLast)
 	res.Diagnostic = res.diagnostic(err, stderr.lines(agentTaskLast))

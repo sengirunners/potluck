@@ -372,3 +372,37 @@ func supervisorEnded(t *testing.T, pid int) {
 		}
 	}
 }
+
+// A builder whose delete was slow at its first release is sealed by the
+// repeat, though its supervisor deleted it in between.
+func TestRepeatedReleaseSealsWhatASlowDeleteLeft(t *testing.T) {
+	b := newSealBox(t)
+	h := acquireVol(t, b.m, volArgs("slow", "o", build("slow")))
+	if c, _ := sh(t, b.m, h, `echo whole > "$HOME/dep/f"`); c != 0 {
+		t.Fatal("write")
+	}
+	old := releaseFor
+	releaseFor = time.Second
+	t.Cleanup(func() { releaseFor = old })
+	fails := filepath.Join(b.m["state_dir"], fakeDeleteFails)
+	if err := os.WriteFile(fails, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { os.Remove(fails) })
+	seal := map[string]any{"seal": true}
+	if _, err := call(t, b.m, "release", h, seal); code(err) != "unavailable" {
+		t.Fatalf("release: %v, want unavailable", err)
+	}
+	os.Remove(fails)
+	for by := time.Now().Add(20 * time.Second); boxRecord(t, b.m, h).Ending; time.Sleep(50 * time.Millisecond) {
+		if time.Now().After(by) {
+			t.Fatal("the supervisor did not delete the box")
+		}
+	}
+	if _, err := call(t, b.m, "release", h, seal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := call(t, b.m, "acquire", "", volArgs("slow-ro", "o", sealedRO("slow"))); err != nil {
+		t.Errorf("the layer it built: %v", err)
+	}
+}

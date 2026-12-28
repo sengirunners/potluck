@@ -26,6 +26,18 @@ type ownedHostParent struct {
 	budget     hostBudget
 }
 
+// OwnedHostParent is whether a container's cgroup parent is one the driver
+// made for that box alone, and where it is under the cgroup root. Its limits
+// are the box's whole host budget, its memory a Kata VM's own.
+func OwnedHostParent(name string) (dir string, ok bool) {
+	hash, a := strings.CutPrefix(name, "potluck-")
+	hash, b := strings.CutSuffix(hash, ".slice")
+	if !a || !b || len(hash) != 64 || strings.Trim(hash, "0123456789abcdef") != "" {
+		return "", false
+	}
+	return "potluck.slice/" + name, true
+}
+
 func hostParentName(state, vm string, starts int) string {
 	sum := sha256.Sum256([]byte(state + "\x00" + vm + "\x00" + strconv.Itoa(starts)))
 	return fmt.Sprintf("potluck-%x.slice", sum)
@@ -58,7 +70,7 @@ func boundedHostCommandEnv(wait time.Duration, env []string, name string, args .
 	}
 	if ctx.Err() != nil {
 		// The kill below is ours; "signal: killed" would read as a crash.
-		return b, fmt.Errorf("%s: timed out after %v: %s", name, wait, strings.TrimSpace(string(b)))
+		return b, errors.New(strings.TrimSuffix(fmt.Sprintf("%s: timed out after %v: %s", name, wait.Round(time.Millisecond), strings.TrimSpace(string(b))), ": "))
 	}
 	if err != nil {
 		return b, fmt.Errorf("%s: %w: %s", name, err, strings.TrimSpace(string(b)))
@@ -123,13 +135,8 @@ func sudoRefusal(b []byte) string {
 }
 
 func makeHostParent(name string, budget hostBudget) (*ownedHostParent, error) {
-	if len(name) != len("potluck-")+64+len(".slice") || !strings.HasPrefix(name, "potluck-") || !strings.HasSuffix(name, ".slice") {
+	if _, ok := OwnedHostParent(name); !ok {
 		return nil, fmt.Errorf("invalid owned native parent")
-	}
-	for _, c := range strings.TrimSuffix(strings.TrimPrefix(name, "potluck-"), ".slice") {
-		if !strings.ContainsRune("0123456789abcdef", c) {
-			return nil, fmt.Errorf("invalid owned native parent")
-		}
 	}
 	if budget.CPU <= 0 || budget.MemoryMiB <= 0 {
 		return nil, fmt.Errorf("invalid native parent budget")
@@ -154,7 +161,7 @@ func makeHostParent(name string, budget hostBudget) (*ownedHostParent, error) {
 			break
 		}
 	}
-	_ = p.stop()
+	_ = p.stop(time.Now().Add(hostCleanupTimeout))
 	return nil, verifyErr
 }
 
@@ -190,12 +197,12 @@ func (p *ownedHostParent) empty() bool {
 	return err == nil && strings.Contains("\n"+string(b), "\npopulated 0\n")
 }
 
-func (p *ownedHostParent) stop() error {
+func (p *ownedHostParent) stop(until time.Time) error {
 	// cgroup.kill covers descendants even if Docker's attach/remove API hangs.
-	_, _ = boundedHostCommand(2*time.Second, "sudo", "-n", "-k", "sh", "-c", `test ! -e "$1" || printf 1 > "$1/cgroup.kill"`, "sh", p.path)
+	_, _ = boundedHostCommand(min(tryTime(until), 2*time.Second), "sudo", "-n", "-k", "sh", "-c", `test ! -e "$1" || printf 1 > "$1/cgroup.kill"`, "sh", p.path)
 	_, err := nativeManager("StopUnit", "ss", p.name, "replace")
 	// A failed Docker command cannot hold this native stop behind it.
-	for until := time.Now().Add(hostCleanupTimeout); time.Now().Before(until); time.Sleep(25 * time.Millisecond) {
+	for by := time.Now().Add(min(tryTime(until), hostCleanupTimeout)); time.Now().Before(by); time.Sleep(25 * time.Millisecond) {
 		if p.empty() {
 			return nil
 		}

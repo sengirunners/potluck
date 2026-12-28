@@ -411,7 +411,7 @@ func TestCloudHVAStopDoesNotWaitForASlot(t *testing.T) {
 		stop func()
 		gone func() bool
 	}{
-		{"vm1", func() { c.l.PowerOff("vm1", cmd.Process.Pid) }, func() bool { return !cloudhvMonAlive(c.l.dir("vm1")) && c.has("vm1", "disk.qcow2") }},
+		{"vm1", func() { c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor)) }, func() bool { return !cloudhvMonAlive(c.l.dir("vm1")) && c.has("vm1", "disk.qcow2") }},
 		{"vm3", func() { held.Close() }, func() bool { return !cloudhvMonAlive(c.l.dir("vm3")) && !c.has("vm3", "vm.json") }},
 	} {
 		asked := make(chan int, 1)
@@ -548,7 +548,7 @@ func TestCloudHVAKeptVMTakesItsBindingsSlotsAtBoot(t *testing.T) {
 	if c.gaveUp("vm1")() {
 		t.Fatal("a VM booted without nap slots gave its slot up")
 	}
-	c.l.PowerOff("vm1", cmd.Process.Pid)
+	c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor))
 	c.napSlots(1)
 	c.start("vm1", c.l.BootKept)
 	c.until("vm1 naps without its slot", c.gaveUp("vm1"))
@@ -810,9 +810,12 @@ func TestCloudHVAStoppingBoxHoldsItsSlot(t *testing.T) {
 	stopped := make(chan error, 1)
 	go func() { _, err := call(t, m, "stop", hk, nil); stopped <- err }()
 	eventually(t, "k's record is stopped", func() bool {
-		st, err := call(t, m, "status", hk, nil)
-		return err == nil && st["state"] == "stopped"
+		r, err := (store{m["state_dir"]}).load(idOf(hk))
+		return err == nil && r.State == stStopped
 	})
+	if st, err := call(t, m, "status", hk, nil); err != nil || st["state"] != stReady {
+		t.Errorf("status while its hypervisor still runs: %v %v, want ready", st, err)
+	}
 	_, err := call(t, m, "exec", hn, map[string]any{"argv": []string{"true"}})
 	kids, _ := exec.Command("pgrep", "-P", strconv.Itoa(monK)).Output()
 	if len(bytes.TrimSpace(kids)) == 0 {
@@ -1183,7 +1186,7 @@ func TestCloudHVAStopTakesNoSlotThatCameFree(t *testing.T) {
 	go func() { code, out, said := c.ask("vm1"); asked <- answer{code, out, said} }()
 	c.until("vm1's wake waits for a slot", func() bool { return len(c.events("vm1", "slot_wait")) == 1 })
 	gone() // the slot comes free
-	c.l.PowerOff("vm1", cmd.Process.Pid)
+	c.l.PowerOff("vm1", cmd.Process.Pid, time.Now().Add(destroyFor))
 	if a := <-asked; a.code == 0 || len(c.events("vm1", "wake")) != 0 {
 		t.Fatalf("a box told to stop was woken for the command that waited for its slot: exit %d, printed %q, said %q", a.code, a.out, a.said)
 	}

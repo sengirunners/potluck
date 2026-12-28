@@ -304,7 +304,7 @@ func TestOCICloneDNS(t *testing.T) {
 			t.Errorf("%s: a running box's resolv.conf changed under it", cli)
 		}
 		// Destroy removes the box and its file, and only its file.
-		o.Destroy("a", 0)
+		o.Destroy("a", 0, time.Now().Add(destroyFor))
 		if _, err := os.Stat(src); !os.IsNotExist(err) {
 			t.Errorf("%s: the box's resolv.conf outlived it: %v", cli, err)
 		}
@@ -673,7 +673,7 @@ func TestOCILayer(t *testing.T) {
 			t.Fatalf("the container outlived its supervisor: %+v", vs)
 		}
 	}
-	o.Destroy("zmrt-x-r1", 0) // already gone: fine
+	o.Destroy("zmrt-x-r1", 0, time.Now().Add(destroyFor)) // already gone: fine
 	if run := o.Exec("zmrt-x-r1", nil, io.Discard, io.Discard, "true"); run.Run() == nil {
 		t.Fatal("exec in a removed container succeeded")
 	}

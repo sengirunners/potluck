@@ -30,8 +30,8 @@ git switch --detach "$candidate"
 scripts/public-sync.sh "$candidate"
 ```
 
-The dry run scans the tree and prints a change summary without pushing. Review the gitleaks output and the
-full changed file list before staging. For a long diff, run `git diff --name-status <public-main-sha> <candidate-sha>`
+The dry run scans the tree and prints a change summary without pushing (no summary while the private-name check
+fails, because it lists paths). Review the gitleaks and private-name output and the full changed file list before staging. For a long diff, run `git diff --name-status <public-main-sha> <candidate-sha>`
 with the two public commit IDs printed by the dry run. Stop if you see a real secret, a person's address,
 a private repository's name or a machine's name. Fix it on private main first and start again with the
 corrected commit.
@@ -40,6 +40,48 @@ Test fixtures and public keys can trigger findings. `--push` refuses any hit out
 the repository root. Each entry records the reviewed hit and a hash of its value (`<file:rule:line> <sha256>`,
 printed by the refusal). A changed value or moved line needs fresh review. Review changes to that file as
 carefully as code.
+
+### Private names
+
+`--push` also refuses a tree that carries a name of one of our machines, repositories or people, in a file's
+contents or in a path. The list of names is `private-names.txt` on the branch `public-sync-names` of the private
+repository. It is never on `main`, because the whole tree of `main` goes over. The script fetches it at every run,
+so there is nothing to set up on a machine. It refuses when the branch or file cannot be read, the list has no
+entry, or a line cannot be used.
+
+One entry a line. Blank lines and lines starting with `#` are ignored. A comment goes on its own line: an entry
+with ` #` in it is refused.
+
+- A plain entry is literal text, matched in any letter case as a whole word: `build-box-7` is found in
+  `ssh Build-Box-7.local`, not in `build-box-70`. Letters, digits and `_` are parts of a word.
+- `re:` starts a Python regular expression, also matched in any letter case (`(?-i:...)` to match case). It gets
+  no word boundaries of its own; write `\b`. Write `re:` in lower case.
+
+Each line is also read with backslash escapes, `%XX` and ANSI colour sequences taken as spaces, and a file that may
+hold UTF-16 is read that way too.
+
+The private-name lines of the output name an entry by its line number in the list and show a folder or file name
+with a match in it as `***`. The hold lines and gitleaks hits print paths as they are, so read output before pasting.
+Do not put the names themselves in an issue, a pull request, a commit message or anywhere else in this repository.
+
+To add a name, commit to the list's branch without switching your checkout:
+
+```sh
+git fetch origin public-sync-names
+git show FETCH_HEAD:private-names.txt > /tmp/private-names.txt   # then edit it
+blob=$(git hash-object -w /tmp/private-names.txt)
+tree=$(printf '100644 blob %s\tprivate-names.txt\n' "$blob" | git mktree)
+git push origin "$(git commit-tree "$tree" -p FETCH_HEAD -m 'Add a private name'):refs/heads/public-sync-names"
+```
+
+For the first list, leave out the first two commands and `-p FETCH_HEAD`.
+
+A mention that is meant to be public goes in `.names-reviewed` at the repository root, on the private main: one
+`<file> <sha256 of the whole line>` a line, exactly as the refusal prints it. A changed line needs fresh review; a
+moved one does not. The entry allows every name on that line. `.names-reviewed` is published and scanned too, so
+it holds no name, and a hit in it cannot be allowed. Its hashes are public, and for a short line one can be guessed
+by trying likely names, even after the line is gone. Neither can a path with a name in it, or a line in such a
+file: rename the file. Review changes to `.names-reviewed` as carefully as code.
 
 ### Stage the candidate
 
@@ -51,6 +93,12 @@ For a new tree this first run advances only the public `release-staging` branch.
 Wait for the public repository's GitHub Actions `go` check on that exact SHA to succeed. A green private build
 or a check on another commit does not qualify. If the check is queued, check runner access below. If it fails,
 fix the cause on private main and stage a corrected snapshot.
+
+A staged snapshot is public. If a name is added to the list after staging and the staged tree carries it, treat the
+name as published: do not promote that snapshot. A corrected one stacks on top of it, so the name stays in public
+history. Where that is not acceptable, stop and ask an owner before staging again: taking it out means lifting the
+branch rules to move `release-staging` back to public `main`, and asking GitHub Support to drop the old commit.
+Clones made in the meantime keep it, so also rename or retire whatever the name points to.
 
 ### Promote the checked commit
 
@@ -74,7 +122,7 @@ hand with `gh workflow run release.yml -R sengirunners/potluck --ref main`.
 
 The script fetches private main and checks that the script running matches the one in the selected commit.
 An old checkout might lack this check, so always fetch and switch first. Both staging and promotion must
-pass the hold and scan checks.
+pass the hold, scan and private-name checks.
 
 A later private main snapshot can supersede a staged candidate only if it descends from the private commit
 represented by that candidate. The new public snapshot advances `release-staging` by fast-forward and needs

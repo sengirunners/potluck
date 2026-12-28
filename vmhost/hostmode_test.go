@@ -429,6 +429,9 @@ func TestDrainCutsAtTheDeadline(t *testing.T) {
 	if !strings.HasSuffix(fmt.Sprint(st["why"]), drainCut) {
 		t.Errorf("cut at the deadline: %v", st)
 	}
+	if c, ok := st["why_code"]; ok { // told from a quota's reclaim by having none
+		t.Errorf("a host taking its room back: why_code %v, want none", c)
+	}
 	d, _ := call(t, m, "describe", "", nil)
 	if host, _ := d["host"].(map[string]any); host["state"] != "closed" || host["drain_cut"] != float64(1) {
 		t.Errorf("describe after the cut: %v", d["host"])

@@ -178,7 +178,7 @@ refuses a binding whose `describe` lacks one (`runtarget.describeOf`). Everythin
 | --- | --- | --- |
 | `describe` | none | see [describe](#describe) below |
 | `acquire` | all kinds: `request_id`, `actor`, `ttl_s`?. db: `name`, `ref`?, `commit`?. run: `ref`, `commit`, `script`, `args`? (array of strings). box: `image`?, `ref`? and `commit`?, `jit_config`?, `jit_guard`? (`{"repo", "events"?}`), `net`? (`"on"` or `"off"`), `persist`? (bool), `volumes`? (`[{"name", "path", "mode"?, "sealed"?, "checkout"?}]`) with `volume_owner` and `volume_project` | `handle`, `expires_at`, `ttl_s`, `commit`?, `spend`?. db: `url`. run: `log`?. box: `size` (the size name), `image_digest`, `net`?, `volumes`? (`[{"name", "path", "mode", "new", "sealed"?, "checkout"?}]`) |
-| `status` | none | `handle`, `state`, `expires_at`, `commit`?, `exit`?, `spend`?, `publish`? (an ended run's, with capability `run-publish`), `why`? (why it ended, one line: the daemon keeps it with the handle), `isolation`? (a live box that may reach an address its host gained since it booted: why) |
+| `status` | none | `handle`, `state`, `expires_at`, `commit`?, `exit`?, `spend`?, `publish`? (an ended run's, with capability `run-publish`), `why`? (why it ended, one line: the daemon keeps it with the handle), `why_code`? and `limit_mb`? (see [Why a handle ended](#why-a-handle-ended)), `isolation`? (a live box that may reach an address its host gained since it booted: why) |
 | `release` | none; box: `seal`? (bool, with capability `volumes-seal`), `keep`? (array of paths, with `seal` and capability `volumes-keep`) | `released` (bool), `exit`?, `spend`? |
 | `list` | none | `handles`: `[{"handle", "request_id", "state", "expires_at"}]` |
 | `progress` | `request_id` | `request_id`, `state` (`starting`, `ready`, `failed` or `cancelled`), `phase` (while `starting`), `message`? |
@@ -204,16 +204,16 @@ Every verb answers `not_implemented` when the driver does not serve it. Every ve
 | verb | other refusals |
 | --- | --- |
 | `acquire` | `bad_request`: no `request_id`; `ttl_s` past the lifetime cap; an `image` not in config `images`; a script that is a shell string; an argument for a capability the driver lacks; `request_id` reused with other `jit_config`, `net` or `volumes`. `conflict`: a db name already made under another `request_id`; a volume in `build` that exists; `rw` or `build` of a sealed volume. `not_found`: a volume asked `sealed` that is not. `forbidden`: a db server not in `create_in`; a run's `commit` not in `ref`'s history. `unavailable`: no capacity, the reclaim policy says no, a volume another box holds (`data` reason `building` while it is built). A host only full for now (every slot in use, its admission controller's no) may say so with `data` `{"reason": "no_room", "why": "<what is full>", "retry_s": N}` (`protocol.Busy`; `retry_s` 0 when none was given): the daemon marks it so the caller waits and asks again (`docs/daemon.md`). An `unavailable` answer to a box acquire means nothing was made and nothing is held under the `request_id`: the daemon forgets the request and may give the same `request_id` to another binding. A driver whose box may still come up answers `internal` (or a timeout) instead, and the daemon looks it up in `list`. |
-| `release` | none: a resource already gone answers `released: false` |
+| `release` | `unavailable`: the resource has ended but is not known to be gone (its runtime does not delete it, or a volume made for it alone, yet; the message says why). A driver that answers this must have recorded the end, must keep trying without being asked again, and must take the same `release` again. A resource already gone answers `released: false`. |
 | `progress` | `bad_request`: no `request_id`. `not_found`: a `request_id` this binding never received (an acquire refused before it began may answer this too). |
 | `cancel` | `bad_request`: no `request_id`. Never `not_found`: see [Acquire progress and cancel](#acquire-progress-and-cancel). |
-| `renew` | `bad_request`: past the lifetime cap. `conflict`: a stopped box. |
+| `renew` | `bad_request`: past the lifetime cap. `conflict`: a stopped box, or one that has ended. |
 | `exec` | `bad_request`: `argv` not a non-empty array; `timeout_s` past 600; `secrets` or `encoding` without the capability; a bad secret name or size. `conflict`: the box is not `ready`, or is past `expires_at`. `unavailable`: the box naps and was not woken, because its host has no slot to wake it in now, could not count its slots, or had no room in memory for what the nap saved (a layer that naps its boxes, `docs/cloudhv.md`): nothing ran, the box is as it was, and the caller may ask again. |
 | `spawn` | as `exec`, but for its `unavailable`: a `spawn` without `secrets` for a napping box that was not woken answers its `pid`, and the process ends with exit 255 and the reason in its output; with `secrets` it answers `unavailable` as `exec` does, and no process is made. Also `conflict` with 32 processes running, `bad_request` for `pty` without capability `pty` or `pty` with `secrets` |
 | `output` | `not_found`: unknown `pid`. `bad_request`: an offset past what was written. |
 | `signal` | `not_found`: unknown `pid` |
 | `input` | `not_found`: unknown `pid`. `bad_request`: a process without a terminal. |
-| `stop` | `bad_request`: a box acquired without `persist` |
+| `stop` | `bad_request`: a box acquired without `persist`. `unavailable`: as `release`, for a box not known to be off yet. |
 | `start` | `unavailable`: no free slot, the reclaim policy says no, too little free disk. `conflict`: the binding's `root` or `docker` changed since the box was made. |
 | `secrets` | `bad_request`: neither `secrets` nor `unset`; a bad name; a name in both; more than 64 KiB in the call, or held by the box after it; more than 256 names unset. `conflict`: the box is not `ready`, or is past `expires_at`. `forbidden`: the guest has no memory filesystem, swaps to a disk, something not a private directory of the box's user is at the directory's path, or the box naps and its memory is not saved encrypted (`docs/cloudhv.md`). `unavailable`: the box naps and was not woken, as for `exec`: nothing was set, and the caller may ask again. |
 
@@ -441,6 +441,26 @@ then tells callers only that the acquire is starting, and refuses their cancel.
   crash) before its cancel could end it, that later `acquire` ends it first; one it cannot end it answers as the
   handle. A caller that wants to try again uses a new `request_id`.
 
+### Why a handle ended
+
+`status` on an ended handle may say why in words (`why`), as a code a caller can act on (`why_code`) and with the box's
+memory limit (`limit_mb`, whole MB, when the driver read it). All three are optional and no capability announces them:
+a driver leaves out what it does not know, and the daemon then answers the handle without it.
+
+| `why_code` | with state | when |
+| --- | --- | --- |
+| `out_of_memory` | `lost` | the runtime or the kernel recorded a kill for memory, and the box ended as killed (exit 137, gVisor's 128, or Kata's 255 when the host's cgroup counted the kill). A kill the driver knows was for the host's memory, not the box's limit, is `signal` |
+| `signal` | `lost` | the box was killed, and nothing recorded a kill at its own memory limit. A SIGKILL is `signal` even where `why` says memory is the likely cause |
+| `volume_quota` | `reclaimed` | the driver ended the box because of its volumes: a cap passed, the host's free-disk floor reached, or volumes it could not measure |
+
+- `limit_mb` may come with any code. Only `why_code` says memory was the cause.
+- `out_of_memory` does not promise that a larger box helps. Only a driver that can read the box's own cgroup on the host
+  can tell the box's limit from a host that ran short of memory; elsewhere the runtime records both the same way.
+- No code: a box its machine's owner took back (the state, `reclaimed`, says so), one that `expired` or was
+  `released`, a run that `ended`, and any cause the driver could not read (a VM that stopped, a supervisor that died).
+- The set may grow. Treat a code you do not know as none. The daemon drops one that is not lowercase letters and `_`,
+  40 at most.
+
 ### States
 
 | state | meaning |
@@ -456,8 +476,15 @@ then tells callers only that the acquire is starting, and refuses their cancel.
 
 - Only `ended` reports a script's own exit, so a run that was cut off never reports success.
 - A box is never `running` or `ended` and has no `exit`.
-- `release` answers `released: true` when it ended the resource and `false` when it was already gone, never an
-  error. It carries `exit` only when a run had already ended.
+- `release` answers `released: true` when it ended the resource and `false` when it was already gone. It carries
+  `exit` only when a run had already ended.
+- An end is final: a driver answers an ended state (or `stopped`), or `released`, only once the resource is known to
+  be gone (or off) and can run nothing more. Until then `status` and `list` keep answering `running` or `ready`, with
+  the time it ended as `expires_at`, a box refuses commands with `conflict`, and `release` is `unavailable` and may be
+  repeated. The one exception is a run whose script finished: it is `ended`, with its `exit`, at once, and only a
+  `released` (or a `release` that succeeds) says that its machine is gone too. The time to delete it is not in
+  `spend`, which stops at the end itself. After an `unavailable` `release` or `stop` the daemon asks `status` again on
+  every sweep until the end is final. A cancelled acquire stays cancelled: its resource is deleted without a caller.
 - The daemon records any other state as an error (`internal`), and a `not_found` from the driver's `status` as `lost`
   (a host that answers `not_found` for another reason, such as not being in the project, has not spoken about the
   box: `unavailable`). Once a handle's record has ended, `status` answers the record and the driver is not asked

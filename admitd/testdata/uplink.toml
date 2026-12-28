@@ -1,0 +1,38 @@
+# A host of 128 GiB and 32 processors on a line of about 110 Mbit/s, whose
+# owner's CI pool comes first. For uplink.jsonl.
+[listen]
+addr = "127.0.0.1:9000"
+[leases]
+file = "/var/lib/admission/leases.json"
+[docker]
+list_wait_s = 3
+[readings]
+look_every_s = 3
+max_age_s = 15
+window_s = 30
+[[guard]]
+name = "net"
+interface = "eth0"
+close = 90
+reopen = 60
+[[tenant]]
+name = "the CI pool"
+token_file = "/etc/admission/ci-token"
+max_age_s = 15
+[boxes]
+share_mem_pct = 50
+share_vcpu_pct = 50
+gap_mem_mib = 1024
+protected = 2
+spared_by = ["net"]
+usage_max_age_s = 30
+ttl_max_s = 3600
+retry_s = 30
+[reclaim]
+every_s = 15
+cooldown_s = 600
+[pacing]
+admit_pct = 70
+per_box_mbit = 20
+ramp_s = 120
+hold_box_mbit = 60

@@ -1,6 +1,8 @@
 package vmhost
 
 import (
+	"cmp"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -111,12 +113,12 @@ func (o ociCLI) bootHost(vm string, isolated bool, log io.Writer) (*exec.Cmd, io
 	return cmd, h.pipe, nil
 }
 
-func (o ociCLI) destroyHost(vm string, runPID int) {
+func (o ociCLI) destroyHost(vm string, runPID int, until time.Time) error {
 	// Parent kill is independent of a stuck Docker CLI. Empty readback, rather
 	// than Docker's exit alone, is the release predicate in releaseRoom.
-	if err := o.host.parent.stop(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-	}
+	// The box is gone once its own volumes are too, and the engine deletes
+	// none while it still has the container.
+	err := o.host.parent.stop(until)
 	_, _ = o.boundedCommand(2*time.Second, "rm", "-f", vm)
 	if runPID > 0 && o.host.parent.empty() {
 		// Only a guard whose exact argv still names this VM may be signalled.
@@ -127,4 +129,8 @@ func (o ociCLI) destroyHost(vm string, runPID int) {
 	if o.stateDir != "" && filepath.Base(vm) == vm {
 		_ = os.Remove(o.resolvPath(vm))
 	}
+	if !o.host.parent.empty() {
+		return cmp.Or(err, errors.New("its host parent still has processes"))
+	}
+	return o.dropDisk(vm, until)
 }

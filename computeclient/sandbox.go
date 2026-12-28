@@ -64,6 +64,129 @@ func NoRoot(d *computeapi.RunTargetDescribe) string {
 	return ""
 }
 
+// templateImage is the image name of w's template, "" with none.
+func (w BoxWant) templateImage() (string, error) {
+	if w.Template == "" {
+		return "", nil
+	}
+	tmpl, ok := computeapi.BoxTemplateImage(w.Template)
+	if !ok {
+		return "", api.Errorf(api.CodeBadRequest, "no box template %q (%s's: %s)", w.Template, config.Program, strings.Join(computeapi.BoxTemplates(), ", "))
+	}
+	return tmpl, nil
+}
+
+// lendsImage says whether t may lend the image named tmpl ("": any), at any
+// digest; a binding on another machine lists no images here, so it may.
+func lendsImage(t computeapi.RunTargetView, tmpl string) bool {
+	if tmpl == "" || t.HostBinding != "" {
+		return true
+	}
+	return lendsPin(t.Images, tmpl)
+}
+
+// lendsPin says whether images, each pinned by digest, has one named name
+// ("": any).
+func lendsPin(images []string, name string) bool {
+	return name == "" || slices.ContainsFunc(images, func(im string) bool { n, _, _ := strings.Cut(im, "@"); return n == name })
+}
+
+// lacks is what w needs that a driver describing itself as d does not have
+// ("": nothing), whatever its size and room.
+func (w BoxWant) lacks(d *computeapi.RunTargetDescribe) string {
+	switch {
+	case w.Database && !slices.Contains(d.Capabilities, protocol.CapDatabase):
+		return "provides no project database snapshots (capability " + protocol.CapDatabase + ")"
+	case w.Net == computeapi.NetOff && !slices.Contains(d.Capabilities, computeapi.CapNetOff):
+		return "cannot make a box without a network (net off)"
+	case w.Deps && computeapi.DepsLayersLack(d.Capabilities) != "":
+		return "builds no dependency layers (capability " + computeapi.DepsLayersLack(d.Capabilities) + ")"
+	case w.Volumes && !slices.Contains(d.Capabilities, computeapi.CapVolumes):
+		return "mounts no named volumes (--volume)"
+	case w.Root && NoRoot(d) != "":
+		return NoRoot(d)
+	case w.BoxSecrets && boxSecretsCapability(d) != "":
+		return boxSecretsCapability(d)
+	case w.Secrets && (!slices.Contains(d.Verbs, "spawn") || !slices.Contains(d.Capabilities, protocol.CapSecrets)):
+		return "runs no background process with secrets (verb spawn, capability secrets)"
+	}
+	return ""
+}
+
+// LargerBox is the smallest size offered with more memory than memoryMB, for
+// a box that ran out of it: w asking for that size. Offered is what placement
+// could pick for w if its size were free: a size that is full for now counts,
+// so the caller waits for it, never for a larger one. When w names a target
+// (On), only targets on host, the machine that served the box, count, and the
+// answer names one of them. image, when set, is the one the acquire names: only
+// a binding known to lend it counts (one whose host is too old to list its
+// images may). ok is false when nothing larger is offered; while host is not in
+// the pool, or the pool is still listing its machines, that is not known, and
+// err is a NoTarget.
+func LargerBox(ctx context.Context, c *client.Client, w BoxWant, image, host string, memoryMB int) (larger BoxWant, size computeapi.RunTargetSize, ok bool, err error) {
+	tmpl, err := w.templateImage()
+	if err != nil {
+		return w, size, false, err
+	}
+	l, err := RunTargets(ctx, c, true)
+	if err != nil {
+		return w, size, false, err
+	}
+	pw := placement.Want{OS: w.OS}
+	named := w.On != ""
+	// Two machines may state one size name with different memory: a name
+	// counts for the least of them, since placement may pick any.
+	least := map[string]computeapi.RunTargetSize{}
+	away := true // host answers for none of its sizes
+	for _, t := range l.Targets {
+		if t.Kind != computeapi.RunTargetKindBox {
+			continue
+		}
+		away = away && (t.Host != host || t.Describe == nil)
+		if !lendsImage(t, tmpl) || !lendsImage(t, image) || t.Describe != nil && len(t.Describe.Images) > 0 && !(lendsPin(t.Describe.Images, tmpl) && lendsPin(t.Describe.Images, image)) {
+			continue
+		}
+		if named {
+			if t.Host != host {
+				continue
+			}
+			t.HostClass = api.MachineTrusted // named by the caller, as On allows; box secrets are checked again at the acquire
+		}
+		if placement.Refusal(t, pw, w.lacks) != "" && !placement.FullNow(t, pw, w.lacks) {
+			continue
+		}
+		s, key := *t.Describe.Size, t.Describe.Size.Name
+		if named {
+			key = t.Name
+		}
+		if have, seen := least[key]; key != "" && (!seen || s.MemoryMB < have.MemoryMB) {
+			least[key] = s
+		}
+	}
+	best := ""
+	for key, s := range least {
+		if s.MemoryMB <= memoryMB {
+			continue
+		}
+		if best == "" || cmp.Or(cmp.Compare(s.MemoryMB, size.MemoryMB), cmp.Compare(s.CPU, size.CPU), cmp.Compare(key, best)) < 0 {
+			best, size = key, s
+		}
+	}
+	switch {
+	case best == "" && away:
+		return w, size, false, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "%s, which ran it, does not list its sandboxes now", cmp.Or(host, "this machine"))}
+	case best == "" && l.Filling:
+		return w, size, false, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "the pool's machines are still listing theirs").WithHint(computeapi.FillingHint)}
+	case best == "":
+		return w, size, false, nil
+	case named:
+		w.On, w.Size = best, ""
+	default:
+		w.Size = best
+	}
+	return w, size, true, nil
+}
+
 // PlaceBox picks the box binding to acquire. A named
 // binding is taken as is (it must be a box; ResolveRunTarget says what a
 // name may be: a size goes with a machine name only, and no OS with a name). The
@@ -83,12 +206,9 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 	if w.On != "" && w.OS != "" {
 		return nil, api.Errorf(api.CodeBadRequest, "name a box run target or ask for an OS, not both")
 	}
-	tmpl := ""
-	if w.Template != "" {
-		var ok bool
-		if tmpl, ok = computeapi.BoxTemplateImage(w.Template); !ok {
-			return nil, api.Errorf(api.CodeBadRequest, "no box template %q (%s's: %s)", w.Template, config.Program, strings.Join(computeapi.BoxTemplates(), ", "))
-		}
+	tmpl, err := w.templateImage()
+	if err != nil {
+		return nil, err
 	}
 	if w.On != "" {
 		t, err := ResolveRunTarget(ctx, c, "box", w.On, w.Size)
@@ -112,12 +232,7 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 		}
 		return []string{t.Name}, nil
 	}
-	lends := func(t computeapi.RunTargetView) bool { // the template's image, any digest
-		if tmpl == "" || t.HostBinding != "" {
-			return true
-		}
-		return slices.ContainsFunc(t.Images, func(im string) bool { n, _, _ := strings.Cut(im, "@"); return n == tmpl })
-	}
+	lends := func(t computeapi.RunTargetView) bool { return lendsImage(t, tmpl) }
 	l, err := RunTargets(ctx, c, false)
 	if err != nil {
 		return nil, err
@@ -153,25 +268,6 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 		return nil, err
 	}
 	pw := placement.Want{Size: w.Size, OS: w.OS, Public: "a public host (placement never picks one; name it with --on)"}
-	can := func(d *computeapi.RunTargetDescribe) string {
-		switch {
-		case w.Database && !slices.Contains(d.Capabilities, protocol.CapDatabase):
-			return "provides no project database snapshots (capability " + protocol.CapDatabase + ")"
-		case w.Net == computeapi.NetOff && !slices.Contains(d.Capabilities, computeapi.CapNetOff):
-			return "cannot make a box without a network (net off)"
-		case w.Deps && computeapi.DepsLayersLack(d.Capabilities) != "":
-			return "builds no dependency layers (capability " + computeapi.DepsLayersLack(d.Capabilities) + ")"
-		case w.Volumes && !slices.Contains(d.Capabilities, computeapi.CapVolumes):
-			return "mounts no named volumes (--volume)"
-		case w.Root && NoRoot(d) != "":
-			return NoRoot(d)
-		case w.BoxSecrets && boxSecretsCapability(d) != "":
-			return boxSecretsCapability(d)
-		case w.Secrets && (!slices.Contains(d.Verbs, "spawn") || !slices.Contains(d.Capabilities, protocol.CapSecrets)):
-			return "runs no background process with secrets (verb spawn, capability secrets)"
-		}
-		return ""
-	}
 	var fits []placement.Fit
 	var why, sizes []string            // sizes: what the bindings placement may pick state
 	var full *computeapi.RunTargetView // the first binding refused only for being full now
@@ -183,9 +279,9 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 		if d != nil && d.Size != nil && d.Size.Name != "" && placement.TierOf(t) != placement.Public && !slices.Contains(sizes, d.Size.Name) {
 			sizes = append(sizes, d.Size.Name)
 		}
-		if r := placement.Refusal(t, pw, can); r != "" {
+		if r := placement.Refusal(t, pw, w.lacks); r != "" {
 			why = append(why, t.Name+": "+r)
-			if full == nil && placement.FullNow(t, pw, can) {
+			if full == nil && placement.FullNow(t, pw, w.lacks) {
 				full = &t
 			}
 			continue

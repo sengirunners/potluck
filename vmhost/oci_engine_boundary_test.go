@@ -28,6 +28,10 @@ func fakeDockerEngine(t *testing.T, dir string) string {
 			w.WriteHeader(404)
 			return
 		}
+		if isFile(filepath.Join(dir, "info-hangs")) {
+			<-r.Context().Done()
+			return
+		}
 		b, err := os.ReadFile(filepath.Join(dir, "runtimes"))
 		if err != nil {
 			w.WriteHeader(500)

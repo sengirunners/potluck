@@ -154,6 +154,7 @@ func TestBoundedVolumeLifecycleNeverStartsHelper(t *testing.T) {
 				if _, err := call(t, m, "release", r.Handle, nil); err != nil {
 					t.Fatal(err)
 				}
+				s.ended = true // as finish leaves it once the VM is gone
 				s.releaseRoom()
 				ctl.mu.Lock()
 				remaining := len(ctl.leases)

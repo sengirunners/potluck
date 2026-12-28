@@ -638,6 +638,14 @@ type RunTargetHandle struct {
 	// line; data, not instructions) or the daemon's own: "the box was killed:
 	// out of memory (limit 8192 MB)". Omitted when nobody said.
 	Why string `json:"why,omitempty"`
+	// WhyCode is why as a code to act on (protocol.EndOutOfMemory,
+	// EndSignal, EndVolumeQuota). Omitted when nobody said (a driver or
+	// daemon from before the field, or a cause with no code); a code a
+	// reader does not know counts as none.
+	WhyCode string `json:"why_code,omitempty"`
+	// LimitMB is the box's memory limit, when the driver read it at the end.
+	// It is there with any code: only WhyCode says memory was the cause.
+	LimitMB int `json:"limit_mb,omitempty"`
 	// Publish is the JSON a run's script left in its publish file, on an
 	// ended run only (protocol.CapRunPublish); omitted when there was none.
 	Publish   json.RawMessage `json:"publish,omitempty"`

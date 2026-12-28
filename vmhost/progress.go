@@ -306,7 +306,7 @@ func (d *drv) endKey(key string) (answer any, ok bool) {
 			continue
 		}
 		o, lerr := d.st.read(r.ID)
-		if lerr != nil || !o.live() && o.State != stStopped {
+		if lerr != nil || !o.holds(d.cfg.Target, key) {
 			continue
 		}
 		if o.State == stStarting { // its lease is set when it goes ready
@@ -404,7 +404,7 @@ func (s *sup) cancelledAtReady(r *record) bool {
 	if r.Starts > 0 || !s.st.cancelled(r.Target, r.Key) {
 		return false
 	}
-	r.State, r.Why, r.End = stFailed, errAcquireCancelled.Error(), time.Now().UTC()
+	r.ends(stFailed, time.Now().UTC(), because(errAcquireCancelled.Error()))
 	return true
 }
 

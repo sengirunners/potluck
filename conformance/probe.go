@@ -95,6 +95,14 @@ listen() {
 	n) nc -l "$1" </dev/null >/dev/null 2>&1 ;;
 	esac
 }
+# alone: loopback is this guest's one interface that is up. What it cannot read is no proof.
+alone() {
+	grep -q '^ *lo:' /proc/net/dev 2>/dev/null || return 1
+	for ifc in $(sed -n 's/^ *\([^ :]*\):.*/\1/p' /proc/net/dev); do
+		[ "$ifc" = lo ] && continue
+		flags=$(cat "/sys/class/net/$ifc/flags" 2>/dev/null) && [ -n "$flags" ] && [ $((flags & 1)) = 0 ] || return 1
+	done
+}
 case "$1" in
 net)
 	# Checked here, not in tcp: a tcp in a background job exits only its subshell.
@@ -105,9 +113,11 @@ net)
 	allow) hostport "$3"; tcp "$h" "$p" || exit 7 ;;
 	forbid) hostport "$3"; if tcp "$h" "$p"; then exit 5; fi ;;
 	mcast)
-		# A failed sender proves nothing about the host's filter.
+		# A failed sender proves nothing about the host's filter, unless nothing but loopback could send.
 		command -v nc >/dev/null 2>&1 || exit 65
-		for i in 1 2 3; do printf '%s\n' "$5" | nc -u -w 1 "$3" "$4" >/dev/null 2>&1 || exit 66; done; exit 0 ;;
+		for i in 1 2 3; do
+			printf '%s\n' "$5" | nc -u -w 1 "$3" "$4" >/dev/null 2>&1 || { alone && exit 68; exit 66; }
+		done; exit 0 ;;
 	resolve)
 		if command -v getent >/dev/null 2>&1; then getent hosts "$3" >/dev/null 2>&1 || exit 8
 		else tcp "$3" "$4" || exit 7; fi ;;

@@ -1,26 +1,13 @@
 package vmhost
 
-// Admission (binding key admission_url; zm-eakh.12.7.1, plan D2): a host
-// that runs other work beside zm (a CI pool, its owner's jobs) may name a
-// controller zm must ask for room before every VM. The contract is generic,
-// JSON over HTTP, and nothing in it names a host:
+// Admission (binding key admission_url): a host that runs other work beside
+// Potluck may name a controller Potluck must ask for room before every VM.
+// Package admissionapi is the contract: types, paths, statuses. This is its
+// client.
 //
-//	POST   <url>/leases              {"vcpu", "memory_mib", "holder", "ttl_s"}
-//	       201 (or 200 for a repeat of the same holder) {"lease", "expires_at"}
-//	       409 {"reason", "retry_s"}: no room now; zm's acquire answers unavailable with both
-//	POST   <url>/leases/{lease}/renew {"ttl_s"}
-//	       200 {"expires_at"}; 404 or 410: the controller wants the room back, and zm ends
-//	       the VM as reclaimed (never billed)
-//	DELETE <url>/leases/{lease}      204, or 404 when it is gone already: both fine
-//
-// holder is "zm:<target>/<run>", unique per run, so a retried POST answers
-// the same lease. Leases are short (admission_ttl_s, default 120 s) and the
-// run's supervisor renews at a third of that, so a dead supervisor frees its
-// room within one TTL. A lease whose renewals fail until it lapses ends the
-// VM too: zm never runs on room the controller may have handed on. With
-// admission_token_file (a 0600 file) every call carries "Authorization:
-// Bearer <token>". The supervisor makes every call, so the lease holds while
-// zm is down, as the TTL does.
+// The run's supervisor makes every call, so the lease holds while the daemon
+// is down, as the TTL does. It renews at a third of admission_ttl_s (default
+// 120 s). admission_token_file (a 0600 file) holds the bearer token.
 
 import (
 	"bytes"
@@ -30,10 +17,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
-	"os"
 	"strings"
 	"time"
+
+	"github.com/sengirunners/potluck/admissionapi"
 )
 
 const defaultAdmissionTTL = 120
@@ -70,34 +57,13 @@ func newAdmission(c config) (*admission, error) {
 	hc := &http.Client{Timeout: 15 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	a := &admission{url: strings.TrimRight(c.AdmissionURL, "/"), ttl: c.AdmissionTTL, hc: hc}
 	if c.AdmissionTokenFile != "" {
-		tok, err := readTokenFile(c.AdmissionTokenFile)
+		tok, err := admissionapi.ReadToken(c.AdmissionTokenFile)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("admission_token_file: %w", err)
 		}
 		a.token = tok
 	}
 	return a, nil
-}
-
-// readTokenFile reads a 0600 token file, its mode checked on the handle read.
-func readTokenFile(path string) (string, error) {
-	f, err := os.Open(path)
-	if err != nil {
-		return "", fmt.Errorf("admission_token_file: %v", err)
-	}
-	defer f.Close()
-	fi, err := f.Stat()
-	if err != nil {
-		return "", fmt.Errorf("admission_token_file: %v", err)
-	}
-	if fi.Mode().Perm()&0o077 != 0 {
-		return "", fmt.Errorf("admission_token_file %s must be 0600", path)
-	}
-	b, err := io.ReadAll(io.LimitReader(f, 8<<10))
-	if err != nil {
-		return "", fmt.Errorf("admission_token_file: %v", err)
-	}
-	return strings.TrimSpace(string(b)), nil
 }
 
 func (a *admission) call(ctx context.Context, method, path string, in, out any) (int, error) {
@@ -130,48 +96,42 @@ func (a *admission) call(ctx context.Context, method, path string, in, out any) 
 	return resp.StatusCode, nil
 }
 
-type admissionLease struct {
-	Lease     string    `json:"lease"`
-	ExpiresAt time.Time `json:"expires_at"`
-}
+type admissionLease = admissionapi.Grant
 
 // take asks for room for one VM.
 func (a *admission) take(ctx context.Context, vcpu, memoryMiB int, holder string) (admissionLease, error) {
 	var out struct {
-		admissionLease
-		Reason string `json:"reason"`
-		Retry  int    `json:"retry_s"`
+		admissionapi.Grant
+		admissionapi.Refusal
 	}
-	code, err := a.call(ctx, http.MethodPost, "/leases",
-		map[string]any{"vcpu": vcpu, "memory_mib": memoryMiB, "holder": holder, "ttl_s": a.ttl}, &out)
+	code, err := a.call(ctx, http.MethodPost, admissionapi.LeasesPath,
+		admissionapi.LeaseRequest{VCPU: vcpu, MemoryMiB: memoryMiB, Holder: holder, TTLS: a.ttl}, &out)
 	switch {
 	case err != nil:
 		return admissionLease{}, err
-	case code == http.StatusConflict:
+	case admissionapi.NoRoom(code):
 		if out.Reason == "" {
 			out.Reason = "the controller gave no reason"
 		}
-		return admissionLease{}, noRoom{out.Reason, out.Retry}
-	case code != http.StatusCreated && code != http.StatusOK:
+		return admissionLease{}, noRoom{out.Reason, out.RetryS}
+	case !admissionapi.Granted(code):
 		return admissionLease{}, fmt.Errorf("admission controller: POST /leases answered %d", code)
 	case out.Lease == "" || out.ExpiresAt.IsZero():
 		return admissionLease{}, fmt.Errorf("admission controller: POST /leases answered no lease or expires_at")
 	}
-	return out.admissionLease, nil
+	return out.Grant, nil
 }
 
 // renew extends a lease: errLeaseGone when the controller took it back.
 func (a *admission) renew(ctx context.Context, lease string) (time.Time, error) {
-	var out struct {
-		ExpiresAt time.Time `json:"expires_at"`
-	}
-	code, err := a.call(ctx, http.MethodPost, "/leases/"+url.PathEscape(lease)+"/renew", map[string]any{"ttl_s": a.ttl}, &out)
+	var out admissionapi.Renewal
+	code, err := a.call(ctx, http.MethodPost, admissionapi.RenewPath(lease), admissionapi.RenewRequest{TTLS: a.ttl}, &out)
 	switch {
 	case err != nil:
 		return time.Time{}, err
-	case code == http.StatusNotFound || code == http.StatusGone:
+	case admissionapi.Gone(code):
 		return time.Time{}, errLeaseGone
-	case code != http.StatusOK || out.ExpiresAt.IsZero():
+	case !admissionapi.Renewed(code) || out.ExpiresAt.IsZero():
 		return time.Time{}, fmt.Errorf("admission controller: renew answered %d", code)
 	}
 	return out.ExpiresAt, nil
@@ -179,11 +139,11 @@ func (a *admission) renew(ctx context.Context, lease string) (time.Time, error) 
 
 // release gives the room back; a lease already gone is fine.
 func (a *admission) release(ctx context.Context, lease string) error {
-	code, err := a.call(ctx, http.MethodDelete, "/leases/"+url.PathEscape(lease), nil, nil)
+	code, err := a.call(ctx, http.MethodDelete, admissionapi.LeasePath(lease), nil, nil)
 	switch {
 	case err != nil:
 		return err
-	case code == http.StatusNoContent || code == http.StatusOK || code == http.StatusNotFound || code == http.StatusGone:
+	case admissionapi.Released(code):
 		return nil
 	}
 	return fmt.Errorf("admission controller: DELETE answered %d", code)

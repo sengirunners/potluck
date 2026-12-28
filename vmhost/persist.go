@@ -42,9 +42,10 @@ type keeper interface {
 	// BootKept is Boot, but when the pipe closes the guard powers the VM
 	// off and keeps it.
 	BootKept(vm string, isolated bool, log io.Writer) (*exec.Cmd, io.WriteCloser, error)
-	// PowerOff stops the VM (runPID as Destroy's) and keeps its disk. It is
-	// safe to call twice and on a VM that is off.
-	PowerOff(vm string, runPID int)
+	// PowerOff stops the VM (runPID, until as Destroy's) and keeps its disk;
+	// nil says it is off, or there is no such VM. It is safe to call twice
+	// and on a VM that is off.
+	PowerOff(vm string, runPID int, until time.Time) error
 	// KeepsRoot says whether everything on the guest's disk survives a
 	// power-off, or only HOME.
 	KeepsRoot() bool
@@ -71,7 +72,7 @@ func (d *drv) persists() bool {
 func (d *drv) kept() int {
 	n := 0
 	for _, r := range d.st.all() {
-		if r.Persist && (r.live() || r.State == stStopped) {
+		if r.Persist && (r.up() || r.State == stStopped) {
 			n++
 		}
 	}
@@ -82,12 +83,6 @@ func (d *drv) kept() int {
 func (d *drv) disks() map[string]any {
 	k, _ := d.vm.(keeper)
 	return map[string]any{"kept": d.kept(), "max": d.cfg.PersistMax, "keep_s": d.cfg.PersistKeepS, "root": k != nil && k.KeepsRoot()}
-}
-
-func (d *drv) powerOff(vm string, runPID int) {
-	if k, ok := d.vm.(keeper); ok {
-		k.PowerOff(vm, runPID)
-	}
 }
 
 // since is when a record's lifetime cap counts from: its acquire, or a
@@ -101,11 +96,11 @@ func (r record) since() time.Time {
 
 // stopped makes a live persistent record stopped: its time up so far is
 // counted, and its disk is kept for KeepS from now.
-func stopped(r *record, why string) { stoppedAt(r, why, time.Now().UTC()) }
+func stopped(r *record, why cause) { stoppedAt(r, why, time.Now().UTC()) }
 
 // stoppedAt is stopped whose time up ended at upTo (a dead supervisor's last
 // beat: the host's downtime is not time up); the disk's keep runs from now.
-func stoppedAt(r *record, why string, upTo time.Time) {
+func stoppedAt(r *record, why cause, upTo time.Time) {
 	now := time.Now().UTC()
 	if upTo.After(now) {
 		upTo = now
@@ -113,7 +108,8 @@ func stoppedAt(r *record, why string, upTo time.Time) {
 	if !r.Seg.IsZero() && upTo.After(r.Seg) {
 		r.RanMs += upTo.Sub(r.Seg).Milliseconds()
 	}
-	r.State, r.Why, r.Seg, r.RunPID = stStopped, why, time.Time{}, 0
+	r.ending() // off once ending.go says so
+	r.State, r.cause, r.Seg, r.RunPID = stStopped, why, time.Time{}, 0
 	r.Deadline = now.Add(r.keptFor())
 }
 
@@ -161,24 +157,24 @@ func (d *drv) stop(handle string) (any, error) {
 	if r.State == stReady {
 		guestSync(d.vm, r.VM)
 	}
-	var off *record
+	runPID := 0
 	r, err = d.st.update(r.ID, func(r *record) error {
 		switch {
 		case r.State == stStopped:
 		case r.live():
-			cp := *r // its boot process, which stopped clears
-			off = &cp
-			stopped(r, "")
+			runPID = r.RunPID // which stopped clears
+			stopped(r, cause{})
 		default:
-			return refuse("conflict", "%s is %s", r.Handle, r.wireState())
+			return refuse("conflict", "%s is %s", r.Handle, r.State)
 		}
 		return nil
 	})
 	if err != nil {
 		return nil, err
 	}
-	if off != nil { // the supervisor sees the state too; powering off here makes stop synchronous
-		d.powerOff(off.VM, off.RunPID)
+	// The supervisor sees the state too; powering off here makes stop synchronous.
+	if r.Ending && d.waitGone(r.ID, runPID, d.began.Add(releaseFor)) != nil {
+		return nil, refuse("unavailable", "%s is stopped, but its VM is not off yet: %s keeps trying; stop it again in a moment", r.Handle, kitconfig.Program)
 	}
 	return map[string]any{"stopped": true, "expires_at": r.Deadline.Format(time.RFC3339Nano), "spend": d.spend(r)}, nil
 }
@@ -230,7 +226,9 @@ func (d *drv) start(handle string, raw json.RawMessage) (any, error) {
 			d.st.stamp(&r)
 			return nil // started already: the same answer
 		case r.State != stStopped:
-			return refuse("conflict", "%s is %s: its disk is gone", r.Handle, r.wireState())
+			return refuse("conflict", "%s is %s: its disk is gone", r.Handle, r.State)
+		case r.Ending:
+			return refuse("unavailable", "%s is still stopping; start it again in a moment", r.Handle)
 		}
 		if d.cfg.VM == "oci" || d.cfg.VM == "cloudhv" { // oci_root.go: a kept box keeps the root and docker it was made with
 			if why := keptRootDiffers(r.Config, d.cfg); why != "" {
@@ -261,14 +259,15 @@ func (d *drv) start(handle string, raw json.RawMessage) (any, error) {
 		r.Starts++
 		starts = r.Starts
 		// Rules was the last life's rule watcher's (softnetwatch.go)
-		r.State, r.Why, r.Rules, r.TTL, r.Seg = stStarting, "", "", ttl, time.Now().UTC()
+		r.State, r.cause, r.Rules, r.TTL, r.Seg = stStarting, cause{}, "", ttl, time.Now().UTC()
 		r.Config = d.rawConfig() // the binding as it is now (its slots, reclaim policy)
 		if err := d.st.save(r); err != nil {
 			return err
 		}
 		pid, err := d.spawnSupervisor(r.ID, "")
 		if err != nil {
-			stopped(&r, "its supervisor did not start: "+err.Error())
+			stopped(&r, because("its supervisor did not start: "+err.Error()))
+			r.Ending = false // nothing booted
 			_ = d.st.save(r)
 			return err
 		}
@@ -300,7 +299,7 @@ func (d *drv) waitRestarted(id string, starts int) (record, error) {
 		case r.State == stStopped:
 			return r, refuse("unavailable", "the box did not start (its disk is kept): %s", r.Why)
 		case !r.live():
-			return r, refuse("unavailable", "the box did not start: it is %s", r.wireState())
+			return r, refuse("unavailable", "the box did not start: it is %s", r.State)
 		case !time.Now().Before(deadline):
 			return r, refuse("internal", "the box did not start in time; its supervisor may still make it ready") // not a refusal: the box may still come up
 		}
@@ -323,13 +322,6 @@ func (s *sup) finished() {
 		}
 		return nil
 	})
-}
-
-// powerOff powers the supervisor's VM off at once, keeping it.
-func (s *sup) powerOff() {
-	if k, ok := s.vm.(keeper); ok {
-		k.PowerOff(s.name, s.runPID)
-	}
 }
 
 // beatEvery is how often a supervisor marks itself alive (beat), so a stop

@@ -6,6 +6,8 @@
 #
 # usage: scripts/public-sync.sh <commit> [--push]
 # Without --push it makes the commit, scans the tree and prints what changed, and pushes nothing.
+# It refuses a tree that carries a name on the private list: private-names.txt on the branch public-sync-names of
+# the private origin, never in a published tree (docs/public-sync.md, "Private names").
 # It pushes nothing while a hold is on (a file under public-hold/: a security fix not yet on our machines).
 # Needs git, gitleaks, python3, gh and write access. Run --push again after staging CI passes.
 set -euo pipefail
@@ -115,6 +117,160 @@ if [ "$unreviewed" -ne 0 ]; then
 	fi
 fi
 
+# Our own machines', repositories' and people's names. The list cannot be in the tree (the whole tree goes over),
+# so it is read from a branch of the private origin, as it is now. The names are read from the git objects of the
+# commit, so every file and path that goes over is read. This check's own lines name a list entry by its line number
+# and never print the name; the hold and gitleaks lines above print paths as they are. Anything that stops the check
+# counts as a failed check.
+names_failed=0
+if git fetch --quiet --no-tags origin refs/heads/public-sync-names && git cat-file blob FETCH_HEAD:private-names.txt >"$work/names"; then
+	status=0
+	python3 -I - "$work/names" "$sha" <<'PY' || status=$?
+import hashlib, re, subprocess, sys
+
+LIST = "private-names.txt"
+REVIEWED = ".names-reviewed"
+# An escape ends in a letter or digit, which would hide the start of a name written straight after it.
+ESCAPES = re.compile(r"(?:\x1b|\\(?:x1[bB]|033|u001[bB]|e))\[[0-9;?]*[A-Za-z]|\\(?:x[0-9a-fA-F]{2}|u[0-9a-fA-F]{4}|[abfnrtv0])|%[0-9a-fA-F]{2}")
+
+def say(text):
+    print("public-sync: " + text, file=sys.stderr)
+
+def refuse(text):
+    say(text)
+    sys.exit(3)
+
+def git(*args, **kw):
+    return subprocess.run(["git", "--no-replace-objects", *args], check=True, stdout=subprocess.PIPE, **kw).stdout
+
+def entries(path):
+    try:
+        text = open(path, "rb").read().decode("utf-8-sig")
+    except UnicodeDecodeError:
+        refuse(LIST + " is not UTF-8")
+    out = []
+    for number, line in enumerate(text.split("\n"), 1):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        # A comment cut off the end of an entry could cut a regular expression short.
+        if re.search(r"\s#", line):
+            refuse("%s line %d has ' #': a comment goes on its own line" % (LIST, number))
+        if line[:3].lower() == "re:" and not line.startswith("re:"):
+            refuse("%s line %d: write re: in lower case" % (LIST, number))
+        if line.startswith("re:"):
+            source = line[3:]
+        else:
+            source = r"(?<!\w)" + re.escape(line) + r"(?!\w)"
+        # The error text would quote the entry, so only its line is named.
+        try:
+            pattern = re.compile(source, re.IGNORECASE)
+        except Exception:
+            refuse("%s line %d is not a valid regular expression" % (LIST, number))
+        if not source or pattern.search(""):
+            refuse("%s line %d matches the empty string" % (LIST, number))
+        out.append((number, pattern))
+    if not out:
+        refuse(LIST + " lists nothing")
+    return out
+
+def found(text, names):
+    plain = ESCAPES.sub(" ", text)
+    return [n for n, pattern in names if pattern.search(text) or pattern.search(plain)]
+
+def shown(path, names):
+    masked = "/".join("***" if found(part, names) else part for part in path.split("/"))
+    # A match across a slash is in no one part.
+    return "***" if found(masked, names) else masked
+
+# A file's lines as (number, text, the bytes a reviewed entry hashes). A file with a NUL or a byte order mark may
+# hold UTF-16, so it is read that way too, in both byte orders.
+def lines(blob):
+    for number, line in enumerate(blob.split(b"\n"), 1):
+        line = line.rstrip(b"\r")
+        yield number, line.decode("utf-8", "replace"), line
+    if b"\0" in blob or blob[:2] in (b"\xff\xfe", b"\xfe\xff"):
+        for encoding in ("utf-16-le", "utf-16-be"):
+            for number, line in enumerate(blob.decode(encoding, "replace").split("\n"), 1):
+                line = line.rstrip("\r")
+                yield number, line, line.encode("utf-8", "replace")
+
+def main(list_path, commit):
+    names = entries(list_path)
+    files = []
+    for record in git("ls-tree", "-r", "-z", "--full-tree", commit).split(b"\0"):
+        if record:
+            meta, path = record.split(b"\t", 1)
+            _, kind, oid = meta.split()
+            files.append((path.decode("utf-8", "replace"), kind, oid))
+    # One process for every blob; a submodule entry has a path and nothing to read.
+    wanted = [oid for _, kind, oid in files if kind == b"blob"]
+    stream = git("cat-file", "--batch", input=b"".join(oid + b"\n" for oid in wanted))
+    blobs, at = {}, 0
+    for oid in wanted:
+        end = stream.index(b"\n", at)
+        size = int(stream[at:end].split()[2])
+        blobs[oid] = stream[end + 1:end + 1 + size]
+        at = end + size + 2
+
+    reviewed = set()
+    for path, kind, oid in files:
+        if path == REVIEWED and kind == b"blob":
+            for line in blobs[oid].decode("utf-8", "replace").split("\n"):
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    reviewed.add(tuple(line.rsplit(None, 1)))
+
+    bad = 0
+    for path, kind, oid in files:
+        in_path = found(path, names)
+        label = shown(path, names)
+        for n in in_path:
+            bad += 1
+            say("private name in a path: %s (%s line %d); rename it" % (label, LIST, n))
+        for number, text, line in lines(blobs.get(oid, b"")):
+            hits = found(text, names)
+            if not hits:
+                continue
+            digest = hashlib.sha256(line).hexdigest()
+            # A path with a name in it, and the reviewed file itself, cannot be allowed: the entry is published.
+            allowable = not in_path and path != REVIEWED
+            if allowable and (path, digest) in reviewed:
+                continue
+            for n in hits:
+                bad += 1
+                say("private name at %s:%d (%s line %d)" % (label, number, LIST, n))
+            if allowable:
+                say("  if the mention is meant to be public, its %s line is: %s %s" % (REVIEWED, path, digest))
+    if bad:
+        refuse("%d unreviewed private-name hit(s) (above)" % bad)
+
+try:
+    main(*sys.argv[1:])
+except Exception as err:
+    say("the private-name scan failed (%s)" % type(err).__name__)
+    sys.exit(1)
+PY
+	case "$status" in
+	0) ;;
+	3) names_failed=1 ;;
+	*) echo "public-sync: the private-name check failed (exit $status)" >&2; exit 1 ;;
+	esac
+else
+	names_failed=1
+	cat >&2 <<'HELP'
+public-sync: cannot read private-names.txt on the branch public-sync-names of origin. If there is no such branch,
+write the list to a file outside the repository (one name a line; docs/public-sync.md, "Private names"), then:
+  blob=$(git hash-object -w /path/to/private-names.txt)
+  tree=$(printf '100644 blob %s\tprivate-names.txt\n' "$blob" | git mktree)
+  git push origin "$(git commit-tree "$tree" -m 'The names a public sync refuses'):refs/heads/public-sync-names"
+HELP
+fi
+if [ "$names_failed" -ne 0 ] && [ "$push" = "--push" ]; then
+	echo "public-sync: refusing --push while the private-name check does not pass" >&2
+	exit 1
+fi
+
 # Staging is append-only. Accept only a linear sequence of public snapshots
 # whose trees are represented in this private commit's history.
 identity="$NAME <$EMAIL>"
@@ -148,8 +304,11 @@ else
 		GIT_AUTHOR_NAME="$NAME" GIT_AUTHOR_EMAIL="$EMAIL" GIT_COMMITTER_NAME="$NAME" GIT_COMMITTER_EMAIL="$EMAIL" \
 			git -c commit.gpgsign=false commit-tree "$sha^{tree}" -p "$parent")"
 fi
-git diff --stat "$public_main" "$new" >"$work/.stat"
-sed -n 1,40p "$work/.stat"
+# The change summary lists paths, so it is left out while a name may be in one.
+if [ "$names_failed" -eq 0 ]; then
+	git diff --stat "$public_main" "$new" >"$work/.stat"
+	sed -n 1,40p "$work/.stat"
+fi
 echo "public-sync: commit $new (tree of $sha) on public main $public_main"
 if [ "$push" = "--push" ]; then
 	if [ "$new" != "$parent" ]; then
@@ -170,8 +329,13 @@ if [ "$push" = "--push" ]; then
 	}
 	git push --quiet --no-verify --no-follow-tags "$PUBLIC" "$new:refs/heads/main"
 	echo "public-sync: pushed $new to $PUBLIC main"
-elif [ -n "$held" ]; then
-	printf '%s\n' "$held" | sed 's/^/public-sync: not pushed, and --push would refuse: held by /' >&2
+elif [ -n "$held" ] || [ "$names_failed" -ne 0 ]; then
+	if [ "$names_failed" -ne 0 ]; then
+		echo "public-sync: not pushed, and --push would refuse: the private-name check does not pass (above)" >&2
+	fi
+	if [ -n "$held" ]; then
+		printf '%s\n' "$held" | sed 's/^/public-sync: not pushed, and --push would refuse: held by /' >&2
+	fi
 else
 	echo "public-sync: not pushed (pass --push)"
 fi

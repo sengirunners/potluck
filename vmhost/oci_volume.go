@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
@@ -220,25 +221,23 @@ func (o ociCLI) readCOW(vm string) (cli string, vols []string, err error) {
 }
 
 // dropCOW deletes a box's cow volumes (Destroy, once the container is gone).
-func (o ociCLI) dropCOW(vm string) {
+// nil: none is left. Until then its file stays, for the next try (sweepCOW).
+func (o ociCLI) dropCOW(vm string) error {
 	if o.stateDir == "" || filepath.Base(vm) != vm {
-		return
+		return nil
 	}
 	_, vols, err := o.readCOW(vm)
-	if err != nil {
-		return
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
 	}
-	if len(vols) > 0 {
-		if o.inUse(vols...) { // a container still names one: never pulled from under it
-			fmt.Fprintln(os.Stderr, "potluck-driver-tart: cow volumes of", vm, "are still in use; kept for the next sweep")
-			return
-		}
-		if err := o.rmVolumes(vols...); err != nil {
-			fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
-			return // the file stays: the next sweep tries again (sweepCOW)
-		}
+	if err == nil {
+		err = o.dropOwn(vols)
+	}
+	if err != nil {
+		return err
 	}
 	_ = os.Remove(o.cowFile(vm))
+	return nil
 }
 
 // sweepCOW deletes the cow volumes listed under oci-cow for each box keep
@@ -266,12 +265,14 @@ func (o ociCLI) sweepCOW(keep func(vm string) bool) {
 			continue
 		}
 		if cli == "" { // written before the CLI was noted: this CLI's if its daemon has the volumes
-			if _, err := o.run("volume", "inspect", vols[0]); err == nil {
+			if _, err := o.ask("volume", "inspect", vols[0]); err == nil {
 				cli = o.bin
 			}
 		}
 		if cli == o.bin {
-			o.dropCOW(vm)
+			if err := o.dropCOW(vm); err != nil {
+				fmt.Fprintln(os.Stderr, "potluck-driver-tart: cow volumes of", vm, "kept for the next sweep:", err)
+			}
 		}
 	}
 }
@@ -388,7 +389,7 @@ func (o ociCLI) DeleteVolume(vol string) error {
 // not answer is in use. A seal waits for it; a measurement, which can take
 // minutes on a large volume, never holds a seal back.
 func (o ociCLI) VolumeInUse(vol string) bool {
-	out, err := o.run("ps", "-a", "--filter", "volume="+vol, "--format", "{{.Names}}")
+	out, err := o.ask("ps", "-a", "--filter", "volume="+vol, "--format", "{{.Names}}")
 	if err != nil {
 		return true
 	}
@@ -404,7 +405,7 @@ func (o ociCLI) VolumeInUse(vol string) bool {
 // answer: yes).
 func (o ociCLI) layeredOn(vol string) bool {
 	for _, label := range []string{ociLowerLabel, ociLowerLabelNew} {
-		if out, err := o.run("volume", "ls", "-q", "--filter", "label="+label+"="+vol); err != nil || strings.TrimSpace(out) != "" {
+		if out, err := o.ask("volume", "ls", "-q", "--filter", "label="+label+"="+vol); err != nil || strings.TrimSpace(out) != "" {
 			return true
 		}
 	}
@@ -415,7 +416,7 @@ func (o ociCLI) layeredOn(vol string) bool {
 // error reading is in use: nothing is deleted on a guess).
 func (o ociCLI) inUse(vols ...string) bool {
 	for _, v := range vols {
-		out, err := o.run("ps", "-a", "-q", "--filter", "volume="+v)
+		out, err := o.ask("ps", "-a", "-q", "--filter", "volume="+v)
 		if err != nil || strings.TrimSpace(out) != "" {
 			return true
 		}

@@ -98,7 +98,13 @@ A task is `potluck run`'s box job with an agent in it:
    - writes the commits since the pushed commit to a git bundle in the job's `out` directory, or marks that there
      are none.
    It exits with the agent's exit code (125 if the agent could not be started).
-7. The agent's output is followed to the terminal as `potluck run` does.
+7. The agent's output is followed to the terminal as `potluck run` does. When it stops for 2 minutes while the
+   sandbox's status says it is up, Potluck reads on from where it stopped until the agent ends, at most 2.5 minutes past
+   `--timeout` (one to stop the agent and bundle its work, 90 s to spare), never past the sandbox's planned end.
+   An agent still unread then is killed and the task is a `timeout` (exit 124), after one try to bring its commits back;
+   if those show that it had finished, the task is `lost`, since nobody read its exit, with its commits in `ref`. When the
+   sandbox is up but refuses the output for good, the commits come back as soon as they are there. Without `--within`, a
+   machine whose status cannot be read either is given up on after the same 2 minutes.
 8. When the agent has exited (with any exit code but 125), the `out` directory is copied back (as `potluck
    sandbox cp` copies one). The bundle must be a regular file that `git bundle verify` accepts; it is then fetched
    into `refs/potluck/agent-task/<sandbox id>` in your checkout, with git's hooks off and its objects checked
@@ -109,8 +115,9 @@ A task is `potluck run`'s box job with an agent in it:
    The task retains exit 124 for a deadline or exit 130 for Ctrl-C while returning the recovered ref.
    An agent that exits 124 itself is an ordinary completed task: its commits come back.
    If collection fails, Potluck spends up to two seconds of the collection budget checking the sandbox.
-   A confirmed lost sandbox cannot serve a copy. Potluck reports the original error and releases the
-   handle unless you passed `--keep`. The task reports `lost` even if the command exited successfully.
+   A sandbox confirmed `lost`, `reclaimed` or `expired` cannot serve a copy. Potluck reports the original error and releases the
+   handle unless you passed `--keep`. The task reports `lost` even if the command exited successfully, and
+   `--json` says how the sandbox ended in `lost`.
    A timeout or interrupt keeps its own status. If the sandbox is ready or its status is uncertain,
    Potluck keeps it until its lease ends and prints the commands to try copying the work, extending the
    lease or removing the sandbox.
@@ -118,14 +125,16 @@ A task is `potluck run`'s box job with an agent in it:
 The agent's deadline is enforced inside the box with GNU `timeout`, with up to 10 seconds between TERM
 and KILL. The image must ship it. Potluck reserves one minute beyond the agent deadline for shutdown
 and bundling, and up to 30 seconds afterward to copy and fetch the result. These bounds also apply to
-interrupt recovery; a second Ctrl-C during shutdown stops waiting and kills the command. A box that
-is lost or forcibly killed before its bundle is ready cannot return its work. Ordinary descendants
+interrupt recovery, also while the output cannot be read, if the sandbox's status says it is up: the
+agent is sent TERM, and its work is copied once, after that minute. A second Ctrl-C during shutdown stops
+waiting, kills the command and copies nothing. A box that is lost or forcibly killed before its bundle is
+ready cannot return its work. Ordinary descendants
 are stopped before collection; a process that deliberately escapes its process group is outside this
 shutdown mechanism.
 
 `potluck agent-task` exits with the agent's exit code. When the agent exited 0 but its commits did not come back,
 it exits 1 and says why. With `--json`, stdout is one object: `potluck run`'s
-fields (`handle`, `target`, `commit`, `pid`, `state`, `exit`, `error`, `kept`, `released`, `seconds`) and `agent`,
+fields (`handle`, `target`, `commit`, `pid`, `state`, `exit`, `error`, `lost`, `kept`, `released`, `seconds`) and `agent`,
 `error_code` (typed API code, `no_target` for placement with no fitting binding, or `placement` for a receipt
 that did not prove `--image-digest`/`--vm`), `placement` (the receipt, only with those flags), `setup_s` (command
 entry through the spawn response; absent when no agent started), and `phases` (seconds for preparation,
@@ -137,6 +146,13 @@ base-fill time and the inclusive acquire time with dependencies; these overlap a
 stderr line names them after start.
 It also includes `ref` (absent when there are no commits), `commits` (how many past `commit`) and `last` (the agent's last 20
 lines of stdout); the agent's output then goes to stderr.
+
+`lost` is there when the sandbox itself ended under the task, whether its output was still followed or its commits
+were being copied: `{"state", "code"?, "why"?, "limit_mb"?}`. `"code": "out_of_memory"` means a kill for memory was
+recorded. A size with more than `limit_mb` may help, but on most setups a machine that itself ran short of memory looks
+the same. A `lost` task with an `exit` under 128 had finished its command, and only its commits did not come back: what
+it did outside the sandbox is done, so do not run it again on `lost` alone. The codes, and what an `exit` of 128 or more
+means with `lost`, are in `docs/daemon.md`, Jobs, and `docs/protocol.md`, Why a handle ended.
 
 An optional `diagnostic` distinguishes a failed attempt to deliver the credential to the sandbox
 (`credential_delivery_failed`) from Claude exiting 1 with a recognized login message in recent
@@ -157,6 +173,8 @@ again at the host's retry time, with the same request id, for up to this long. U
 is 0 (fail at once): a caller with its own deadline sets how much of it the wait may take. A hard refusal
 never waits. `--timeout` starts when the agent does, after the wait.
 
+`--retry-lost`, `--grow-on-oom` and `--within` are in the next section.
+
 `--deps npm[:path]`, `--deps-scripts` and `--deps-wait` take the same dependency recipes as
 `potluck run`. Layers mount beside the pushed checkout; the agent starts at the checkout root.
 Recipes are read locally before placement, and a mismatch with the pushed commit warns as for `run`.
@@ -165,6 +183,69 @@ Recipes are read locally before placement, and a mismatch with the pushed commit
 not support an option, the task is refused before placement. Claude uses its own defaults. Codex requires a model and does not accept an effort flag.
 Claude runs with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in its environment.
+
+## Running a task again
+
+A task runs once. Two flags, both off by default, run it again when its sandbox was lost under it:
+
+```sh
+potluck agent-task --prompt-file task.md --retry-lost 3 --grow-on-oom --within 4h
+```
+
+**A rerun repeats what the agent did outside its sandbox.** Potluck can throw away a lost sandbox, not a message sent,
+a comment posted or a branch pushed from it. An agent whose image, prompt or checkout gives it secrets of its own can do
+such things before its sandbox is lost, and a rerun does them again. Use these flags for tasks that only make commits,
+or that are safe to do twice.
+
+| what happened | then |
+| --- | --- |
+| the sandbox was killed for memory (`lost.code` `out_of_memory`) | with `--grow-on-oom`, one more run on the smallest size offered with more memory. A second kill for memory, or no larger size, fails and names each size. Without the flag it is not run again |
+| the sandbox was `lost` or `reclaimed`, with code `signal`, no code, or one this version does not know | with `--retry-lost N`, a fresh sandbox of the same size, up to N times, after holds of 0, 10, 20, then 40 minutes. After a growth, the same size is the larger one |
+| the command had finished (an `exit` under 128), or its own result came back | never, even if its commits did not come back |
+| an `exit` of 128 or more | only when the sandbox's status confirmed that it was lost |
+| the sandbox's volumes ended it (`volume_quota`), it `expired`, or someone released it | never |
+| the agent failed, ran past `--timeout`, or was interrupted; the first run could not be placed, or a run not started | never |
+
+- A driver or host from before `why_code` sends no code: its sandboxes count as lost, and never grow.
+- A sandbox lost while the commit was still being pushed into it counts as lost too.
+- `--on` keeps every run on the machine it names, a larger size included. Without it, a size counts as offered when
+  a machine this pool may place on states it, even one that is full now. With `--image`, only sizes that lend that image
+  count; a machine too old to list its images is taken to lend it, and refuses the run if it does not.
+- Two agents never run at once. A task runs again only once its last sandbox's status says that it was lost or taken
+  back. Output that cannot be read does not say so: the machine may be out of touch while the agent works on, or
+  finishes. Potluck then keeps asking, releases nothing, and once the sandbox answers reads its output on from where it
+  stopped, so an agent that finished meanwhile is collected as usual. With no answer by the end of the agent's time it
+  asks on for as long as `--within` leaves time for another run (when one is left), then tries once to bring the commits
+  back, releases the sandbox and stops with "nothing confirmed that its sandbox was lost". A machine out of touch for
+  less than about 5 minutes (the sandbox's lease) goes on as if nothing happened. One back after about 5 to 20 minutes
+  has usually ended the sandbox at its lease and reports `expired`, so the task ends and is not run again. A machine
+  that is gone for good is no exception: the pool records its sandbox as lost about 20 minutes after it last answered
+  (the sandbox's lease, then 15 minutes), and the task runs again then.
+- Every run starts from the same commit, with a sandbox, a request id and a credential of its own: `--secret-file` is
+  read again before each sandbox is asked for and again when it is ready (so rotate the file by replacing it whole), and
+  `--lease` leases again. The work of a lost run is not carried into the next one.
+- `--keep` is not taken with either flag.
+
+`--within` is required by both flags and bounds everything together, from the start of the command: waits for room,
+holds and every run. Alone, it bounds the one run. `--timeout` stays one run's agent time; a run gets the smaller of it
+and what `--within` leaves, less two minutes to stop the agent, bring its commits back and end the sandbox. No run
+starts with less than five minutes for its sandbox and agent (`--timeout`, when that is less), and a hold that would
+leave less is not begun: the task ends at once and says so. The first run waits for room as `--wait` says; a rerun waits
+for as long as `--within` allows.
+
+A machine that is gone from the pool, rather than full, when a rerun or a larger size is asked for uses up one
+`--retry-lost`: Potluck asks again for the same size after the next hold. With none left the task ends. A first run
+whose machine is not in the pool ends at once, and so does any run whose request got an answer that leaves open whether
+a sandbox was made.
+
+`--within` counts the time your own machine is asleep, and a clock set back does not make it longer. A machine that
+wakes up past it ends the task then.
+
+One line on stderr says why the task runs again, on what size, and when. With `--json`, `attempts` lists every run:
+`{"n", "box"?, "size"?, "state", "exit"?, "lost"?, "seconds", "stdout_file"?, "ref"?}`. The other fields are the last
+run's. `ref` names commits that came back from that run. `--stdout-file` gets the first run's stdout, and run n writes
+`<path>.<n>`; one of those that exists already is refused before anything is placed. Without a retry flag there is no
+`attempts`.
 
 ## Exact placement
 

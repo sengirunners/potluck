@@ -1,6 +1,8 @@
 package vmhost
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/netip"
@@ -68,6 +70,7 @@ type ociCLI struct {
 	engineHost            string
 	engine                *dockerAllocation
 	nativeBound           bool
+	by                    time.Time // when list and delete calls (ask) give up (zero: each after engineCheckWait); set, every run does too
 }
 
 // ociLabelNew labels the containers this driver makes; ociLabel is the label
@@ -76,6 +79,23 @@ const (
 	ociLabel    = "dev.zm.run-target=1"
 	ociLabelNew = "dev.potluck.run-target=1"
 )
+
+// BoxContainer is whether a container is a box's, by either label or by the
+// form of its name, and the box's run id: what follows the state directory's
+// hash in its name, "" for one with another name. No label carries the run
+// id, or the holder a lease is asked under.
+func BoxContainer(name string, labels map[string]string) (run string, box bool) {
+	if form := potluckVMRe.FindString(name); form != "" {
+		return name[len(form):], true
+	}
+	for _, l := range []string{ociLabel, ociLabelNew} {
+		key, _, _ := strings.Cut(l, "=")
+		if labels[key] != "" {
+			return "", true
+		}
+	}
+	return "", false
+}
 
 // ociSharedNets are the CLIs' own networks, which reach the host or its LAN.
 var ociSharedNets = map[string]bool{"bridge": true, "host": true, "default": true, "podman": true, "private": true,
@@ -112,6 +132,9 @@ func (o ociCLI) boundedCommand(wait time.Duration, a ...string) ([]byte, error) 
 
 // run answers stdout only; engine warnings belong in errors, never parsed data.
 func (o ociCLI) run(a ...string) (string, error) {
+	if !o.by.IsZero() {
+		return o.ask(a...)
+	}
 	cmd := o.command(a...)
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -120,6 +143,42 @@ func (o ociCLI) run(a ...string) (string, error) {
 		return "", fmt.Errorf("%s %s: %v: %s", o.bin, strings.Join(a, " "), err, strings.TrimSpace(stderr.String()+" "+string(out)))
 	}
 	return string(out), nil
+}
+
+// errNoAnswer is in the error of an engine that did not answer in its time.
+var errNoAnswer = errors.New("no answer")
+
+// ask is run for what lists and deletes: it never waits on an engine that
+// hangs past o.by, and once that has passed asks nothing more. A delete cut
+// off goes on in dockerd, and the next try finds it done.
+func (o ociCLI) ask(a ...string) (string, error) {
+	if !o.by.IsZero() && !time.Now().Before(o.by) {
+		return "", fmt.Errorf("%s %s: %w: no time was left to ask", o.bin, strings.Join(a, " "), errNoAnswer)
+	}
+	wait := o.wait()
+	ctx, cancel := context.WithTimeout(context.Background(), wait)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, o.bin, a...)
+	cmd.Env, cmd.WaitDelay = dockerEngineEnv(o.engineHost), time.Second
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	switch {
+	case ctx.Err() != nil:
+		return "", fmt.Errorf("%s %s: %w within %v", o.bin, strings.Join(a, " "), errNoAnswer, wait.Round(time.Second))
+	case err != nil:
+		return "", fmt.Errorf("%s %s: %v: %s", o.bin, strings.Join(a, " "), err, strings.TrimSpace(stderr.String()))
+	}
+	return string(out), nil
+}
+
+// wait is what one call to the engine gets: engineCheckWait, or less when
+// o.by comes first.
+func (o ociCLI) wait() time.Duration {
+	if o.by.IsZero() {
+		return engineCheckWait
+	}
+	return min(engineCheckWait, tryTime(o.by))
 }
 
 func (o ociCLI) OSOf(name string) (string, error) {
@@ -484,11 +543,11 @@ func (o ociCLI) List() ([]vmInfo, error) {
 	seen := map[string]bool{}
 	// Two asks: label filters of one ps are all required, not either.
 	for _, label := range []string{ociLabel, ociLabelNew} {
-		out, err := o.command("ps", "-a", "--filter", "label="+label, "--format", "{{.Names}}\t{{.Status}}").Output()
+		out, err := o.ask("ps", "-a", "--filter", "label="+label, "--format", "{{.Names}}\t{{.Status}}")
 		if err != nil {
-			return nil, fmt.Errorf("%s ps: %v", o.bin, err)
+			return nil, err
 		}
-		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
+		for _, line := range strings.Split(strings.TrimSpace(out), "\n") {
 			name, status, ok := strings.Cut(line, "\t")
 			if !ok || name == "" || seen[name] {
 				continue
@@ -500,35 +559,50 @@ func (o ociCLI) List() ([]vmInfo, error) {
 	return vs, nil
 }
 
-func (o ociCLI) Destroy(vm string, runPID int) {
+func (o ociCLI) Destroy(vm string, runPID int, until time.Time) error {
 	if o.host != nil {
-		o.destroyHost(vm, runPID)
-		return
+		return o.destroyHost(vm, runPID, until)
 	}
 	if o.nativeBound || ociKataRuntime(o.runtime) {
 		// Sweeps can clean an exact old run even after its profile drifts.
 		// Kept/warm boxes do not use this bounded path.
 		name := hostParentName(o.stateDir, vm, 0)
 		o.host = &ociHostLease{parent: &ownedHostParent{name: name, path: filepath.Join(hostCgroupRoot, "potluck.slice", name)}}
-		o.destroyHost(vm, runPID)
-		return
+		return o.destroyHost(vm, runPID, until)
 	}
 	if runPID > 0 {
 		_ = syscall.Kill(-runPID, syscall.SIGKILL)
 	}
-	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(200 * time.Millisecond) {
-		_, err := o.run("rm", "-f", "-v", vm) // -v: and any anonymous volume it has (a box this driver made has none: oci_box_volumes.go)
+	// -v: and any anonymous volume it has (a box this driver made has none: oci_box_volumes.go)
+	if err := o.until(until, "rm", "-f", "-v", vm); err != nil {
+		return err
+	}
+	if o.stateDir != "" && filepath.Base(vm) == vm {
+		_ = os.Remove(o.resolvPath(vm)) // the box is gone: so is its resolv.conf
+	}
+	return o.dropDisk(vm, until)
+}
+
+// dropDisk deletes the volumes made for box vm alone, once its container is
+// gone: they are its disk, and it is gone once they are too. A try that comes
+// to them late still gets a second for them all.
+func (o ociCLI) dropDisk(vm string, until time.Time) error {
+	o.by = time.Now().Add(tryTime(until))
+	return errors.Join(o.dropBoxVolumes(vm), // its HOME and VOLUME directories' (oci_box_volumes.go)
+		o.dropCOW(vm)) // its cow copies' (oci_volume.go)
+}
+
+// until runs a command that ends a container, whose name is its last
+// argument, until it works, there is no such container, or until passes.
+func (o ociCLI) until(until time.Time, a ...string) error {
+	for {
+		_, err := o.boundedCommand(tryTime(until), a...)
 		if err == nil || strings.Contains(strings.ToLower(err.Error()), "no such container") {
-			if o.stateDir != "" && filepath.Base(vm) == vm {
-				_ = os.Remove(o.resolvPath(vm)) // the box is gone: so is its resolv.conf
-			}
-			o.dropBoxVolumes(vm) // and its HOME and VOLUME directories' volumes (oci_box_volumes.go)
-			o.dropCOW(vm)        // and its cow volumes (oci_volume.go)
-			return
+			return nil
 		}
-		if !time.Now().Before(deadline) {
-			fmt.Fprintln(os.Stderr, "potluck-driver-tart:", err)
-			return
+		if !time.Now().Before(until) {
+			return err
 		}
+		time.Sleep(200 * time.Millisecond)
 	}
 }

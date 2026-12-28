@@ -476,7 +476,7 @@ func TestCloudHVNoMemoryFilesystemNoNap(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	defer func() { c.l.Destroy("vm1", cmd.Process.Pid); held.Close(); <-done }()
+	defer func() { c.l.Destroy("vm1", cmd.Process.Pid, time.Now().Add(destroyFor)); held.Close(); <-done }()
 	c.until("the guest answers", func() bool { return c.l.Exec("vm1", nil, io.Discard, io.Discard, "true").Run() == nil })
 	mem := c.run("vm1", "sh", "-c", "echo $FAKE_MEM")
 	c.until("the monitor has given up napping", func() bool {
@@ -543,14 +543,14 @@ func TestCloudHVAStoppedVMLeavesNothingInTheHostsMemory(t *testing.T) {
 	kept, _ := c.boot("kept", true)
 	gone, _ := c.boot("gone", false)
 	keptMem, goneMem := plant("kept"), plant("gone")
-	c.l.PowerOff("kept", kept.Process.Pid)
+	c.l.PowerOff("kept", kept.Process.Pid, time.Now().Add(destroyFor))
 	if _, err := os.Stat(keptMem); err == nil {
 		t.Error("a stopped VM's snapshot is still in the host's memory")
 	}
 	if !c.has("kept", "disk.qcow2") {
 		t.Error("the stop took the kept VM's disk")
 	}
-	c.l.Destroy("gone", gone.Process.Pid)
+	c.l.Destroy("gone", gone.Process.Pid, time.Now().Add(destroyFor))
 	if _, err := os.Stat(goneMem); err == nil {
 		t.Error("a destroyed VM's snapshot is still in the host's memory")
 	}
@@ -561,7 +561,7 @@ func TestCloudHVAStoppedVMLeavesNothingInTheHostsMemory(t *testing.T) {
 	}
 	c.until("the killed monitor is gone", func() bool { return !cloudhvMonAlive(c.l.dir("killed")) })
 	killedMem := plant("killed")
-	c.l.Destroy("killed", killed.Process.Pid)
+	c.l.Destroy("killed", killed.Process.Pid, time.Now().Add(destroyFor))
 	if _, err := os.Stat(killedMem); err == nil {
 		t.Error("the snapshot of a destroyed VM whose monitor was killed is still in the host's memory")
 	}
@@ -731,7 +731,7 @@ func TestCloudHVAMonitorThatMayLeaveACoreDoesNotNap(t *testing.T) {
 	}
 	done := make(chan struct{})
 	go func() { _ = cmd.Wait(); close(done) }()
-	defer func() { c.l.Destroy("vm1", cmd.Process.Pid); held.Close(); <-done }()
+	defer func() { c.l.Destroy("vm1", cmd.Process.Pid, time.Now().Add(destroyFor)); held.Close(); <-done }()
 	c.until("the guest answers", func() bool { return c.l.Exec("vm1", nil, io.Discard, io.Discard, "true").Run() == nil })
 	mem := c.run("vm1", "sh", "-c", "echo $FAKE_MEM")
 	time.Sleep(3 * time.Second) // three times what an idle VM of this fixture naps after

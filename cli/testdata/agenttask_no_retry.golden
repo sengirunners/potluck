@@ -1,0 +1,85 @@
+== ends well: exit 0
+{
+  "agent": "claude",
+  "commit": "X",
+  "commits": 0,
+  "exit": 0,
+  "handle": "box:X",
+  "kept": false,
+  "last": [
+    "attempt 1",
+    "fine"
+  ],
+  "phases": {
+    "acquire": N,
+    "cleanup": N,
+    "collect": N,
+    "prepare": N,
+    "push": N,
+    "run": N,
+    "start": N
+  },
+  "pid": X,
+  "released": true,
+  "seconds": N,
+  "setup_s": N,
+  "start_details": {
+    "probe": N,
+    "prompt": N,
+    "secrets": N,
+    "spawn": N
+  },
+  "state": "exited",
+  "target": "solo-c1m2"
+}
+-- stderr
+potluck: X at X
+potluck: X: starting Claude Code (claude -p)
+attempt 1
+fine
+potluck: setup Ns; acquire Ns, push Ns, start Ns (probe Ns, prompt Ns, secrets Ns, spawn Ns), run Ns, collect Ns; total Ns
+== box lost: exit 1
+{
+  "agent": "claude",
+  "commit": "X",
+  "commits": 0,
+  "error": "the command's output is gone (lost, never a pass): conflict: solo-c1m2: the box is not ready; sandbox X was lost (the box was killed: out of memory (limit 2048 MB))",
+  "error_code": "conflict",
+  "handle": "box:X",
+  "kept": false,
+  "last": [
+    "attempt 1"
+  ],
+  "lost": {
+    "code": "out_of_memory",
+    "limit_mb": 2048,
+    "state": "lost",
+    "why": "the box was killed: out of memory (limit 2048 MB)"
+  },
+  "phases": {
+    "acquire": N,
+    "cleanup": N,
+    "collect": N,
+    "prepare": N,
+    "push": N,
+    "run": N,
+    "start": N
+  },
+  "pid": X,
+  "released": true,
+  "seconds": N,
+  "setup_s": N,
+  "start_details": {
+    "probe": N,
+    "prompt": N,
+    "secrets": N,
+    "spawn": N
+  },
+  "state": "lost",
+  "target": "solo-c1m2"
+}
+-- stderr
+potluck: X at X
+potluck: X: starting Claude Code (claude -p)
+attempt 1
+potluck: setup Ns; acquire Ns, push Ns, start Ns (probe Ns, prompt Ns, secrets Ns, spawn Ns), run Ns, collect Ns; total Ns

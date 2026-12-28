@@ -305,7 +305,7 @@ func (s store) readVols() ([]volMeta, error) {
 func (d *drv) volHolders() map[string][]string {
 	h := map[string][]string{}
 	for _, r := range d.st.all() {
-		if !r.live() {
+		if !r.up() {
 			continue
 		}
 		for _, v := range r.Volumes {
@@ -473,7 +473,7 @@ func (d *drv) volumeOver(owner, project string, extra int64) string {
 		}
 	}
 	for _, r := range d.st.all() {
-		if !r.live() || r.Target != d.cfg.Target || r.COWBytes == 0 {
+		if !r.up() || r.Target != d.cfg.Target || r.COWBytes == 0 {
 			continue
 		}
 		all += r.COWBytes
@@ -545,7 +545,7 @@ func volCount(m volMeta, limit int64) int64 {
 func (d *drv) cowBytes(owner string) int64 {
 	var n int64
 	for _, r := range d.st.all() {
-		if r.live() && r.VolOwner == owner && r.Target == d.cfg.Target {
+		if r.up() && r.VolOwner == owner && r.Target == d.cfg.Target {
 			n += r.COWBytes
 		}
 	}
@@ -575,9 +575,10 @@ func (d *drv) dropVolume(m volMeta) bool {
 }
 
 // sweepVolumes deletes this binding's build volumes whose builder is gone
-// (volume_seal.go) and the volumes no box has named for volume_keep_s.
-// Lock held.
-func (d *drv) sweepVolumes() {
+// (volume_seal.go), the volumes no box has named for volume_keep_s, and those
+// of listed (LayerVolumes, asked before the lock) that no file names. Lock held:
+// a later box may name the same volume again.
+func (d *drv) sweepVolumes(listed []string) {
 	if _, ok := d.vm.(volumer); !ok {
 		return
 	}
@@ -600,7 +601,7 @@ func (d *drv) sweepVolumes() {
 			d.dropVolume(m)
 		}
 	}
-	d.dropOrphans()
+	d.dropOrphans(listed)
 }
 
 // dropOrphans deletes this state directory's layer volumes (<prefix>v<hex>,
@@ -608,8 +609,9 @@ func (d *drv) sweepVolumes() {
 // file is written (takeVolumes, under the lock), so one with none is left
 // from a delete, or made again by a helper that mounted it by name after
 // its delete (the CLIs make a missing named volume on run --mount). Never
-// one a container mounts (DeleteVolume refuses it). Lock held.
-func (d *drv) dropOrphans() {
+// one a container mounts (DeleteVolume refuses it). names was listed before
+// the lock, so the file of every volume in it was written by now. Lock held.
+func (d *drv) dropOrphans(names []string) {
 	v, ok := d.vm.(volumer)
 	if !ok {
 		return
@@ -617,10 +619,6 @@ func (d *drv) dropOrphans() {
 	metas, err := d.st.readVols()
 	if err != nil {
 		return // a file it cannot read may name a volume: nothing is deleted on a guess
-	}
-	names, err := v.LayerVolumes()
-	if err != nil {
-		return
 	}
 	known := map[string]bool{}
 	for _, m := range metas {

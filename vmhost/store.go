@@ -55,7 +55,8 @@ type record struct {
 	RanMs                   int64            // a persistent box: milliseconds up before Seg
 	Starts                  int              // a persistent box: starts after a stop (0: the first boot, which clones)
 	Finished                int              // a persistent box: 1 + the Starts whose supervisor finished with the VM
-	State, Why              string
+	State                   string
+	cause                                  // why it ended or stopped (boxend.go)
 	NoRoom                  *protocol.Busy // a failed start's: the admission controller had no room (Why its reason)
 	OS, VM, Image           string
 	Remote, Ref, Commit     string
@@ -78,6 +79,11 @@ type record struct {
 	Seal                    bool        // released with seal while ready: its build volumes are that release's to seal (volume_seal.go)
 	Keep                    []string    // that release's keep: all its build volumes keep when sealed (volume_keep.go)
 	Rules                   string      // a Tart box: why it may reach an address this Mac gained since it booted ("": it may not; softnetwatch.go)
+	Ending                  bool        // it ended (State, End) or stopped, and its VM is not known to be gone yet (ending.go)
+	MidStart                bool        // an Ending record's end found it still starting (mayMake)
+	EndTried                time.Time   // when a sweep last tried to end an Ending record's VM
+	EndFails                time.Time   // when a sweep's try first failed
+	EndWhy                  string      // why the last try to end an Ending record's VM failed (job's Stuck)
 	Answered                bool        // its acquire answered its handle but could not write progress ready (progress.go)
 
 	asOf time.Time // never stored: the instant a spend is counted to while no End says (stamp)
@@ -87,12 +93,13 @@ func (r record) live() bool {
 	return r.State == stStarting || r.State == stRunning || r.State == stReady
 }
 
-// wireState is the state SPEC 20 sees.
+// wireState is the state SPEC 20 sees. An end shows once the VM is gone, a
+// finished run's at once (ending.go).
 func (r record) wireState() string {
-	if r.State == stStarting && r.Kind == "box" {
+	if (r.State == stStarting || r.unsaid()) && r.Kind == "box" {
 		return stReady
 	}
-	if r.State == stStarting {
+	if r.State == stStarting || r.unsaid() {
 		return stRunning
 	}
 	return r.State
@@ -360,16 +367,23 @@ func (s store) update(id string, f func(*record) error) (record, error) {
 	var r record
 	err := s.locked(func() error {
 		var err error
-		if r, err = s.load(id); err != nil {
-			return err
-		}
-		if err = f(&r); err != nil {
-			return err
-		}
-		s.stamp(&r)
-		return s.save(r)
+		r, err = s.change(id, f)
+		return err
 	})
 	return r, err
+}
+
+// change is update for a caller that holds the lock.
+func (s store) change(id string, f func(*record) error) (record, error) {
+	r, err := s.load(id)
+	if err != nil {
+		return r, err
+	}
+	if err = f(&r); err != nil {
+		return r, err
+	}
+	s.stamp(&r)
+	return r, s.save(r)
 }
 
 // vmPrefix named this state directory's VMs before the rename's step 2

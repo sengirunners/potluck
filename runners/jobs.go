@@ -1504,7 +1504,8 @@ func (s *Service) sweeper(ctx context.Context) {
 }
 
 // Sweep releases boxes whose job (the one that runs on the box) ended without
-// a delivery (renewing those still running), deletes our runners (potluck-*, zm-*) no live job holds, reads
+// a delivery (renewing those still running), stands down jobs GitHub has on another broker's runner whose
+// in_progress never came (ranElsewhere, booting boxes included), deletes our runners (potluck-*, zm-*) no live job holds, reads
 // connected repositories' settings due again (checkRepos), queues the retire of idle runners that served
 // forks while allow_fork_prs is off (retireOpen), and forgets old deliveries and states (jobsKept).
 func (s *Service) Sweep(ctx context.Context) {
@@ -1565,16 +1566,22 @@ func (s *Service) Sweep(ctx context.Context) {
 				continue
 			}
 			_ = s.githubEnded(ctx, on, gj.Conclusion, gj.RunnerName)
-		case j.handle != "":
+		default:
 			if !j.started && gj.Status == "in_progress" && gj.RunnerName != "" && !s.ours(gj.RunnerName) {
 				// Its in_progress never stood it down (a backstop): another
-				// broker's runner has it, so this box serves nothing.
+				// broker's runner has it, so this box serves nothing. A box
+				// still booting (no handle: launch records it once the acquire
+				// returns) is stood down too: its row ends, and launch's
+				// record step releases the box.
 				if s.ranElsewhere(ctx, j.id, gj.RunnerName) != nil {
 					continue
 				}
 				if j, err = s.job(ctx, j.id); err != nil || j.state != jobServing {
 					continue // stood down; else another job took its runner: renewed below
 				}
+			}
+			if j.handle == "" {
+				continue // its box still boots: nothing to start or renew yet
 			}
 			if !j.started && gj.Status == "in_progress" && gj.RunnerName == j.runner {
 				if s.startRuntime(ctx, j.id, on, &gj) != nil {

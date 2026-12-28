@@ -82,6 +82,10 @@ const depsBodyMax = computeapi.DepsBytesMax/3*4 + 4<<20
 // recipe, which may take exec's longest timeout.
 const depsBuildTTLS = execMaxS + 300
 
+// depsSealFor is how long a builder not gone yet is asked again to release
+// and seal: inside the two minutes a driver leaves its volume for that.
+const depsSealFor = 90 * time.Second
+
 // forwardedDeps is how many layers an acquire body a member's proxy
 // forwards asks for, and its deps_wait_s (relay_routes.go): 0 layers for
 // any other call, or a body that is not an acquire's JSON (the authority
@@ -118,7 +122,7 @@ func DepsAnswerWithin(n, waitS int) time.Duration {
 	if n == 0 {
 		return 0
 	}
-	build := time.Duration(depsBuildTTLS)*time.Second + 2*(rt.AcquireLimit+rt.RelaySlack) + 2*(rt.VerbLimit+rt.RelaySlack) +
+	build := time.Duration(depsBuildTTLS)*time.Second + 2*(rt.AcquireLimit+rt.RelaySlack) + 2*(rt.VerbLimit+rt.RelaySlack) + depsSealFor +
 		2*(rt.AcquireLimit+rt.RelaySlack)
 	return time.Duration(waitS)*time.Second + time.Duration(2*n)*build
 }
@@ -636,7 +640,13 @@ func (s *Service) buildLayer(ctx context.Context, t core.Target, b computeapi.Ru
 	if why == "" { // only after the recipe exited 0; the driver deletes all but l.keep before it seals
 		args = map[string]any{"seal": true, "keep": l.keep}
 	}
-	if rerr := s.releaseRow(bctx, t.Project.ID, db, b, h.Handle, h.RequestID, args); rerr != nil && why == "" {
+	rerr := s.releaseRow(bctx, t.Project.ID, db, b, h.Handle, h.RequestID, args)
+	// Not gone yet (docs/protocol.md): asked again while the driver may still seal.
+	for by := time.Now().Add(depsSealFor); why == "" && api.IsCode(rerr, api.CodeUnavailable) && time.Now().Before(by); {
+		time.Sleep(s.depsRetry(2))
+		rerr = s.releaseRow(bctx, t.Project.ID, db, b, h.Handle, h.RequestID, args)
+	}
+	if rerr != nil && why == "" {
 		if api.IsCode(rerr, api.CodeBadRequest) { // the driver refused the seal's args: end the builder anyway, which deletes the volume
 			_ = s.releaseRow(bctx, t.Project.ID, db, b, h.Handle, h.RequestID, nil)
 		}
