@@ -13,7 +13,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"fmt"
-	"regexp"
 	"strings"
 	"time"
 
@@ -33,27 +32,10 @@ const relaySlack = rt.RelaySlack
 // the host's own business.
 const remoteDriver = "remote"
 
-// machineName is the <machine> of a remote binding's name: path-safe, so it
-// is no more than a handle's or a URL's segment.
-var machineName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$`)
-
-// RemoteName is the name a host's binding has at an authority.
-func RemoteName(binding, machine string) string { return binding + "@" + machine }
-
-// SplitRemoteName takes <binding>@<machine> apart; ok is false for any other
-// name (a local binding's name never holds an @).
-func SplitRemoteName(name string) (binding, machine string, ok bool) {
-	binding, machine, ok = strings.Cut(name, "@")
-	if !ok || !rt.ValidName(binding) || !machineName.MatchString(machine) {
-		return "", "", false
-	}
-	return binding, machine, true
-}
-
 // remoteStub is the binding for name with no advert behind it (a handle's
 // verbs still go to its host).
 func remoteStub(projectID, name string) (computeapi.RunTarget, bool) {
-	binding, machine, ok := SplitRemoteName(name)
+	binding, machine, ok := rt.SplitRemoteName(name)
 	if !ok {
 		return computeapi.RunTarget{}, false
 	}
@@ -65,7 +47,7 @@ func remoteStub(projectID, name string) (computeapi.RunTarget, bool) {
 // class and lifetime cap are the advert's; it carries no config, images, repo
 // or budget (those are the host's own).
 func remoteFromAdvert(projectID string, ra HostAdvert) (computeapi.RunTarget, bool) {
-	b, ok := remoteStub(projectID, RemoteName(ra.Binding, ra.Machine))
+	b, ok := remoteStub(projectID, rt.RemoteName(ra.Binding, ra.Machine))
 	if !ok {
 		return b, false
 	}
@@ -121,7 +103,7 @@ func (s *Service) filling(ctx context.Context, project string) bool {
 // for a moment may be back on the next ask.
 func notAdvertised(b computeapi.RunTarget) error {
 	return api.Errorf(api.CodeUnavailable, "%s advertises no run target %s now (is it running and sharing it with this project?)", b.Host, b.HostBinding).
-		WithData(computeapi.TargetNotListed{Name: RemoteName(b.HostBinding, b.Host)})
+		WithData(computeapi.TargetNotListed{Name: rt.RemoteName(b.HostBinding, b.Host)})
 }
 
 // remoteDescribe is a remote binding's describe: the host's last advert.
@@ -150,6 +132,14 @@ func (s *Service) hostTrusted(ctx context.Context, b computeapi.RunTarget, what 
 	return api.Errorf(api.CodeForbidden, "%s is a public host: it is given no %s, only secret-free work", b.Host, what).
 		WithHint("if you trust whoever runs it: " + config.Command("machine-class", b.Host, "trusted -P <project>"))
 }
+
+// RemoteName is rt.RemoteName, kept here for the programs that import it
+// from this package.
+func RemoteName(binding, machine string) string { return rt.RemoteName(binding, machine) }
+
+// SplitRemoteName is rt.SplitRemoteName, kept here for the programs that
+// import it from this package.
+func SplitRemoteName(name string) (binding, machine string, ok bool) { return rt.SplitRemoteName(name) }
 
 // remoteViews are the bindings project's machines advertise, as list shows them.
 func (s *Service) remoteViews(ctx context.Context, projectID string, describe bool) []computeapi.RunTargetView {

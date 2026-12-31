@@ -111,6 +111,7 @@ func TestRuntimeDeadlineStopsWithoutRetry(t *testing.T) {
 	if why := f.jobs(t)[9981].Why; !strings.Contains(why, "job time limit reached (60 s") || !strings.Contains(why, "not re-run") {
 		t.Fatal(why)
 	}
+	factsAre(t, "stopped at its time limit", f.jobs(t)[9981], "", "", "yes", "a")
 	f.gh.mu.Lock()
 	f.gh.status[9981] = "completed"
 	f.gh.conclusion[9981] = "failure"
@@ -119,6 +120,7 @@ func TestRuntimeDeadlineStopsWithoutRetry(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.deliver(t, "workflow_job", endEvent(9981, 981, "acme/app", "failure", 1, "pool:sa"))
 	eventually(t, "completion applied", func() bool { return f.svc.Undone(ctx) == 0 })
+	factsAre(t, "ended after its time limit", f.jobs(t)[9981], runners.PhaseEnded, "failure", "yes", "a")
 	f.svc.Sweep(ctx)
 	f.gh.mu.Lock()
 	defer f.gh.mu.Unlock()
@@ -166,6 +168,7 @@ func TestGitHubTimeoutConclusionHasReason(t *testing.T) {
 			f.gh.mu.Unlock()
 			f.svc.Watch(ctx)
 			eventually(t, "completed", func() bool { return f.jobs(t)[9984].State == "done" })
+			factsAre(t, "ended past its limit", f.jobs(t)[9984], runners.PhaseEnded, conclusion, "yes", "a")
 			why := f.jobs(t)[9984].Why
 			if conclusion == "timed_out" {
 				if !strings.Contains(why, "GitHub stopped the job at its workflow time limit") {

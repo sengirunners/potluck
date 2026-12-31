@@ -35,9 +35,12 @@ func syncRepos(t *testing.T) (private, public string) {
 	}
 	// The stand-in for gitleaks lists the folder it was asked to scan, so a test can see what was scanned.
 	// It writes $LEAKS_JSON (default no hits) as its JSON report and exits with $LEAKS_EXIT (gitleaks exits 1
-	// when it finds anything).
+	// when it finds anything). When $LEAKS_FIND is set and a file in the folder holds it, it reports one hit.
 	leaks := "#!/bin/sh\nreport=\nwhile [ $# -gt 0 ]; do case $1 in -r) report=$2; shift;; -s) src=$2;; esac; shift; done\n" +
-		"ls \"$src\" > \"$HOME/scanned\"\n[ -n \"$report\" ] && printf '%s' \"${LEAKS_JSON:-[]}\" > \"$report\"\nexit \"${LEAKS_EXIT:-0}\"\n"
+		"ls \"$src\" > \"$HOME/scanned\"\n" +
+		"if [ -n \"${LEAKS_FIND:-}\" ] && grep -rqF -- \"$LEAKS_FIND\" \"$src\"; then\n" +
+		"  printf '[{\"Fingerprint\":\"found:aws-access-token:1\",\"Secret\":\"%s\"}]' \"$LEAKS_FIND\" > \"$report\"; exit 1\nfi\n" +
+		"[ -n \"$report\" ] && printf '%s' \"${LEAKS_JSON:-[]}\" > \"$report\"\nexit \"${LEAKS_EXIT:-0}\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "gitleaks"), []byte(leaks), 0700); err != nil {
 		t.Fatal(err)
 	}
@@ -513,6 +516,23 @@ func TestPublicSyncReadsEveryFileThatGoesOver(t *testing.T) {
 	commit(t, private, ".gitattributes", "hidden.txt export-ignore\n")
 	commit(t, private, "hidden.txt", "build-box-7\n")
 	refused(t, private, "private name at hidden.txt:1")
+}
+
+// gitleaks scans the files of the commit too, not what git archive would leave of them.
+func TestPublicSyncScansExportIgnoredFiles(t *testing.T) {
+	private, public := syncRepos(t)
+	before := git(t, public, "rev-parse", "main")
+	// Built here, so no key-shaped text is in this file.
+	key := "AKIA" + strings.Repeat("Z7", 8)
+	t.Setenv("LEAKS_FIND", key)
+	commit(t, private, ".gitattributes", "hidden.txt export-ignore\n")
+	commit(t, private, "hidden.txt", "aws_access_key_id = "+key+"\n")
+	if out, err := sync(t, private, ".", "origin/main", "--push"); err == nil || !strings.Contains(out, "refusing --push while gitleaks has unreviewed hits") {
+		t.Fatalf("an export-ignore file with a secret: %v: %s", err, out)
+	}
+	if after := git(t, public, "rev-parse", "main"); after != before {
+		t.Fatalf("public main moved from %s to %s", before, after)
+	}
 }
 
 func TestPublicSyncMatchesNamesAsWholeWords(t *testing.T) {

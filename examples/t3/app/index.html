@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Potluck · T3 Workflows</title>
+    <link rel="icon" href="/mark.svg" />
+    <link rel="stylesheet" href="/app.css" />
+    <script src="/app.js" defer></script>
+  </head>
+  <body>
+    <header>
+      <nav aria-label="Console">
+        <div class="brand"><img src="/mark.svg" alt="" />Potluck</div>
+        <span class="place">T3 Workflows</span>
+        <span id="connection">Connecting…</span>
+        <button class="info" id="help" aria-label="How this works">?</button>
+      </nav>
+    </header>
+    <main>
+      <p id="error" role="alert" hidden></p>
+      <div id="screen" hidden>
+        <div class="intro">
+          <div>
+            <span class="label" id="scope"></span>
+            <h1 id="repo"></h1>
+            <div class="meta">
+              <svg
+                viewBox="0 0 18 20"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                aria-hidden="true"
+              >
+                <circle cx="4" cy="4" r="2.4" />
+                <circle cx="4" cy="16" r="2.4" />
+                <circle cx="14" cy="4" r="2.4" />
+                <path d="M4 6v8m10-8c0 7-10 3-10 8" />
+              </svg>
+              <code id="branch"></code><code id="sha"></code><code id="script"></code>
+            </div>
+          </div>
+          <img src="/art.svg" id="truck" alt="" hidden />
+        </div>
+        <div class="grid">
+          <section class="card options">
+            <h2>Run tests</h2>
+            <div id="providers" role="group" aria-label="Choose a provider">
+              <button data-provider="potluck">
+                <img src="/mark.svg" alt="" />
+                <span
+                  >Potluck<small>Linux sandbox</small><small class="timing" hidden></small
+                ></span>
+                <span class="choice"></span>
+              </button>
+              <button data-provider="sengi">
+                <img src="/sengi.png" alt="" />
+                <span>Sengi<small>Internal jobs</small><small class="timing" hidden></small></span>
+                <span class="choice"></span>
+              </button>
+              <button data-provider="docker">
+                <img src="/docker.svg" alt="" />
+                <span
+                  >Docker<small>Local container</small><small class="timing" hidden></small
+                ></span>
+                <span class="choice"></span>
+              </button>
+              <button data-provider="boat">
+                <img src="/boat.svg" alt="" />
+                <span>Boat<small>Cloud sandbox</small><small class="timing" hidden></small></span>
+                <span class="choice"></span>
+              </button>
+            </div>
+            <fieldset id="sizes" hidden>
+              <legend>Machine size</legend>
+              <div id="machines"></div>
+            </fieldset>
+            <p id="quote"></p>
+            <button id="run" class="primary" disabled>Run tests</button>
+          </section>
+          <section class="card panel">
+            <div class="schedule" id="schedule" hidden>
+              <div class="row">
+                <h2>Truck 12</h2>
+                <span class="label">Today’s route</span>
+              </div>
+              <div class="hours">
+                <span>9:00</span><span>9:30</span><span>10:00</span><span>10:30</span>
+              </div>
+              <div class="lanes">
+                <div class="drop">Oak Street · Drop-off</div>
+                <div class="pickup">Pine Road · Pickup</div>
+              </div>
+            </div>
+            <div id="result" role="status" aria-live="polite"></div>
+          </section>
+        </div>
+        <section class="history">
+          <div class="row">
+            <h2>Run history</h2>
+            <button class="text" id="refresh">Refresh ↻</button>
+          </div>
+          <div id="runs"></div>
+        </section>
+      </div>
+    </main>
+    <dialog aria-labelledby="topic">
+      <div class="row">
+        <h2 id="topic"></h2>
+        <button class="info" id="close" aria-label="Close">×</button>
+      </div>
+      <div id="detail"></div>
+      <button id="confirm" class="primary" hidden></button>
+    </dialog>
+  </body>
+</html>

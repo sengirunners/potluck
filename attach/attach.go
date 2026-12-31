@@ -244,7 +244,7 @@ func Starting(ctx context.Context, v Vars, h Home) *daemonrecord.Record {
 // that serves compute: one that could be the machine's Potluck daemon, and
 // that runs drivers.
 func othersCompute(r daemonrecord.Record) bool {
-	return r.Program != config.Program && r.Serves(wiring.ComputeModules...)
+	return r.Program != config.Program && r.Serves(wiring.ServesCompute...)
 }
 
 // machines reports that Choose may pick r for a potluck with no home named:

@@ -83,6 +83,7 @@ func TestHostAwayPastTheLeaseEndsAFinishedJobsRow(t *testing.T) {
 	if j := f.jobs(t)[9811]; j.State != "done" {
 		t.Errorf("job 9811 after its host stayed away past the lease: %+v; want done", j)
 	}
+	factsAre(t, "after a restart", f.jobs(t)[9811], runners.PhaseEnded, "success", "yes", "a")
 }
 
 // Two jobs of a run on its last attempt lose their boxes. The first one's

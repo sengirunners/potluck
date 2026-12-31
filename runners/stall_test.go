@@ -237,10 +237,12 @@ func TestEndedJobsBoxIsFreedOnceGitHubSaysWhoseItsRunnerIs(t *testing.T) {
 			if f.liveOn(t, "a") != 1 {
 				t.Fatalf("the box was released while GitHub had its runner busy and did not say whose it is: ended %+v", f.jobs(t)[ended])
 			}
+			factsAre(t, "ended, its runner not named", f.jobs(t)[ended], runners.PhaseEnded, "success", "unknown", "")
 			f.gh.mu.Lock()
 			out = false
 			f.gh.mu.Unlock()
 			eventuallyBox(t, "the box freed", func() bool { return f.liveOn(t, "a") == 0 })
+			factsAre(t, "ended on the runner GitHub named", f.jobs(t)[ended], runners.PhaseEnded, "success", "yes", "a")
 		})
 	}
 }

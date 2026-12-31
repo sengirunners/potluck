@@ -79,7 +79,62 @@ fi
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 mkdir "$work/tree" "$work/none"
-git archive "$sha" | tar -x -C "$work/tree"
+# The folder is written from the git objects of the commit, as the private-name check below reads them: git archive
+# leaves out export-ignore paths and rewrites export-subst files, and a checkout applies eol and filter attributes,
+# but the commit goes over as it is. A symlink is written as a file holding its target, so the scan reads what is
+# published and never leaves the folder. A submodule entry is named, with nothing in it to scan (only its commit id
+# goes over). Anything that cannot be written stops the script.
+python3 -I - "$sha" "$work/tree" <<'PY' || { echo "public-sync: cannot write the tree of $sha for gitleaks" >&2; exit 1; }
+import os, subprocess, sys
+
+def main(commit, root):
+    git = ["git", "--no-replace-objects"]
+    listing = subprocess.run(git + ["ls-tree", "-r", "-z", "--full-tree", commit], check=True, stdout=subprocess.PIPE).stdout
+    batch = subprocess.Popen(git + ["cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    for record in listing.split(b"\0"):
+        if not record:
+            continue
+        meta, path = record.split(b"\t", 1)
+        mode, kind, oid = meta.split()
+        name = ascii(os.fsdecode(path))
+        # git refuses such paths itself; here they could leave the folder or be skipped by the scan.
+        if any(part in (b"", b".", b"..") or part.lower() == b".git" for part in path.split(b"/")):
+            raise ValueError("unsafe path %s" % name)
+        if mode == b"160000" and kind == b"commit":
+            print("public-sync: submodule %s at %s: only its commit id goes over; gitleaks scans nothing in it"
+                  % (name, oid.decode()), file=sys.stderr)
+            continue
+        if kind != b"blob" or mode not in (b"100644", b"100755", b"120000"):
+            raise ValueError("%s has mode %s" % (name, mode.decode()))
+        batch.stdin.write(oid + b"\n")
+        batch.stdin.flush()
+        header = batch.stdout.readline().split()
+        if len(header) != 3 or header[0] != oid or header[1] != b"blob":
+            raise ValueError("cannot read %s" % name)
+        size = int(header[2])
+        data = batch.stdout.read(size + 1)
+        if len(data) != size + 1 or data[-1:] != b"\n":
+            raise ValueError("short read of %s" % name)
+        target = os.path.join(root, path)
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        # No symlink is ever written, so no folder above this one is a link; a name met twice (two spellings of
+        # one name on a file system that ignores letter case) is refused.
+        try:
+            fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+        except OSError as err:
+            raise ValueError("cannot write %s (%s)" % (name, type(err).__name__))
+        with os.fdopen(fd, "wb") as f:
+            f.write(data[:-1])
+    batch.stdin.close()
+    if batch.wait() != 0:
+        raise ValueError("git cat-file failed")
+
+try:
+    main(sys.argv[1], os.fsencode(sys.argv[2]))
+except Exception as err:
+    print("public-sync: %s" % (err if isinstance(err, ValueError) else type(err).__name__), file=sys.stderr)
+    sys.exit(1)
+PY
 # Every hit is checked against .gitleaks-reviewed at the top of the published tree: one line per hit that was
 # read and allowed (a fixture or a public value), "<file:rule:line> <sha256 of the matched secret>". The hash pins
 # the reviewed value, so a real secret later put on a listed line is a new hit. Any other hit refuses --push.

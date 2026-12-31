@@ -17,7 +17,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"slices"
 	"strings"
@@ -172,36 +171,15 @@ func (s *Service) handle(f func(*http.Request) (any, error)) http.HandlerFunc {
 	}
 }
 
-// daemonFault is err as a run-target route answers it. An error that is no
-// *api.Error is this daemon's own failure (a database call, the relay's
-// queue), which api.WriteError answers only as "internal error": it is
-// logged with its text here, and the machine's owner on the socket, whose
-// log that is, is answered the text too. Any other caller gets "internal
-// error" alone: the text may name this machine's paths or other projects.
-// A caller that went away is no daemon fault worth an error line: Debug.
+// daemonFault is err as a run-target route answers it (core.DaemonFault):
+// an error that is no *api.Error is logged, and its text answered only to
+// the machine's owner on the socket.
 func (s *Service) daemonFault(r *http.Request, err error) error {
-	var e *api.Error
-	if errors.As(err, &e) {
-		return err
-	}
-	if log := s.d.Log; log != nil {
-		level := slog.LevelError
-		if r.Context().Err() != nil {
-			level = slog.LevelDebug
-		}
-		log.Log(r.Context(), level, "run targets: internal error", "method", r.Method, "path", r.URL.Path, "err", err)
-	}
-	if owner(r.Context()) {
-		return api.Errorf(api.CodeInternal, "internal error: %v", err)
-	}
-	return err
+	return s.d.DaemonFault(r.Context(), "run targets", err, "method", r.Method, "path", r.URL.Path)
 }
 
 // owner is the machine's owner on the socket without a token.
-func owner(ctx context.Context) bool {
-	sub := core.SubjectOf(ctx)
-	return core.IsLocal(ctx) && sub != nil && !sub.Remote && sub.Via == authz.ViaLocal
-}
+func owner(ctx context.Context) bool { return core.MachineOwner(ctx) }
 
 // actingFor is whom an acquire acts for: the caller, or the actor it names
 // when the caller is the machine's owner (who alone acts for another).
@@ -265,7 +243,7 @@ func (s *Service) bindingNamed(ctx context.Context, project, name string) (compu
 			return b, db, err
 		}
 	}
-	if _, _, ok := SplitRemoteName(name); ok { // a host's binding (remote.go)
+	if _, _, ok := rt.SplitRemoteName(name); ok { // a host's binding (remote.go)
 		db, err := s.d.Store.Project(s.d.System().Scope, authz.Write, project)
 		if err != nil {
 			return computeapi.RunTarget{}, nil, err
@@ -298,10 +276,15 @@ func (s *Service) list(r *http.Request) (any, error) {
 		return nil, api.Errorf(api.CodeForbidden, "only the machine's owner lists its run targets' live handles, on the socket without a token")
 	}
 	var db *sql.DB // opened for the first budgeted binding
-	for _, b := range rt.ProjectTargets(s.d.Projects, t.Project.ID) {
+	local := rt.ProjectTargets(s.d.Projects, t.Project.ID)
+	var answers []described
+	if ask {
+		answers = s.describeLocal(r.Context(), local) // all at once (describe_local.go)
+	}
+	for i, b := range local {
 		v := computeapi.RunTargetView{RunTarget: shown(r.Context(), b), Effective: stricter(b, nil), Host: s.d.Config.Machine, HostClass: api.MachineTrusted}
 		if ask {
-			d, err := s.describeOf(r.Context(), b)
+			d, err := answers[i].d, answers[i].err
 			if err != nil {
 				v.Error = errText(err)
 			} else {

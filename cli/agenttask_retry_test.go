@@ -436,7 +436,9 @@ func TestAgentTaskRunsAgain(t *testing.T) {
 	// of its own beside the first.
 	t.Run("a credential and an output file each", func(t *testing.T) {
 		fakeRoomClock(t)
-		p.plan(t, fmt.Sprintf("echo tok-two >%q; %s", p.tok, endReclaimed), "echo second")
+		// Report the killed command's exit so the driver keeps its output
+		// readable even if the box is reclaimed before the first read.
+		p.plan(t, fmt.Sprintf("echo tok-two >%q; %s", p.tok, endReclaimed+" 137"), "echo second")
 		t.Cleanup(func() { _ = os.WriteFile(p.tok, []byte("tok-one\n"), 0o600) })
 		out := filepath.Join(t.TempDir(), "out")
 		r, e, code := p.task(t, bg, "--retry-lost", "1", "--within", "2h", "--stdout-file", out)
@@ -503,9 +505,11 @@ func TestAgentTaskRunsAgain(t *testing.T) {
 
 	// Output that cannot be read is not a box that ended.
 	t.Run("a box that does not answer", func(t *testing.T) {
-		lostAfter, releaseFor := jobLostAfter, runReleaseFor
-		t.Cleanup(func() { jobLostAfter, runReleaseFor = lostAfter, releaseFor })
-		jobLostAfter, runReleaseFor = 0, 100*time.Millisecond
+		// The machine does not answer for the box: no wait for the pool
+		// (TestAgentTaskPoolAway) before what follows.
+		lostAfter, releaseFor, awayFor := jobLostAfter, runReleaseFor, jobAwayFor
+		t.Cleanup(func() { jobLostAfter, runReleaseFor, jobAwayFor = lostAfter, releaseFor, awayFor })
+		jobLostAfter, runReleaseFor, jobAwayFor = 0, 100*time.Millisecond, 0
 		// onWait runs f with the number of each wait, and the box's id.
 		onWait := func(t *testing.T, f func(n int, box string)) {
 			sleep, n := roomSleep, 0
@@ -604,9 +608,9 @@ func TestAgentTaskRunsAgain(t *testing.T) {
 
 	// Without --within the same holds, to the end of --timeout.
 	t.Run("a box that does not answer, no --within", func(t *testing.T) {
-		lostAfter, grace := jobLostAfter, agentTaskGrace
-		t.Cleanup(func() { jobLostAfter, agentTaskGrace = lostAfter, grace })
-		jobLostAfter = 0
+		lostAfter, grace, awayFor := jobLostAfter, agentTaskGrace, jobAwayFor
+		t.Cleanup(func() { jobLostAfter, agentTaskGrace, jobAwayFor = lostAfter, grace, awayFor })
+		jobLostAfter, jobAwayFor = 0, 0
 		// onWait runs f with the number of each wait, and the box's id.
 		onWait := func(t *testing.T, f func(n int, box string)) {
 			sleep, n := roomSleep, 0
@@ -699,7 +703,8 @@ func TestAgentTaskRunsAgain(t *testing.T) {
 					if n != 1 {
 						return
 					}
-					time.Sleep(2 * time.Second) // the agent's work
+					// The driver mutes output only after the agent has committed
+					// and installed its TERM trap. The first wait is our handshake.
 					cancel()
 					if twice {
 						go func() { // once the first one's TERM arrived
@@ -712,7 +717,7 @@ func TestAgentTaskRunsAgain(t *testing.T) {
 						}()
 					}
 				})
-				p.plan(t, `: >"$D/mute-$box"; trap 'echo TERM >>"$D/stopped"; exit 0' TERM; work first; while :; do sleep 0.2; done`)
+				p.plan(t, `trap 'echo TERM >>"$D/stopped"; exit 0' TERM; work first; : >"$D/mute-$box"; while :; do sleep 0.2; done`)
 				began := time.Now()
 				r, e, code := p.task(t, ctx)
 				if code != 130 || r.State != "interrupted" || !r.Released || p.read("stopped") != "TERM" || (r.Ref == "") != twice || time.Since(began) > 50*time.Second {

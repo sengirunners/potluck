@@ -29,6 +29,8 @@ func TestChooseDaemon(t *testing.T) {
 	scratch := supperLater // a second home of supper's
 	scratch.Home, scratch.Socket, scratch.Second = "/u/scratch", "/u/scratch/supper.sock", true
 	kitOnly := daemonrecord.Record{Program: "kitonly", Home: "/u/.kit", Socket: "/u/.kit/k.sock", Modules: []string{"core", "teamlink"}}
+	// A program's daemon from before the pool view serves the rest of compute.
+	older := daemonrecord.Record{Program: "older", Home: "/u/.older", Socket: "/u/.older/o.sock", Modules: []string{"core", "teamlink", "grants", "runners", "runtarget", "usage"}}
 	own := daemonrecord.Record{Program: "potluck", Home: "/tmp/pl", Socket: "/tmp/pl/potluck.sock", Modules: compute}
 	for _, tc := range []struct {
 		name   string
@@ -52,6 +54,7 @@ func TestChooseDaemon(t *testing.T) {
 		{name: "POTLUCK_HOME: another program's running home", facts: Facts{HomeEnv: "/u/.supper"}, live: []daemonrecord.Record{other, supper}, want: "supper"},
 		{name: "POTLUCK_HOME: a home whose daemon serves no compute", facts: Facts{HomeEnv: "/u/.kit"}, live: []daemonrecord.Record{kitOnly}},
 		{name: "one other compute daemon", live: []daemonrecord.Record{supper, kitOnly, own}, want: "supper"},
+		{name: "one other compute daemon, from before the pool view", live: []daemonrecord.Record{older, kitOnly, own}, want: "older"},
 		{name: "none", live: []daemonrecord.Record{kitOnly, own}},
 		{name: "no records", live: nil},
 		{name: "two others", live: []daemonrecord.Record{supper, other}, err: "more than one Potluck daemon (supper's at /u/.supper, other's at /u/.other)"},

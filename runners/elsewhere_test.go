@@ -68,6 +68,7 @@ func TestStartedOnAnotherBrokersRunnerStandsDown(t *testing.T) {
 	if why := f.jobs(t)[9001].Why; !strings.Contains(why, "another runner") || !strings.Contains(why, "potluck-a2-9001") {
 		t.Errorf("why: %q", why)
 	}
+	factsAre(t, "stood down", f.jobs(t)[9001], "", "", "no", "")
 	// The box can be up before its handle is recorded (jobs.go records it after
 	// Acquire returns): then the stand-down is the "as it comes up" line, and
 	// the handle's own write finds the job done and releases the box.
@@ -83,6 +84,7 @@ func TestStartedOnAnotherBrokersRunnerStandsDown(t *testing.T) {
 	if m := f.minted(); len(m) != 1 || f.jobs(t)[9001].State != "done" || len(f.deleted()) != 1 {
 		t.Errorf("after the completion: minted %v, deleted %v, state %s", m, f.deleted(), f.jobs(t)[9001].State)
 	}
+	factsAre(t, "ended with no runner named", f.jobs(t)[9001], runners.PhaseEnded, "", "no", "")
 }
 
 // The same, but GitHub has just given our runner to another job (it refuses
@@ -101,6 +103,7 @@ func TestStandDownKeepsARunnerAnotherJobTook(t *testing.T) {
 	if f.readyBoxes(t) != 1 || len(f.deleted()) != 0 || f.jobs(t)[9101].State != "serving" {
 		t.Fatalf("a busy runner's box: %d up, deleted %v, state %s; want kept", f.readyBoxes(t), f.deleted(), f.jobs(t)[9101].State)
 	}
+	factsAre(t, "its box kept for its busy runner", f.jobs(t)[9101], "", "", "no", "")
 	f.deliver(t, "workflow_job", startEvent(9102, 911, "acme/app", "potluck-a1-9101"))
 	eventually(t, "the swap: the taker carries the box", func() bool {
 		j := f.jobs(t)[9102]
@@ -109,6 +112,9 @@ func TestStandDownKeepsARunnerAnotherJobTook(t *testing.T) {
 	if f.readyBoxes(t) != 1 || len(f.deleted()) != 0 {
 		t.Errorf("after the swap: %d boxes up, deleted %v; want the box kept", f.readyBoxes(t), f.deleted())
 	}
+	js := f.jobs(t)
+	factsAre(t, "its box carrying the taker", js[9101], "", "", "no", "")
+	factsAre(t, "the taker", js[9102], runners.PhaseRunning, "", "yes", js[9101].Target)
 }
 
 // GitHub failing the delete of our runner: the box is kept until GitHub
@@ -158,6 +164,7 @@ func TestWaitingJobRunningElsewhereIsNotServed(t *testing.T) {
 	if m := f.minted(); len(m) != 0 {
 		t.Errorf("minted %v", m)
 	}
+	factsAre(t, "waited, ran elsewhere", f.jobs(t)[9161], "", "", "no", "")
 }
 
 // In progress elsewhere while our box is still coming up (no handle yet):
@@ -215,6 +222,7 @@ func TestStandDownWhileTheBoxBootsKeepsATakenRunner(t *testing.T) {
 	if j := f.jobs(t)[9251]; j.State != "serving" || len(f.deleted()) != 0 {
 		t.Fatalf("a busy runner's box: state %s, deleted %v; want serving, none deleted", j.State, f.deleted())
 	}
+	factsAre(t, "kept for its taken runner", f.jobs(t)[9251], "", "", "no", "")
 	f.deliver(t, "workflow_job", startEvent(9252, 926, "acme/app", "potluck-a1-9251"))
 	eventually(t, "the swap: the taker carries the box", func() bool {
 		j := f.jobs(t)[9252]
@@ -377,6 +385,7 @@ func TestQueuedJobRunningOnAnotherBrokersRunner(t *testing.T) {
 	if why := f.jobs(t)[9301].Why; !strings.Contains(why, "another runner") {
 		t.Errorf("why: %q", why)
 	}
+	factsAre(t, "on another runner when served", f.jobs(t)[9301], "", "", "no", "")
 }
 
 // No in_progress came (a lost delivery): the sweep stands the job down. The

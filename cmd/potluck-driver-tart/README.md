@@ -396,14 +396,21 @@ settings, both off by default; neither needs anything of the image or the job:
 - **A cache**: when a volume named `potluck-cache` exists in the container CLI, every box gets it read-only at
   `/opt/potluck-cache` (no renter can name that volume; delete it and boxes get no mount). A GitHub runner box
   is started using two directories of it, when they are there: `tools/<tool>/<version>/<arch>` (with
-  `<arch>.complete` beside it, as GitHub's hosted tool cache is laid out) is linked per version into the
+  `<arch>.complete` beside it, as GitHub's hosted tool cache is laid out) is put per version into the
   runner's tool directory, so `actions/setup-go` and its kin find a cached version and download nothing, and
-  install one the cache lacks in the box as ever. Every box, runner or not, is created with
+  install one the cache lacks in the box as ever. Go is linked; any other tool is copied into the box before the
+  runner starts, so `npm i -g` and `corepack enable` can write beside Node. Each cached Node version costs every
+  runner box that copy (about 200 MB of its disk, and the time to write it before the runner starts), so keep only
+  the versions jobs use: past 5 s of copying, a runner that fails at start is no longer reported by acquire, only in
+  the run log. A Potluck from before the
+  copy links Node too, and those two commands fail there: update the host's Potluck before the first `--node`
+  fill. Every box, runner or not, is created with
   `GOPROXY=file:///opt/potluck-cache/goproxy,https://proxy.golang.org,direct` unless its image sets `GOPROXY`
   (a run's own `GOPROXY` wins; `GOPRIVATE` modules go direct as always), so Go reads a module from the cache's
   `goproxy/` tree first. [scripts/box-cache-fill.sh](../../scripts/box-cache-fill.sh) adds toolchains
-  (`--go 1.27.5`); the host fills `goproxy/` itself, only with modules from proxy.golang.org checked against
-  sum.golang.org, from `potluck host shelf fill --go-sum go.sum` or from boxes' wants
+  (`--go 1.27.5`) and Node releases (`--node 22.24.0`, checked against nodejs.org's SHASUMS256.txt, so
+  `actions/setup-node` downloads nothing); the host fills `goproxy/` itself, only with modules from
+  proxy.golang.org checked against sum.golang.org, from `potluck host shelf fill --go-sum go.sum` or from boxes' wants
   ([docs/shelf.md](../../docs/shelf.md)). What a job restores with `actions/cache` (setup-go's `cache: true`
   among them) still comes over the network, at the cap. Only a tool marked complete is used, so a fill may run
   while boxes do.

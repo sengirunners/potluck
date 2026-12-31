@@ -28,17 +28,17 @@ import (
 
 func TestSplitRemoteName(t *testing.T) {
 	for in, want := range map[string]string{"sandbox@mini": "sandbox|mini", "a.b-c@Host-B.local": "a.b-c|Host-B.local"} {
-		b, m, ok := runtarget.SplitRemoteName(in)
+		b, m, ok := rt.SplitRemoteName(in)
 		if !ok || b+"|"+m != want {
 			t.Errorf("%q: %q %q %v", in, b, m, ok)
 		}
 	}
 	for _, in := range []string{"sandbox", "@mini", "sandbox@", "a@b@c", "a/b@m", "a@m/x", "a:b@m", "A@m", "a@-m", "a@m x", "../x@m", "a@.."} {
-		if _, _, ok := runtarget.SplitRemoteName(in); ok {
+		if _, _, ok := rt.SplitRemoteName(in); ok {
 			t.Errorf("%q parsed", in)
 		}
 	}
-	if runtarget.RemoteName("sandbox", "mini") != "sandbox@mini" {
+	if rt.RemoteName("sandbox", "mini") != "sandbox@mini" {
 		t.Error("RemoteName")
 	}
 }
@@ -728,7 +728,7 @@ func TestHeartbeatAdvertsDropAnyOtherClass(t *testing.T) {
 		t.Fatalf("lender2's listed bindings = %v, want only %s", got, ads[0].Binding)
 	}
 	for _, n := range []string{"cred", "none", "blank"} {
-		if _, err := computeclient.DescribeRunTarget(ctx, rp.owner, runtarget.RemoteName(n, "lender2")); err == nil {
+		if _, err := computeclient.DescribeRunTarget(ctx, rp.owner, rt.RemoteName(n, "lender2")); err == nil {
 			t.Errorf("%s@lender2 describes, though its advert claims another class", n)
 		}
 	}

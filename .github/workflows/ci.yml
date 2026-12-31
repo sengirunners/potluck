@@ -40,6 +40,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - name: T3 workflow example
+        run: node --test examples/t3/tests/*.test.mjs
       - name: gofmt
         run: test -z "$(gofmt -l .)" || { gofmt -l .; echo "gofmt needed"; exit 1; }
       - name: go mod tidy leaves no diff
@@ -153,20 +155,43 @@ jobs:
             echo "### potluck-conformance (report only)"
             echo "conformance step: ${{ steps.run.outcome }}"
             echo '```'
-            if [ -f conformance-results/results.txt ]; then
-              grep -E 'check\(s\) (skipped|failed)|^  - |^FAIL  |^--strict|--json-out:' conformance-results/results.txt || echo "no checks skipped or failed"
+            if [ -s conformance-results/results.txt ]; then
+              grep -E 'check\(s\) (skipped|failed)|^  - |^FAIL  |^--strict|--json-out:' conformance-results/results.txt || echo "No matching summary lines. See the conformance run log."
             else
-              echo "no results.txt (the step did not get as far as running)"
+              echo "No conformance text was recorded."
+            fi
+            if [ ! -s conformance-results/results.json ]; then
+              echo "No JSON report was produced."
             fi
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        id: upload
         if: ${{ always() }}
+        continue-on-error: true
         with:
           name: conformance-results
           path: conformance-results/
           if-no-files-found: warn
           retention-days: 30
+      - name: Save the conformance report in the summary if the upload failed
+        if: ${{ always() && steps.upload.outcome == 'failure' }}
+        run: |
+          echo '::warning::Artifact upload failed. See the job summary and the conformance run log.'
+          report=conformance-results/results.json
+          {
+            echo '### Conformance artifact unavailable'
+            echo 'See the **conformance run** log for any output.'
+            # Bound the indented copy so a large report cannot break the summary.
+            if [ ! -s "$report" ]; then
+              echo 'No JSON report is available to copy.'
+            elif [ "$(wc -c < "$report")" -gt 131072 ]; then
+              echo 'The JSON report exceeds 128 KiB and is too large for this summary.'
+            else
+              echo
+              sed 's/^/    /' "$report"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
   # A few fast, hermetic checks on a Potluck pool runner (a box on a machine lent to the pool), so Potluck's own CI
   # uses Potluck. A shadow: no required check names it and no job needs it, so a pool that is down, busy or broken
   # by the change under test never blocks a merge; go above still runs the whole suite off the pool. It runs only

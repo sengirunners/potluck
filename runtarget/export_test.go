@@ -315,3 +315,11 @@ func (s *Service) SetLog(l *slog.Logger) { s.d.Log = l }
 func (s *Service) MintRepoTokenForTest(ctx context.Context, project, recipe, repo string) error {
 	return s.withRepoToken(ctx, project, recipe, repo, func(*ghapp.Client, ghapp.Token) error { return nil })
 }
+
+// EnrollReading makes the enrollment check read as the registry's does: a
+// context that is done fails it (a hosts list under an expired deadline
+// lists no host).
+func (s *Service) EnrollReading() {
+	prev := s.enrolled
+	s.enrolled = func(ctx context.Context, p, m string) bool { return ctx.Err() == nil && prev != nil && prev(ctx, p, m) }
+}

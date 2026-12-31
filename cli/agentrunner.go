@@ -20,6 +20,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/sengirunners/potluck/agentrunners"
+	"github.com/sengirunners/potluck/boxpush"
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/client"
@@ -244,25 +245,33 @@ func agentRunnerJob(ctx context.Context, c *client.Client, o agentRunnerOptions)
 		fmt.Fprintf(o.errw, "%s: %s: starting the %s runner\n", o.p.name(), sandboxID(bx.handle), o.adapter.Name)
 		opts := o.opts
 		opts.RetireAt = time.Now().Add(o.timeout - min(10*time.Minute, o.timeout/4))
-		return agentrunners.Start(ctx, daemonBox{c, bx.target, bx.id}, agentrunners.Job{Adapter: o.adapter, Options: opts,
+		return agentrunners.Start(ctx, daemonBox{c: c, target: bx.target, id: bx.id}, agentrunners.Job{Adapter: o.adapter, Options: opts,
 			Secret: o.secret, Key: bx.key, TimeoutS: int((o.timeout + time.Second - 1) / time.Second)})
 	})
 }
 
-// daemonBox is agentrunners.Box over this machine's daemon.
+// daemonBox is agentrunners.Box over this machine's daemon. away, when set,
+// waits out a pool that does not answer (poolaway.go): an exec here only
+// reads or writes the same bytes again, and a spawn's request id makes it the
+// same spawn.
 type daemonBox struct {
 	c          *client.Client
 	target, id string
+	away       *awayWait
 }
 
 func (b daemonBox) Exec(ctx context.Context, argv []string, stdin string) (int, string, string, error) {
-	r, err := computeclient.ExecRunTarget(ctx, b.c, b.target, b.id, computeapi.ExecRunTargetRequest{Argv: argv, Stdin: stdin, TimeoutS: 60})
+	r, err := b.away.exec(boxpush.Exec(b.c, b.target, b.id))(ctx, computeapi.ExecRunTargetRequest{Argv: argv, Stdin: stdin, TimeoutS: 60})
 	return r.Exit, r.Stdout, r.Stderr, err
 }
 
-func (b daemonBox) Spawn(ctx context.Context, argv []string, secrets map[string]string, timeoutS int, key string) (string, error) {
-	r, err := computeclient.SpawnRunTarget(ctx, b.c, b.target, b.id, computeapi.SpawnRunTargetRequest{Argv: argv, Secrets: secrets, TimeoutS: timeoutS, RequestID: key})
-	return r.PID, err
+func (b daemonBox) Spawn(ctx context.Context, argv []string, secrets map[string]string, timeoutS int, key string) (pid string, err error) {
+	err = b.away.do(ctx, func(ctx context.Context) error {
+		r, err := computeclient.SpawnRunTarget(ctx, b.c, b.target, b.id, computeapi.SpawnRunTargetRequest{Argv: argv, Secrets: secrets, TimeoutS: timeoutS, RequestID: key})
+		pid = r.PID
+		return err
+	})
+	return pid, err
 }
 
 // linePrefix writes whole lines, each starting with prefix, under a lock

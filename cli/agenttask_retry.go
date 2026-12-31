@@ -268,8 +268,28 @@ func agentTaskWithin(ctx context.Context, c *client.Client, o agentTaskOptions) 
 		o.stdoutFile, o.timeout, o.room = attemptPath(path, n), min(timeout, spare), min(room, spare-least)
 		if n > 1 {
 			o.started = time.Now()
+			o.placeAway = &awayWait{say: func(line string) { fmt.Fprintf(o.errw, "%s: %s\n", o.p.name(), line) }}
 		}
 		res, err = agentTask(ctx, c, o)
+		// A rerun whose placement the pool did not answer, and that holds no
+		// sandbox, is placed again while the pool does not answer, for up to
+		// jobAwayFor and within the budget; the first run fails at once, for its
+		// caller to place again.
+		for pause := time.Second; o.placeAway != nil && res.unmade && placingAway(err) && ctx.Err() == nil; pause = min(2*pause, awayPauseMost) {
+			if !o.placeAway.again(err, time.Time{}) || o.budget.left()-pause < least+reserve || o.budget.sleep(ctx, pause) != nil {
+				break
+			}
+			spare = o.budget.left() - reserve
+			o.started, o.timeout, o.room = time.Now(), min(timeout, spare), min(room, spare-least)
+			res, err = agentTask(ctx, c, o)
+		}
+		if !placingAway(err) {
+			o.placeAway.again(nil, time.Time{}) // says that the pool answers again
+		}
+		if o.placeAway != nil && res.unmade && ctx.Err() != nil { // Ctrl-C while it waited
+			res.jobResult, err = res.stopped(ctx, err)
+			res.ErrorCode = ""
+		}
 		e := attemptEnd{state: res.State, exit: res.Exit, lost: res.Lost, result: res.gotResult, away: n > 1 && res.unmade && awayNow(err)}
 		if res.takenAway { // whoever ended it did not want it to go on
 			e.lost = &lostBox{State: "released"}
@@ -332,6 +352,21 @@ func agentTaskWithin(ctx context.Context, c *client.Client, o agentTaskOptions) 
 		// took the last sandbox is often still in its place.
 		room = o.retry.within
 	}
+}
+
+// placingAway says err is a placement or acquire the pool did not answer (the
+// code unavailable), or a list of its machines still filling after its
+// authority started; neither a wait for room that ended nor a machine not in
+// the pool (awayNow).
+func placingAway(err error) bool {
+	if _, full := computeapi.NoRoom(err); full {
+		return false
+	}
+	var none *computeclient.NoTarget
+	if errors.As(err, &none) {
+		return none.Filling
+	}
+	return poolAway(err) && !awayNow(err)
 }
 
 // awayNow says whether err is that no machine that fits is in the pool now,

@@ -58,6 +58,7 @@ type fakeRun struct {
 type fakeJob struct {
 	id                         int64
 	status, runner, conclusion string
+	name                       string // in the run's job list only, so a name the broker shows came from its poll
 	labels                     []string
 }
 
@@ -126,7 +127,7 @@ func (a *fakeActions) serve(g *fakeGitHub, w http.ResponseWriter, r *http.Reques
 			if fmt.Sprint(run.id) == m[2] {
 				for _, j := range run.jobs {
 					jobs = append(jobs, map[string]any{"id": j.id, "status": j.status, "runner_name": j.runner, "labels": j.labels,
-						"conclusion": j.conclusion, "run_id": run.id, "run_attempt": 1})
+						"conclusion": j.conclusion, "run_id": run.id, "run_attempt": 1, "name": j.name, "workflow_name": "CI"})
 				}
 			}
 		}
@@ -272,12 +273,17 @@ func TestCheckServesJobsWithoutWebhooks(t *testing.T) {
 	ctx := context.Background()
 	a := linked(t, f, "acme/app")
 	run, job := f.queue(a, "acme/app", 501, 5001)
+	f.gh.mu.Lock()
+	job.name = "Build"
+	f.gh.mu.Unlock()
 
 	f.svc.Check(ctx)
 	eventually(t, "a runner for the job GitHub listed", func() bool { return slices.Contains(f.minted(), "potluck-a1-5001") })
 	eventually(t, "the job served", func() bool { return f.jobs(t)[5001].State == "serving" && f.svc.Undone(ctx) == 0 })
-	if s := f.jobs(t)[5001].StartedAt; s != 0 {
-		t.Fatalf("started before GitHub said so: %d", s)
+	if j := f.jobs(t)[5001]; j.StartedAt != 0 {
+		t.Fatalf("started before GitHub said so: %d", j.StartedAt)
+	} else if j.Name != "Build" || j.Workflow != "CI" || j.Phase != runners.PhaseQueued {
+		t.Errorf("served from GitHub's job list: name %q, workflow %q, phase %q", j.Name, j.Workflow, j.Phase)
 	}
 
 	f.gh.mu.Lock()
@@ -310,6 +316,9 @@ func TestCheckServesJobsWithoutWebhooks(t *testing.T) {
 		_, deleted := f.gh.snapshot()
 		return f.jobs(t)[5001].State == "done" && slices.Contains(deleted, "potluck-a1-5001")
 	})
+	if j := f.jobs(t)[5001]; j.Phase != runners.PhaseEnded || j.Conclusion != "success" || ran(j) != "yes" || j.RanOn != j.Target || j.Name != "Build" {
+		t.Errorf("ended, as GitHub's job list says: %+v (ran %s)", j, ran(j))
+	}
 
 	st := f.setup(t)
 	if st.Check == nil || st.Check.Mode != "webhook" || st.Check.EveryS != 300 || len(st.Check.Installations) != 1 {

@@ -65,7 +65,7 @@ removes. The code is `kit/daemonrecord`; `kit/server` writes it.
    the daemon's own files (`config.json`, `registry.db`, logs, locks) and the menu bar item's note do not count. The
    check only lists those names (`attach.Holds`); what it cannot read counts as held.
 4. Exactly one daemon of another program that serves compute runs (its record has every module of
-   `wiring.ComputeModules`): potluck uses it, also when potluck's own home exists but holds nothing (a daemon start
+   `wiring.ServesCompute`: `wiring.ComputeModules` but the pool view, which a daemon from before it lacks): potluck uses it, also when potluck's own home exists but holds nothing (a daemon start
    made it, for instance while that daemon was restarting, and nothing used it since). A program counts once, by its
    `<program>.json`: its daemon on a second home is used only with `POTLUCK_HOME=<that home>`, here and in rule 5.
    Two or more: potluck refuses and names them; choose one with `POTLUCK_HOME=<its home>`. With an own home that holds nothing, two or more, or
@@ -727,7 +727,9 @@ A grant has:
   issuer on the pool's machine mints per box (`github-token`, `potluck-token`, `provider-lease`). An issuer's kind
   needs its issuer there; until then no grant of it can be added. `provider-lease` has no config entry: its issuer
   runs only where the program that embeds Potluck registered a lease backend (`issuers.ProvideLeaseBackend`), and
-  a pool without one answers "no provider-lease backend on this pool". It is for an identity or a role, at scope
+  a pool without one answers `not_implemented`, "no provider-lease backend on this pool". A backend's refusal keeps
+  its own code (an `*api.Error` it answers with `forbidden`, `not_found` or `bad_request`); any other error is
+  answered `unavailable`, which a caller asks again. It is for an identity or a role, at scope
   `box` only (a job's is not built); its ceiling is `{"providers": ["claude"], "models": [...]}` (models optional);
   it is delivered like any box-scope secret, never in argv, an event, the ledger or an answer, and only to a
   trusted machine. Its lease id (non-secret) is what the ledger and events name it by. A job grant is for an issuer's kind only;
@@ -1427,8 +1429,10 @@ whole tree down in 0.7 s.
   the status said the box is up is `lost`. If the status cannot be read either, the job is `lost` once the machine was
   silent for those 2 minutes, plus the 5 seconds; if the status is refused (an unknown sandbox, no access), at once.
 - The sandbox's lease is 5 minutes, renewed every minute up to its planned end, also after a renewal that got no
-  answer or `not_found` (a host that restarts). A host out of touch for longer than what is left of the lease ends the
-  sandbox itself: back after about 5 to 20 minutes, it usually reports `expired`.
+  answer or `not_found` (a host that restarts), so a client that dies holds it for at most 5 minutes more. A host out
+  of touch for longer than what is left of the lease ends the sandbox itself: back after about 5 to 20 minutes, it
+  usually reports `expired`. `potluck agent-task` asks 16 minutes: it outlasts the 5 minutes that task waits for a
+  pool that does not answer, and leaves about 10 once it gives up (`docs/agent-tasks.md`).
 - A command that exits 128 or more (what one also shows when its box dies under it) is checked the same way, so such
   an exit can take up to 2 seconds longer. If the box ended without anyone releasing it, the job is `lost` instead of
   `exited`; its `exit`, and the exit code of `potluck run`, stay the command's.
@@ -1440,7 +1444,8 @@ whole tree down in 0.7 s.
 - `--json` prints `{"handle", "target", "commit", "pid", "state": "exited"|"timeout"|"lost"|"interrupted"|"failed",
   "exit"?, "error"?, "error_code"?, "lost"?, "kept", "released", "seconds", "setup_s"?, "phases"}` on stdout alone
   (the command's output then goes to stderr). `error_code` is the typed API error code, or `no_target` when
-  placement found no fitting shared binding; it is absent for errors without a structured code. A command's
+  placement found no fitting shared binding (`unavailable` while the pool's list of machines is still filling, after
+  its authority started); it is absent for errors without a structured code. A command's
   nonzero exit remains in `exit`, and a missing box remains `state: "lost"`.
 - `lost` is `{"state", "code"?, "why"?, "limit_mb"?}`, there only when `state` is `lost` and the sandbox's status
   confirmed that the box ended. Its `state` is the sandbox's: `lost`, `reclaimed` (its machine took it back) or
@@ -2100,7 +2105,7 @@ A box lost while its job ran:
 Other runs taking the runner:
 
 - Every job's state, why and box are listed by `GET /v0/runners/jobs` (newest first, the caller's readable areas;
-  `potluck runners jobs`).
+  `potluck runners jobs`; "The job list", below).
 - GitHub still gives a repo's runner to any job of that repo with its labels, so a job the broker refuses there (a
   fork's run, a `pull_request_target`) can take it: the box's hook stops it before its first step. The repository's
   visibility and link are the served job's, so the hook checks the rest. It cannot see labels, so a job of a trusted
@@ -2161,6 +2166,41 @@ Tokens and sweeps:
 - Registration, deregistration and the sweep never run on a host.
 - When the daemon stops, the broker revokes its cached installation tokens (`DELETE /installation/token`) instead
   of leaving them to lapse within the hour. A crash leaves them to lapse.
+
+### The job list
+
+`GET /v0/runners/jobs` (`?limit`, 1 to 500, default 50) lists the jobs of the links in the caller's readable areas,
+the most recently changed first; an embedding program reads the same rows with `Job` and `Jobs` (`docs/mounting.md`).
+Each row has the broker's fields (`job_id`, `repo`, `run_id`, `labels`, `state`, `why`, `target`, `runner`,
+`created`, `updated`, `limit_s`, `limit_source`, `started_at`, `deadline`) and what a reader asks of a job besides:
+
+- `name` and `workflow`: the job's and its workflow's names as GitHub shows them, `run_attempt` its run's attempt, and
+  `url` its page on GitHub. Names come from GitHub's deliveries (and its answers the broker asked for anyway): kept
+  without control or invisible characters, on one line, at most 200 characters (one cut ends in `...`).
+- `phase`: `queued` (to be served, or its box waits for its runner: a row `serving` whose runner another job took,
+  while that job runs on its box, is `queued`, since GitHub still has it waiting), `running` (a box of the pool runs
+  it, its own or the box of the job whose runner it took) or `ended` (GitHub ended it).
+- `conclusion`: GitHub's word for how it ended (`success`, `failure`, `cancelled`, `timed_out`, `skipped`, ...), and
+  `ended_at`: GitHub's `completed_at`, or when the broker saw the end where GitHub gave no time.
+- `ran_here`: `true` once the job started on a runner the broker minted (so in a box of the pool), `false` once
+  GitHub has it on, or ended it on, another runner. GitHub ending a job without naming a runner says neither (it does
+  so both for a job no runner took and before it has said which one did), so a job cancelled while it waited has no
+  `ran_here`. `ran_on` is the box binding it ran on, where known: the
+  box of the job whose runner it took, so not always `target`, which stays the box it was placed on. A row `done`
+  ("completed before it was served", "GitHub has it running elsewhere") whose job GitHub ran on a runner of no box of
+  the pool says `false`; one that ran here and ended by its time limit or its box being taken back says `true`. Both
+  come from the runner GitHub names, never from `why`.
+
+A field the broker does not know is left out, never guessed: `phase` for a job it ignored, gave up on, or saw run
+elsewhere (`ran_here` `false`, even while its row still holds a box for a job that took its runner), until GitHub
+ends it; every one of them for rows written before migration `runners/0022_job_facts` (six
+added columns, one-way like every migration), until GitHub's next word on the job; and all of them from a daemon too
+old to send them. None costs a GitHub call. `potluck runners jobs` prints the name (`workflow / name`), the result
+(`conclusion`, else `phase`) and where the job ran (`ran_on`, `not here`, or `-` when not known), with every text
+cleaned of control characters, whichever daemon sent it.
+
+A pool's jobs joined with its machines and sandboxes, each with one phase (`queued`, `running`, `failed`, `ended`,
+`unknown`), are in the pool view (`docs/pool-view.md`).
 
 ### Two brokers, one repository
 

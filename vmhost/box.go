@@ -59,7 +59,10 @@ var jitRe = regexp.MustCompile(`^[A-Za-z0-9+/=_-]{16,}$`)
 
 const jitMax = 64 << 10
 
-// jitStartWindow is how long a runner must stay up before acquire answers.
+// jitStartWindow is how long a runner must stay up before acquire answers. It
+// counts from the launch, so the launch's copy of cached tools (jitLaunch, $5)
+// is inside it: past a copy that long, a runner that fails at start shows only
+// in the run log.
 const jitStartWindow = 5 * time.Second
 
 // jitLaunch starts the GitHub runner in the guest with the config read from
@@ -87,12 +90,15 @@ const jitStartWindow = 5 * time.Second
 // $5, when it is a directory in the guest, is the owner's read-only cache
 // (ociCacheDir, zm-eakh.12.43). Its tools, laid out as GitHub's hosted tool
 // cache is (tools/<tool>/<version>/<arch>/ with <arch>.complete beside it),
-// are linked into the runner's tool directory (RUNNER_TOOL_CACHE: the
-// image's, else the runner's default _work/_tool, said aloud so the links
-// are where the runner looks), so actions/setup-go and its kin find a cached
-// version and download nothing. Only an <arch> the cache marks complete is
-// linked, the directory and its marker each by a link of their own in a
-// <version> directory the box makes, so nothing the job may write is
+// are put in the runner's tool directory (RUNNER_TOOL_CACHE: the image's,
+// else the runner's default _work/_tool, said aloud so they are where the
+// runner looks), so actions/setup-go and its kin find a cached version and
+// download nothing. Go is linked: nothing writes in a GOROOT. Any other tool
+// is copied, before the runner starts: npm i -g and corepack enable write
+// beside the real path of node, which behind a link is the read-only cache.
+// A copy that fails is removed, and the job downloads the tool. Only an
+// <arch> the cache marks complete is used, the directory and its marker each
+// on its own in a <version> directory the box makes, so nothing the job may write is
 // read-only: a tool the cache lacks or holds half of (a fill still running)
 // installs in the box as ever (the action removes the directory and the
 // marker, then writes both). Its goproxy/ is in GOPROXY already: the box was
@@ -254,7 +260,11 @@ if [ -n "$5" ] && [ -d "$5/tools" ]; then
     a=${m%.complete}; [ -f "$m" ] && [ -d "$a" ] || continue
     v=${a%/*}; n=${v%/*}; d=$t/${n##*/}/${v##*/}
     [ -e "$d/${a##*/}" ] || [ -e "$d/${m##*/}" ] && continue
-    mkdir -p "$d" 2>/dev/null && ln -s "$a" "$d/${a##*/}" 2>/dev/null && ln -s "$m" "$d/${m##*/}" 2>/dev/null
+    mkdir -p "$d" 2>/dev/null || continue
+    case ${n##*/} in
+      go) ln -s "$a" "$d/${a##*/}" ;;
+      *) cp -RP "$a" "$d/${a##*/}" || { rm -rf "$d/${a##*/}"; continue; } ;;
+    esac 2>/dev/null && ln -s "$m" "$d/${m##*/}" 2>/dev/null
   done
   export RUNNER_TOOL_CACHE="$t"
 fi

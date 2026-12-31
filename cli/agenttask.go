@@ -78,6 +78,9 @@ type agentTaskResult struct {
 	Attempts []taskAttempt `json:"attempts,omitempty"`
 	// Proxy records requested cooperative settings, not enforced network policy.
 	Proxy *taskproxy.Options `json:"cooperative_proxy,omitempty"`
+	// Missing is what of the agent's work did not come back from a sandbox
+	// that is kept and was not seen to end (missing).
+	Missing []string `json:"missing,omitempty"`
 
 	// For a rerun's decision: the agent's own result was read from the box,
 	// the ref its commits are in although collecting them failed, and the file
@@ -108,6 +111,10 @@ and nothing from the bundle runs here: look at it with git log, then merge,
 cherry-pick or push it yourself. Exits with the agent's exit code; the
 sandbox ends at the end, also on Ctrl-C, an error or the timeout (exit
 124), unless --keep.
+
+Once the sandbox is taken, a pool that does not answer (unavailable) is
+asked again for up to ` + jobAwayFor.String() + ` while the agent works on; a task that
+gives up on it keeps the sandbox, with its work, until its lease ends.
 
 With --wait, while every machine that fits has no room now, it waits for
 one as ` + a.cmd("run") + ` does, for up to that long (default 0: it fails at
@@ -398,6 +405,11 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 	o.errw = io.MultiWriter(o.errw, stderr)
 	o.finishGrace = agentTaskGrace
 	o.drain = o.finishGrace
+	// Once it holds a sandbox, the task waits out a pool that does not answer
+	// (poolaway.go): its agent works on in the sandbox meanwhile.
+	o.away = &awayWait{say: func(line string) { fmt.Fprintf(o.errw, "%s: %s\n", o.p.name(), line) }}
+	o.leaseFor = agentTaskLease()
+	back := false // the task's out directory came back: its commits are in Ref, or it made none
 	if o.want.BoxSecrets {
 		o.roomNote = "the sandbox-scope secret grant is checked only once a sandbox is made, after this wait; without one the task fails then"
 	}
@@ -407,27 +419,34 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 			return r, false, ferr
 		}
 		// Cancellation stops the agent, not the bounded attempt to save its work.
-		collectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), jobCollectFor)
+		collectCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), o.collectFor(ctx))
 		defer cancel()
 		collectCtx, stop := o.untilAgain(collectCtx)
 		defer stop()
 		var err error
 		var changes taskChanges
-		if changes, err = bringBack(collectCtx, c, bx, b); err != nil {
+		if changes, err = bringBack(collectCtx, o.away.exec(boxpush.Exec(c, bx.target, bx.id)), bx, b); err != nil {
 			// Only the handle's status can confirm loss. A failed copy may
 			// instead mean a temporary outage or a malformed bundle.
 			res.gotResult = res.gotResult || changes.state != "" // an earlier try may have read it
 			res.savedRef = cmp.Or(changes.ref, res.savedRef)
-			if r.Exit == nil { // asked for once, and the box ends all the same
+			// Asked for once, and the box ends all the same; unless the pool
+			// did not answer: the work may still be in the sandbox, which is
+			// kept for it.
+			if r.Exit == nil && !poolAway(err) {
 				return r, false, ferr
 			}
 			sid := sandboxID(bx.handle)
 			if l := lostBoxOf(collectCtx, c, bx, lostBoxWait); l != nil {
 				return r.lostTo(l), false, fmt.Errorf("%w; sandbox %s was %s before collection completed, its commits could not be recovered", err, sid, l)
 			}
+			if ferr != nil {
+				err = fmt.Errorf("%w; %w", ferr, err)
+			}
 			return r, true, fmt.Errorf("%w; keeping the sandbox until its lease ends. If available, try %s to copy its work, %s to end it or %s for more time", err,
 				o.p.cmd("sandbox cp "+sid+" :"+agentTaskDir(bx.key)+"/"+agenttasks.OutDir+" ./agent-task-out"), o.p.cmd("sandbox rm "+sid), o.p.cmd("sandbox extend "+sid+" --ttl 1h"))
 		}
+		back = true
 		res.Ref, res.Commits = changes.ref, changes.commits
 		if r.Exit == nil { // how the agent ended is not known: never a pass
 			res.gotResult, r.collected = true, true
@@ -451,12 +470,17 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		}
 		return r, false, nil
 	}
-	res.jobResult, err = boxJob(ctx, c, o.boxJobOptions, r, func(ctx context.Context, bx acquiredBox) (string, error) {
+	res.jobResult, err = boxJob(ctx, c, o.boxJobOptions, r, func(ctx context.Context, bx acquiredBox) (_ string, err error) {
+		defer func() {
+			if err != nil && !started { // the agent was not sent: its sandbox is not kept for it
+				err = unsent{err}
+			}
+		}()
 		pushed, err := o.pushInto(ctx, c, bx, b)
 		if err != nil {
 			return "", err
 		}
-		box := daemonBox{c, bx.target, bx.id}
+		box := daemonBox{c: c, target: bx.target, id: bx.id, away: o.away}
 		dir := agentTaskDir(bx.key)
 		// The prompt goes in beside the PATH probe: each is a round trip to
 		// the box, and the prompt in a box that cannot run the agent is
@@ -469,7 +493,7 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 		go func() {
 			defer close(wrote)
 			promptAt = time.Now()
-			_, promptErr = boxcp.WriteFile(pctx, boxpush.Exec(c, bx.target, bx.id), dir+"/prompt", o.prompt, boxcp.Options{})
+			_, promptErr = boxcp.WriteFile(pctx, o.away.exec(boxpush.Exec(c, bx.target, bx.id)), dir+"/prompt", o.prompt, boxcp.Options{})
 			promptDone = time.Now()
 		}()
 		step := time.Now()
@@ -513,7 +537,7 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 			}
 		}
 		if o.lease { // the pool puts the credential in the box: nothing is sent from here
-			if err := leaseAgentCredential(ctx, c, o.timing, bx, o.adapter, o.model); err != nil {
+			if err := leaseAgentCredential(ctx, box, o.timing, bx.handle, o.adapter, o.model); err != nil {
 				return "", err
 			}
 			name = ""
@@ -522,6 +546,7 @@ func agentTask(ctx context.Context, c *client.Client, o agentTaskOptions) (res a
 	})
 	res.Last = tail.lines(agentTaskLast)
 	res.Diagnostic = res.diagnostic(err, stderr.lines(agentTaskLast))
+	res.Missing = res.missing(started, back)
 	return res, err
 }
 

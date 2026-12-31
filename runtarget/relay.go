@@ -58,10 +58,13 @@ const (
 
 var advertName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,62}$`)
 
-// runAdverts is the authority's latest advert set per project and machine.
+// runAdverts is the authority's latest advert set per project and machine,
+// and the machines whose last beat to this daemon advertised a binding to
+// the project (lent: a pool view lists them while they are away).
 type runAdverts struct {
-	mu sync.Mutex
-	by map[string]map[string]advertSet // project -> machine -> set
+	mu   sync.Mutex
+	by   map[string]map[string]advertSet // project -> machine -> set
+	lent map[string]map[string]bool      // project -> machine
 }
 
 type advertSet struct {
@@ -81,6 +84,38 @@ func (a *runAdverts) set(project, machine string, ads []computeapi.RunTargetAdve
 		a.by[project] = map[string]advertSet{}
 	}
 	a.by[project][machine] = advertSet{at: time.Now(), ads: ads}
+	if len(ads) == 0 {
+		delete(a.lent[project], machine) // up, and lending nothing
+		return
+	}
+	if a.lent == nil {
+		a.lent = map[string]map[string]bool{}
+	}
+	if a.lent[project] == nil {
+		a.lent[project] = map[string]bool{}
+	}
+	a.lent[project][machine] = true
+}
+
+// beating reports whether machine beat for project within advertStale,
+// with adverts or none.
+func (a *runAdverts) beating(project, machine string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	set, ok := a.by[project][machine]
+	return ok && time.Since(set.at) <= advertStale
+}
+
+// lenders are the machines whose last beat advertised a binding to project,
+// enrolled or not now (the reader checks).
+func (a *runAdverts) lenders(project string) []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []string
+	for m := range a.lent[project] {
+		out = append(out, m)
+	}
+	return out
 }
 
 // drop forgets machine's adverts for project.
@@ -135,11 +170,21 @@ func cleanAdverts(in []computeapi.RunTargetAdvert) []computeapi.RunTargetAdvert 
 		d.Images = advertImages(d.Images)
 		d.Swap = cutLine(d.Swap, 20)
 		sz := *d.Size
+		sz.Name, sz.OS = cutLine(sz.Name, advertWordMax), cutLine(sz.OS, advertWordMax)
 		d.Size = &sz
+		if d.Slots != nil {
+			sl := *d.Slots
+			sl.OS = cutLine(sl.OS, advertWordMax)
+			d.Slots = &sl
+		}
 		out = append(out, computeapi.RunTargetAdvert{Binding: ad.Binding, Describe: d})
 	}
 	return out
 }
+
+// advertWordMax bounds a one-word field of an advert's describe: a size's
+// name, an OS.
+const advertWordMax = 64
 
 // advertImages are an advert's images that are pins (name@sha256:<hex>),
 // at most advertImagesMax, in the host's order: a dependency layer's key

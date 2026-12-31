@@ -48,7 +48,7 @@ func (o agentTaskOptions) prepareProxy(ctx context.Context, box daemonBox, dir s
 		name string
 		body []byte
 	}{{"proxy.py", []byte(taskproxy.Script)}, {"proxy.json", config}} {
-		if _, err := boxcp.WriteFile(ctx, boxpush.Exec(box.c, box.target, box.id), dir+"/"+file.name, file.body, boxcp.Options{}); err != nil {
+		if _, err := boxcp.WriteFile(ctx, box.away.exec(boxpush.Exec(box.c, box.target, box.id)), dir+"/"+file.name, file.body, boxcp.Options{}); err != nil {
 			return nil, fmt.Errorf("write the cooperative task proxy: %w", err)
 		}
 	}

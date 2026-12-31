@@ -104,7 +104,8 @@ A task is `potluck run`'s box job with an agent in it:
    An agent still unread then is killed and the task is a `timeout` (exit 124), after one try to bring its commits back;
    if those show that it had finished, the task is `lost`, since nobody read its exit, with its commits in `ref`. When the
    sandbox is up but refuses the output for good, the commits come back as soon as they are there. Without `--within`, a
-   machine whose status cannot be read either is given up on after the same 2 minutes.
+   machine whose status cannot be read either is given up on after the same 2 minutes. A pool that does not answer at
+   all is waited for longer: see "When the pool does not answer" below.
 8. When the agent has exited (with any exit code but 125), the `out` directory is copied back (as `potluck
    sandbox cp` copies one). The bundle must be a regular file that `git bundle verify` accepts; it is then fetched
    into `refs/potluck/agent-task/<sandbox id>` in your checkout, with git's hooks off and its objects checked
@@ -122,6 +123,59 @@ A task is `potluck run`'s box job with an agent in it:
    Potluck keeps it until its lease ends and prints the commands to try copying the work, extending the
    lease or removing the sandbox.
 
+## When the pool does not answer
+
+Once a sandbox is taken, a call that the pool answers with the code `unavailable` (its home restarting, the tunnel in
+front of it down, your machine's daemon restarting) does not end the task. Potluck asks it again, after a second, then
+twice as long each time up to 15 seconds, for up to 5 minutes from the first call that got no answer, and says so on
+stderr once when the pool stops answering and once when it answers again. The agent works on in its sandbox meanwhile;
+its output is read on from where it stopped, so nothing is printed twice, and its commits come back as usual. An
+outage that lasts past the end of the agent's time does not lose its work: once the pool answers, the commits are
+brought back, and the task is `lost` (nobody read its exit), never a pass. With `--within`, the wait for the commits
+and the end of the sandbox stays within what `--within` leaves.
+
+Before the first run's sandbox is taken nothing changes: a pool that does not answer the placement or the acquire fails
+the task at once, with `error_code` `unavailable`, for its caller to place it again. So does a pool whose machines
+are not listed yet after its authority started (a list still filling): that is `unavailable` too, not `no_target`,
+which a caller takes as final. A rerun (`--retry-lost`, `--grow-on-oom`) is placed again instead, as long as the pool
+does not answer, for up to the same 5 minutes and within `--within`; an acquire whose answer was lost is asked again
+under its own request id, which answers the sandbox it made, and that sandbox is ended before the rerun is placed
+again, so it never holds two.
+
+Every call is sent again only when the repeat is the same call:
+
+| call | sent again as |
+| --- | --- |
+| the push, the prompt, the `PATH` probe, the proxy's files, the copy of the commits | the same `exec`: it writes the same bytes again, or only reads |
+| the credential through the secrets door | the same value to the same sandbox under the same name |
+| `--lease`'s credential | the same request for the same sandbox and name. The pool answers it from memory with what the sandbox holds; a home that restarted meanwhile has forgotten it and leases a new credential into the same file |
+| the agent's start (`spawn`) | the same `request_id`, which answers the pid of the agent started by the first, never a second agent |
+| the agent's output | a read from the same offsets |
+| the lease's renewal | a renewal from now, every minute as always |
+| the end of the sandbox | the same release, for up to 5 minutes |
+| the agent's stop on Ctrl-C (`TERM`) | sent again while the agent has its minute to stop, until the pool answers it |
+| a rerun's placement and acquire | the placement anew; the acquire under its request id (see above) |
+
+A real answer ends the task at once, as before: a refusal, `not_found`, a sandbox that ended, and a Ctrl-C. A
+`--lease` the pool's lease backend refuses keeps the backend's code (`forbidden`, say) and ends the task at once; only a
+backend that cannot be reached is `unavailable`, and waited for. A sandbox in which the agent was not started (the
+spawn was never sent) is released, whatever stopped the start.
+
+After a Ctrl-C the bounds are those of any Ctrl-C (below and in step 9): a minute for the agent to stop, 30 seconds to
+bring its work back and up to 3 minutes to end the sandbox, whether the pool answers or not.
+
+agent-task's sandbox lease is 16 minutes (`potluck run`'s is 5), renewed every minute: it outlasts the 5 minutes, and
+leaves about 10 minutes once the task gives up. A task whose client dies (its machine off, the process killed) holds
+its sandbox, and the room it takes, for up to those 16 minutes. If the lease runs out all the same (the pool was away
+for longer, or the machine lending the sandbox lost touch with it too), the machine ends the sandbox, and once the pool
+answers again the task reports it `lost`, with `lost.state` `expired`; never a pass.
+
+If the pool has not answered after 5 minutes, the task gives up: it is `lost` (exit 1), never a pass. It brings back
+whatever it can still read, keeps the sandbox (it ends at its lease, about 10 minutes later), and prints the commands to
+copy the agent's work out of it by hand, to extend its lease and to end it. With `--json`, `handle` names the sandbox,
+`kept` is true and `missing` lists what did not come back: `exit` (how the agent ended, and the rest of its output) and
+`commits`.
+
 The agent's deadline is enforced inside the box with GNU `timeout`, with up to 10 seconds between TERM
 and KILL. The image must ship it. Potluck reserves one minute beyond the agent deadline for shutdown
 and bundling, and up to 30 seconds afterward to copy and fetch the result. These bounds also apply to
@@ -135,7 +189,8 @@ shutdown mechanism.
 `potluck agent-task` exits with the agent's exit code. When the agent exited 0 but its commits did not come back,
 it exits 1 and says why. With `--json`, stdout is one object: `potluck run`'s
 fields (`handle`, `target`, `commit`, `pid`, `state`, `exit`, `error`, `lost`, `kept`, `released`, `seconds`) and `agent`,
-`error_code` (typed API code, `no_target` for placement with no fitting binding, or `placement` for a receipt
+`error_code` (typed API code, `no_target` for placement with no fitting binding while the pool's list is complete
+(`unavailable` while it is still filling), or `placement` for a receipt
 that did not prove `--image-digest`/`--vm`), `placement` (the receipt, only with those flags), `setup_s` (command
 entry through the spawn response; absent when no agent started), and `phases` (seconds for preparation,
 acquire, push, start, run, collect, cleanup; see `docs/daemon.md`, Jobs). Optional `acquire_details` reports
@@ -145,7 +200,8 @@ base-fill time and the inclusive acquire time with dependencies; these overlap a
 `secrets` (the credential through the box secrets door) and `spawn`; they overlap start, not extra time. The
 stderr line names them after start.
 It also includes `ref` (absent when there are no commits), `commits` (how many past `commit`) and `last` (the agent's last 20
-lines of stdout); the agent's output then goes to stderr.
+lines of stdout); the agent's output then goes to stderr. `missing`, only for a sandbox that is kept, was not seen to end
+and in which the agent may have started, lists what of the agent's work did not come back: `exit` and `commits`.
 
 `lost` is there when the sandbox itself ended under the task, whether its output was still followed or its commits
 were being copied: `{"state", "code"?, "why"?, "limit_mb"?}`. `"code": "out_of_memory"` means a kill for memory was
@@ -216,10 +272,11 @@ or that are safe to do twice.
   finishes. Potluck then keeps asking, releases nothing, and once the sandbox answers reads its output on from where it
   stopped, so an agent that finished meanwhile is collected as usual. With no answer by the end of the agent's time it
   asks on for as long as `--within` leaves time for another run (when one is left), then tries once to bring the commits
-  back, releases the sandbox and stops with "nothing confirmed that its sandbox was lost". A machine out of touch for
-  less than about 5 minutes (the sandbox's lease) goes on as if nothing happened. One back after about 5 to 20 minutes
+  back, releases the sandbox and stops with "nothing confirmed that its sandbox was lost" (when the pool itself does not
+  answer, it keeps the sandbox instead, as "When the pool does not answer" says). A machine out of touch for
+  less than about 16 minutes (the sandbox's lease) goes on as if nothing happened. One back after about 16 to 31 minutes
   has usually ended the sandbox at its lease and reports `expired`, so the task ends and is not run again. A machine
-  that is gone for good is no exception: the pool records its sandbox as lost about 20 minutes after it last answered
+  that is gone for good is no exception: the pool records its sandbox as lost about 31 minutes after it last answered
   (the sandbox's lease, then 15 minutes), and the task runs again then.
 - Every run starts from the same commit, with a sandbox, a request id and a credential of its own: `--secret-file` is
   read again before each sandbox is asked for and again when it is ready (so rotate the file by replacing it whole), and
@@ -236,7 +293,8 @@ for as long as `--within` allows.
 A machine that is gone from the pool, rather than full, when a rerun or a larger size is asked for uses up one
 `--retry-lost`: Potluck asks again for the same size after the next hold. With none left the task ends. A first run
 whose machine is not in the pool ends at once, and so does any run whose request got an answer that leaves open whether
-a sandbox was made.
+a sandbox was made. A rerun whose placement the pool does not answer at all is placed again, as "When the pool does
+not answer" says, and spends no `--retry-lost`.
 
 `--within` counts the time your own machine is asleep, and a clock set back does not make it longer. A machine that
 wakes up past it ends the task then.

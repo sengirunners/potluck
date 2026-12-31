@@ -44,7 +44,9 @@ Invocations for `potluck-driver-tart`, which start real VMs, are in `cmd/potluck
 `skipped` (the name and group of each check that was not proven) and `results` (every check, as `--json` prints them).
 It is written when a check failed too, and changes no exit code and adds no output, except one line when the file cannot be written. Potluck's own CI
 (`conformance-report` in `.github/workflows/ci.yml`, `scripts/ci/conformance-report.sh`) runs the example above this way
-and uploads the file as the `conformance-results` artifact. It is a report only: no required check names it.
+and uploads the file as the `conformance-results` artifact. If the upload fails, the job summary includes a copy
+of the JSON for reports up to 128 KiB. The **conformance run** log shows the output captured before the step ended. The report is optional.
+The required `go` job runs the conformance tests separately.
 
 A db driver also needs a way to see the database: `--db-probe '<shell command>'` (the url is in
 `$POTLUCK_CONFORMANCE_URL`, and in its old name `$ZM_CONFORMANCE_URL`; exit 0 when the database is there). The

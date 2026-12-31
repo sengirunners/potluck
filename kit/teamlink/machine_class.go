@@ -200,25 +200,12 @@ func (s *Service) handleListClasses(r *http.Request) (any, error) {
 	}
 	// An area guest's machine sends no numbers (machine.go), so it is listed
 	// only once the owner set its class: a pool's host (zm pool, SPEC 20).
-	rows, err := s.d.Store.Registry().QueryContext(ctx, `SELECT machine FROM team_machine_class WHERE project=? ORDER BY machine`, project)
+	set, err := s.ClassedMachines(ctx, project)
 	if err != nil {
 		return nil, err
 	}
-	var set []string
-	for rows.Next() {
-		var m string
-		if rows.Scan(&m) == nil {
-			set = append(set, m)
-		}
-	}
-	rows.Close()
-	invited, err := s.d.Projects.InvitedMachines(ctx, project)
-	if err != nil {
-		return nil, err
-	}
-	set = append(set, invited...)
 	for _, m := range set {
-		if slices.ContainsFunc(out.Machines, func(c api.MachineClass) bool { return c.Machine == m }) || !s.joinedMachine(ctx, project, m) {
+		if slices.ContainsFunc(out.Machines, func(c api.MachineClass) bool { return c.Machine == m }) {
 			continue
 		}
 		c, err := s.MachineClass(ctx, project, m)
@@ -228,6 +215,40 @@ func (s *Service) handleListClasses(r *http.Request) (any, error) {
 		out.Machines = append(out.Machines, c)
 	}
 	sort.Slice(out.Machines, func(i, j int) bool { return out.Machines[i].Machine < out.Machines[j].Machine })
+	return out, nil
+}
+
+// ClassedMachines are the machines joined to project (its ULID) whose class
+// the owner chose: set since (team_machine_class) or carried by the invite
+// they joined with (a pool's host). A machine that joined as a member with
+// no class chosen is not among them; MachineClass says what each one is now.
+func (s *Service) ClassedMachines(ctx context.Context, project string) ([]string, error) {
+	rows, err := s.d.Store.Registry().QueryContext(ctx, `SELECT machine FROM team_machine_class WHERE project=? ORDER BY machine`, project)
+	if err != nil {
+		return nil, err
+	}
+	var set []string
+	for rows.Next() {
+		var m string
+		if err := rows.Scan(&m); err != nil {
+			rows.Close()
+			return nil, err
+		}
+		set = append(set, m)
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		return nil, err
+	}
+	invited, err := s.d.Projects.InvitedMachines(ctx, project)
+	if err != nil {
+		return nil, err
+	}
+	var out []string
+	for _, m := range append(set, invited...) {
+		if !slices.Contains(out, m) && s.joinedMachine(ctx, project, m) {
+			out = append(out, m)
+		}
+	}
 	return out, nil
 }
 

@@ -726,6 +726,8 @@ type Job struct {
 	RunID                          int64
 	RunAttempt                     int    // the attempt of its run this job belongs to
 	Name, StartedAt                string // display name (not YAML job key), and GitHub runtime start
+	WorkflowName                   string // its workflow's name, as GitHub shows it
+	CompletedAt                    string // when GitHub ended it (RFC 3339); "" until then
 }
 
 // Started is when GitHub says the job started; false when it gives no
@@ -749,10 +751,15 @@ type jobJSON struct {
 	Labels     []string `json:"labels"`
 	Name       string   `json:"name"`
 	StartedAt  string   `json:"started_at"`
+	// WorkflowName and CompletedAt are null in some of GitHub's answers: read
+	// as "".
+	WorkflowName string `json:"workflow_name"`
+	CompletedAt  string `json:"completed_at"`
 }
 
 func (r jobJSON) job() Job {
-	return Job{ID: r.ID, Status: r.Status, Conclusion: r.Conclusion, RunnerName: r.RunnerName, RunID: r.RunID, RunAttempt: r.RunAttempt, Name: r.Name, StartedAt: r.StartedAt}
+	return Job{ID: r.ID, Status: r.Status, Conclusion: r.Conclusion, RunnerName: r.RunnerName, RunID: r.RunID, RunAttempt: r.RunAttempt, Name: r.Name, StartedAt: r.StartedAt,
+		WorkflowName: r.WorkflowName, CompletedAt: r.CompletedAt}
 }
 
 // Job reads GET /repos/{o}/{r}/actions/jobs/{id}.

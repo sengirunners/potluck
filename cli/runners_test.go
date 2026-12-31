@@ -450,3 +450,48 @@ func TestRunnersCapacityPublishes(t *testing.T) {
 		t.Fatalf("served: %v %v", got, err)
 	}
 }
+
+// potluck runners jobs names each job, says how it ended (or that it waits)
+// and where it ran, with a daemon's text cleaned for the terminal; a daemon
+// too old to send those facts shows them as not known (-).
+func TestRunnersJobsShowsNameResultAndWhereItRan(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set(api.HeaderProtocol, api.Protocol)
+		if r.URL.Path != "/v0/runners/jobs" {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = io.WriteString(w, `{"jobs":[
+{"job_id":11,"repo":"acme/app","run_id":2,"labels":["pool"],"state":"done","target":"a@mini","created":"c","updated":"u","limit_s":60,"limit_source":"s",
+ "name":"Build\u001b[2J (linux)","workflow":"CI","phase":"ended","conclusion":"failure","ran_here":true,"ran_on":"a@mini"},
+{"job_id":12,"repo":"acme/app","run_id":3,"labels":["pool"],"state":"done","why":"completed\u001b]0;owned\u0007 before it was served","target":"a@mini",
+ "created":"c","updated":"u","limit_s":60,"limit_source":"s","phase":"ended","conclusion":"success","ran_here":false},
+{"job_id":13,"repo":"acme/app","run_id":4,"labels":["pool"],"state":"serving","target":"b@mini","created":"c","updated":"u","limit_s":60,"limit_source":"s",
+ "phase":"queued"},
+{"job_id":14,"repo":"acme/app","run_id":5,"labels":["pool"],"state":"waiting","created":"c","updated":"u","limit_s":60,"limit_source":"s"}]}`)
+	}))
+	t.Cleanup(srv.Close)
+	var out, errw bytes.Buffer
+	if err := runCmd(remoteHost(t, srv, &out, &errw, false), "runners", "jobs"); err != nil {
+		t.Fatalf("%v: %s", err, errw.String())
+	}
+	if strings.ContainsAny(out.String(), "\x1b\x07") {
+		t.Errorf("control characters reached the terminal:\n%q", out.String())
+	}
+	rows := map[string][]string{}
+	for _, l := range strings.Split(strings.TrimSpace(out.String()), "\n") {
+		f := strings.Fields(l)
+		rows[f[0]] = f
+	}
+	for id, want := range map[string]string{
+		"JOB": "JOB REPO NAME STATE RESULT RAN ON WHERE",
+		"11":  "11 acme/app CI / Build[2J (linux) done failure a@mini a@mini",
+		"12":  "12 acme/app - done success not here a@mini",
+		"13":  "13 acme/app - serving queued - b@mini",
+		"14":  "14 acme/app - waiting - - -",
+	} {
+		if got := strings.Join(rows[id], " "); !strings.HasPrefix(got, want+" ") {
+			t.Errorf("row %s: %q, want it to start %q\n%s", id, got, want, out.String())
+		}
+	}
+}

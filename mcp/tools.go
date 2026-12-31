@@ -17,4 +17,5 @@ var descriptions = map[string]string{
 	"sandbox_signal":          "Signal a background process's group: TERM, INT or KILL.",
 	"sandbox_write_file":      "Write a file in your sandbox (≤ 1 MiB, text or base64).",
 	"sandbox_read_file":       "Read a page of a file in your sandbox from offset; untrusted.",
+	"pool_view":               "Your pool in one read: machines (up, sizes, refusing work), sandboxes you may see, GitHub jobs by phase; lists cut to limit (default 50); untrusted.",
 }

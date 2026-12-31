@@ -66,9 +66,10 @@ func TestOCICacheVolume(t *testing.T) {
 }
 
 // A runner box with the cache finds its tools where setup-* actions look
-// (RUNNER_TOOL_CACHE/<tool>/<version>/<arch> and <arch>.complete) through a
-// link per version in a tool directory the job can still write (a version
-// the cache lacks installs beside the links). GOPROXY is the box's (set at
+// (RUNNER_TOOL_CACHE/<tool>/<version>/<arch> and <arch>.complete): Go
+// through a link per version, any other tool as a copy the job can write, in
+// a tool directory the job can still write (a version the cache lacks
+// installs beside them). GOPROXY is the box's (set at
 // create, cacheArgs), never the launch's. Without a cache, or with no such
 // directory in it, the runner starts as before; what the image or the owner
 // already set stays.
@@ -100,7 +101,7 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 	}
 	cache, _ := filepath.EvalSymlinks(t.TempDir())
 	// go 1.28.0 is half-filled (no x64.complete: an interrupted fill, or a box started mid-copy), as is 1.27.3's arm64.
-	for _, d := range []string{"tools/go/1.27.3/x64/bin", "tools/go/1.27.3/arm64", "tools/go/1.28.0/x64", "tools/node/22.11.0/x64", "goproxy/golang.org"} {
+	for _, d := range []string{"tools/go/1.27.3/x64/bin", "tools/go/1.27.3/arm64", "tools/go/1.28.0/x64", "tools/node/22.11.0/x64/bin", "tools/node/22.11.0/x64/lib/node_modules/npm/bin", "goproxy/golang.org"} {
 		if err := os.MkdirAll(filepath.Join(cache, d), 0o755); err != nil {
 			t.Fatal(err)
 		}
@@ -109,6 +110,16 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 		if err := os.WriteFile(filepath.Join(cache, f), nil, 0o644); err != nil {
 			t.Fatal(err)
 		}
+	}
+	// Node as its release is laid out: a program, and npm as a link into lib/.
+	if err := os.WriteFile(filepath.Join(cache, "tools/node/22.11.0/x64/bin/node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cache, "tools/node/22.11.0/x64/lib/node_modules/npm/bin/npm-cli.js"), nil, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("../lib/node_modules/npm/bin/npm-cli.js", filepath.Join(cache, "tools/node/22.11.0/x64/bin/npm")); err != nil {
+		t.Fatal(err)
 	}
 	ro := []string{"tools/go/1.27.3", "tools/go/1.28.0", "tools/go"} // as a read-only mount refuses writes
 	for _, d := range ro {
@@ -135,7 +146,27 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 	if l, err := os.Readlink(filepath.Join(tools, "go", "1.27.3", "x64")); err != nil || l != filepath.Join(cache, "tools/go/1.27.3/x64") {
 		t.Errorf("go 1.27.3 x64 is %q (%v), want a link into the cache", l, err)
 	}
-	// Only what the cache marks complete is linked, and each version is a
+	// npm i -g and corepack enable write beside the real path of node, so
+	// that path must be the box's own, and its links must still resolve.
+	node := filepath.Join(tools, "node/22.11.0/x64")
+	if real, err := filepath.EvalSymlinks(filepath.Join(node, "bin/node")); err != nil || real != filepath.Join(node, "bin/node") {
+		t.Errorf("node's real path is %q (%v), want it in the box's tool directory", real, err)
+	}
+	if real, err := filepath.EvalSymlinks(filepath.Join(node, "bin/npm")); err != nil || real != filepath.Join(node, "lib/node_modules/npm/bin/npm-cli.js") {
+		t.Errorf("npm's real path is %q (%v), want it in the box's tool directory", real, err)
+	}
+	if i, err := os.Stat(filepath.Join(node, "bin/node")); err != nil || i.Mode()&0o100 == 0 {
+		t.Errorf("the box's node cannot run: %v (%v)", i, err)
+	}
+	for _, f := range []string{"bin/pnpm", "lib/node_modules/pnpm"} {
+		if err := os.WriteFile(filepath.Join(node, f), nil, 0o755); err != nil {
+			t.Errorf("a global install cannot write %s: %v", f, err)
+		}
+		if _, err := os.Lstat(filepath.Join(cache, "tools/node/22.11.0/x64", f)); err == nil {
+			t.Errorf("a global install wrote %s into the cache", f)
+		}
+	}
+	// Only what the cache marks complete is used, and each version is a
 	// directory of the box's own: a tool the cache holds half of (no
 	// <arch>.complete), another arch of a cached version and a version it
 	// lacks all install in the box, as a setup-* action does (it removes the
@@ -156,6 +187,23 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 	// A cached one can be replaced too: the links are the box's to remove.
 	if err := os.Remove(filepath.Join(tools, "go/1.27.3/x64.complete")); err != nil {
 		t.Errorf("the box cannot replace a cached tool: %v", err)
+	}
+
+	// A copy that fails partway (a full disk) leaves nothing a setup-* action
+	// would take for the tool, and the runner still starts.
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "cp"), []byte("#!/bin/sh\nfor d; do :; done\nmkdir -p \"$d/bin\"\nexit 1\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	dir, got = launch(t, cache, "PATH="+bin+":"+os.Getenv("PATH"))
+	tools = filepath.Join(dir, "actions-runner", "_work", "_tool")
+	if got["tools"] != tools {
+		t.Errorf("after a failed copy the runner started with %v", got)
+	}
+	for _, f := range []string{"node/22.11.0/x64", "node/22.11.0/x64.complete"} {
+		if _, err := os.Lstat(filepath.Join(tools, f)); err == nil {
+			t.Errorf("a failed copy left %s", f)
+		}
 	}
 
 	// The image's own tool directory and an owner's GOPROXY stay.

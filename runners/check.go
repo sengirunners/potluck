@@ -833,6 +833,7 @@ func (s *Service) storeJobs(ctx context.Context, inst int64, repo string, run gh
 		var d delivery
 		d.Job.ID, d.Job.RunID, d.Job.Labels, d.Job.RunnerName = j.ID, cmp.Or(j.RunID, run.ID), j.Labels, j.RunnerName
 		d.Job.Conclusion, d.Job.RunAttempt = j.Conclusion, j.RunAttempt
+		d.Job.Name, d.Job.WorkflowName, d.Job.CompletedAt = j.Name, j.WorkflowName, j.CompletedAt
 		d.Repo.ID, d.Repo.FullName, d.Repo.Private, d.Repo.Visibility = run.RepoID, cmp.Or(run.Repo, repo), run.Private, run.Visibility
 		d.Installation.ID = inst
 		switch j.Status {

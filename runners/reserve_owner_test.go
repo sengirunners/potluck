@@ -135,6 +135,7 @@ func TestSweepServesTheOwnerAgainWhenItsReleaseFailsOnce(t *testing.T) {
 			if !df.svc.EndRecorded(ctx, 9411) {
 				t.Fatal("B's end not recorded by the sweep that found it: its run time would grow until A's box is released")
 			}
+			factsAre(t, "B's end, its owner's box kept", df.jobs(t)[9411], runners.PhaseEnded, "failure", "yes", target)
 			df.svc.Sweep(ctx)
 			eventually(t, "A served again", func() bool {
 				return df.jobs(t)[9401].Runner == "potluck-a1-9401-2" && len(df.guards()) >= 3

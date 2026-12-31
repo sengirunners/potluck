@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 126">
+ <defs>
+  <linearGradient id="cab" x2=".2" y2="1"><stop stop-color="#ee6434"/><stop offset="1" stop-color="#a12818"/></linearGradient>
+  <linearGradient id="box" x1=".8" y1="0" x2=".4" y2="1"><stop stop-color="#879e42"/><stop offset="1" stop-color="#456c2a"/></linearGradient>
+  <g id="wheel"><circle r="15.3" fill="#322921"/><circle r="9.3" fill="#b8a887"/><circle r="6.4" fill="#f9eacd"/><circle r="3.1" fill="#584836"/></g>
+  <path id="rib" d="m0 0 6 0-5 35h-6z" fill="#2f5221"/>
+ </defs>
+ <circle cx="250" cy="50" r="42" fill="#f3bd54"/>
+ <path fill="#f5e0b5" d="M15 90Q50 66 112 71T228 78Q296 62 342 90v16H15Z"/>
+ <g fill="#bfc489"><path d="M12 94Q22 49 48 77Q60 55 72 96Z"/><ellipse cx="317" cy="76" rx="15" ry="25"/><ellipse cx="334" cy="90" rx="10" ry="14"/></g>
+ <path d="M316 70v36m0-19 7-9m11 9v19M5 106h348" stroke="#766445" stroke-width="2" fill="none"/>
+ <ellipse cx="175" cy="108" rx="126" ry="6" fill="#d9c6a2"/>
+ <path d="M59 74h227v21H59Z" fill="#45392a"/>
+ <path d="m56 26 162 2-16 46H69Z" stroke="#334926" stroke-width="3" fill="url(#box)" stroke-linejoin="round"/>
+ <path d="m52 26 169 1M64 70h139" stroke="#314823" stroke-width="7" stroke-linecap="round"/>
+ <path d="m59 31 156 1" stroke="#afbf6f" stroke-width="3"/>
+ <g transform="translate(83 32)"><use href="#rib"/><use href="#rib" x="28"/><use href="#rib" x="56"/><use href="#rib" x="84"/><use href="#rib" x="112"/></g>
+ <path d="M211 74h-14l20-39h5v44" fill="#c08837" stroke="#503a20" stroke-width="3"/>
+ <path d="M227 81V33q0-5 6-5h25q7 0 10 6l12 24 16 4q6 1 6 10v20h-75Z" fill="url(#cab)" stroke="#752b1c" stroke-width="3"/>
+ <path d="M236 36h22l12 22h-34Z" fill="#fbecd1" stroke="#502c1a" stroke-width="3"/>
+ <path d="m251 38 10 18h-21Z" fill="#b0c4ac"/>
+ <path d="M239 66h9M144 81h57" stroke="#ebd5a9" stroke-width="4" stroke-linecap="round"/>
+ <rect x="156" y="85" width="45" height="13" rx="4" fill="#938366"/>
+ <path d="M294 72h8" stroke="#ffe4a8" stroke-width="7"/><rect x="287" y="86" width="21" height="9" rx="3" fill="#483e32"/>
+ <path d="M68 94q0-20 20-20h34q19 0 19 20m98 0a21 21 0 0 1 42 0" fill="#372d24" stroke="#664a33" stroke-width="3"/>
+ <use href="#wheel" x="87" y="94"/><use href="#wheel" x="122" y="94"/><use href="#wheel" x="260" y="94"/>
+</svg>

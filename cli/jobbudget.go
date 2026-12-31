@@ -65,6 +65,21 @@ func (b *jobBudget) ending(d time.Duration) time.Duration {
 	return max(min(d, b.left()), jobEndLeast)
 }
 
+// collectFor bounds bringing a job's work back: jobCollectFor, and the wait
+// for a pool that does not answer when the job waits for one (o.away) and was
+// not cancelled (ctx: a Ctrl-C keeps to jobCollectFor), within what the budget
+// leaves before the sandbox's end.
+func (o boxJobOptions) collectFor(ctx context.Context) time.Duration {
+	d := jobCollectFor
+	if ctx.Err() == nil {
+		d += o.away.limit()
+	}
+	if o.budget != nil {
+		d = min(d, max(o.budget.left()-jobEndFor, jobCollectFor))
+	}
+	return d
+}
+
 // afterCommand is what o keeps back of its budget after its command.
 func (o boxJobOptions) afterCommand() time.Duration {
 	return o.finishGrace + jobCollectFor + jobEndFor

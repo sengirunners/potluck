@@ -38,6 +38,7 @@ import (
 	"github.com/sengirunners/potluck/kit/secrets"
 	"github.com/sengirunners/potluck/kit/store"
 	"github.com/sengirunners/potluck/kit/teamlink"
+	"github.com/sengirunners/potluck/poolview"
 	"github.com/sengirunners/potluck/runtarget/rt"
 )
 
@@ -196,6 +197,7 @@ type Service struct {
 	WaitMax    time.Duration // the longest gap between a waiting serve's tries (default 5 min; roomGap, jobs.go)
 	CheckEvery time.Duration // how often a waiting serve asks GitHub whether the job still waits (default 15 min)
 	WatchEvery time.Duration // how often the boxes of jobs not started yet are checked (default 30 s)
+	PhaseEvery time.Duration // how often jobs' phases are read for the pool view's event (poolview.go; default 5 s)
 	PollEvery  time.Duration // with no public_url, how often GitHub is asked for waiting jobs (check.go; default 15 s)
 	CatchUp    time.Duration // with one, how often the check catches up on what webhooks missed (default 5 min)
 	PollTick   time.Duration // how often the check looks whether it is due (default 1 s)
@@ -209,6 +211,7 @@ type Service struct {
 
 	selfCheck doctorState   // the self-check's rotation (doctor_watch.go)
 	capacity  capacityStore // hosts' capacity reports (capacity.go)
+	phases    phaseMemo     // the jobs' phases as last read (poolview.go)
 	mu        sync.Mutex
 	cfgMu     sync.RWMutex // guards d.Config.File.Runners against updateConf's swap; held for nothing slower
 	saveMu    sync.Mutex   // one updateConf at a time: config.json's save and the swap of the saved block, in order
@@ -253,7 +256,7 @@ type publicListener struct {
 }
 
 // Migrations are the broker's tables in registry.db (New adds them).
-var Migrations = slices.Concat(baseMigrations, repoMigrations, checkMigrations, doctorMigrations, jobSecretMigrations, preselectMigrations, embedMigrations, jobGrantMigrations, lostMigrations)
+var Migrations = slices.Concat(baseMigrations, repoMigrations, checkMigrations, doctorMigrations, jobSecretMigrations, preselectMigrations, embedMigrations, jobGrantMigrations, lostMigrations, jobFactMigrations, viewMigrations)
 
 // New makes the broker; it serves nothing until config.json has runners.
 func New(d *core.Deps) *Service {
@@ -275,7 +278,7 @@ func New(d *core.Deps) *Service {
 	}
 	s := &Service{d: d, Command: DefaultCommand, Now: time.Now, HTTP: &http.Client{Timeout: 15 * time.Second}, Secrets: secrets.Default(),
 		SweepEvery: 5 * time.Minute, Retry: 30 * time.Second, OrphanAge: 10 * time.Minute, WaitMax: 5 * time.Minute,
-		CheckEvery: 15 * time.Minute, WatchEvery: 30 * time.Second, Serves: 3, RefuseCool: 2 * time.Minute, HostGrace: 5 * time.Minute, RepoCheckEvery: time.Hour,
+		CheckEvery: 15 * time.Minute, WatchEvery: 30 * time.Second, PhaseEvery: 5 * time.Second, Serves: 3, RefuseCool: 2 * time.Minute, HostGrace: 5 * time.Minute, RepoCheckEvery: time.Hour,
 		refused: map[string]refusal{}, refusing: map[string]refusalRun{}, unlisted: map[int64]time.Time{}, renewed: map[int64]time.Time{}, goneAsk: map[int64]time.Time{},
 		wake:   [2]chan struct{}{make(chan struct{}, 1), make(chan struct{}, 1)},
 		taking: [2]map[string]bool{{}, {}}, jobsOn: map[int64]bool{}, lostAsk: map[int64]int{}, busy: map[string]bool{}}
@@ -285,6 +288,7 @@ func New(d *core.Deps) *Service {
 	issuers.ProvideJobHolds(d, s.jobHolds) // job grants: a job's credential is renewed only while it holds its box
 	issuers.ProvideJobBox(d, s.jobBox)     // a potluck-token rule of another project serves a job only in its box here
 	rt.ProvideRepoToken(d, s.repoToken)    // a database recipe's GitHub-artifact source (runtarget/dbsource.go)
+	poolview.ProvideJobs(d, s.viewJobs)    // the jobs of a pool's view (poolview.go)
 	return s
 }
 
@@ -450,13 +454,14 @@ func (s *Service) Start(ctx context.Context) error {
 
 	s.ctx, s.cancel = ctx, cancel
 	n := min(max(s.Serves, 1), 16)
-	s.wg.Add(n + 4)
+	s.wg.Add(n + 5)
 	for range n {
 		go s.work(s.ctx, laneServe)
 	}
 	go s.work(s.ctx, laneEnds)
 	go s.sweeper(s.ctx)
 	go s.watcher(s.ctx)
+	go s.phaseLoop(s.ctx)
 	go s.doctorWatch(s.ctx)
 	return nil
 }

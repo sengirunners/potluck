@@ -149,6 +149,9 @@ func (s *Service) boxLost(ctx context.Context, l link, sub *authz.Subject, svc r
 	if victim != j.id {
 		state = jobTaken // its own job may still wait for a runner
 	}
+	if gj.Status == "completed" {
+		_ = s.endFacts(ctx, victim, *gj) // shown, not acted on
+	}
 	now := s.now().Unix()
 	tx, err := s.db().BeginTx(ctx, nil)
 	if err != nil {
@@ -536,6 +539,7 @@ func (s *Service) sweepLost(ctx context.Context, cl *ghapp.Client) {
 		case ghapp.NotFound(err):
 			_ = s.lostEnded(ctx, lo.job, 0, 0, "deleted")
 		case err == nil && gj.Status == "completed":
+			_ = s.endFacts(ctx, lo.job, gj) // shown, not acted on
 			_ = s.lostEnded(ctx, lo.job, gj.RunID, gj.RunAttempt, gj.Conclusion)
 		}
 	}

@@ -9,7 +9,6 @@ import (
 	"github.com/sengirunners/potluck/agenttasks"
 	"github.com/sengirunners/potluck/computeapi"
 	"github.com/sengirunners/potluck/computeclient"
-	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/protocol"
 )
 
@@ -23,7 +22,12 @@ func (e *credentialDeliveryError) Unwrap() error { return e.cause }
 func spawnAgentTask(ctx context.Context, box daemonBox, timing *jobTiming, argv []string, name, value string, timeoutS int, key string, starting func()) (string, error) {
 	step := time.Now()
 	if name != "" {
-		_, err := computeclient.SetRunTargetSecrets(ctx, box.c, box.target, box.id, protocol.BoxSecretsArgs{Secrets: map[string]string{name: value}})
+		// The same value to the same box under the same name: sent again
+		// while the pool does not answer, it is the same call.
+		err := box.away.do(ctx, func(ctx context.Context) error {
+			_, err := computeclient.SetRunTargetSecrets(ctx, box.c, box.target, box.id, protocol.BoxSecretsArgs{Secrets: map[string]string{name: value}})
+			return err
+		})
 		timing.startStep("secrets", step)
 		if err != nil {
 			return "", &credentialDeliveryError{err}
@@ -51,11 +55,18 @@ func leaseCredentialName(ad agenttasks.Adapter, file, name string) (string, erro
 // leaseAgentCredential asks the pool to lease the agent's credential into the
 // box (provider-lease, scope box). The pool delivers it into the box's secrets
 // directory, where the entry opens it on a descriptor; the answer names the
-// lease, never the value.
-func leaseAgentCredential(ctx context.Context, c *client.Client, timing *jobTiming, bx acquiredBox, ad agenttasks.Adapter, model string) error {
+// lease, never the value. Sent again while the pool does not answer, the same
+// request for the same box and name is answered, from the issuer's memory,
+// with what the box holds; a home that restarted meanwhile has forgotten it
+// and leases anew, into the same file. A refusal (the backend's own code)
+// ends the task at once.
+func leaseAgentCredential(ctx context.Context, box daemonBox, timing *jobTiming, handle string, ad agenttasks.Adapter, model string) error {
 	step := time.Now()
-	_, err := computeclient.IssueSecret(ctx, c, computeapi.IssueSecretRequest{Box: bx.handle, Kind: computeapi.SecretKindProviderLease,
-		Name: ad.Secrets[0], Provider: ad.Name, Model: model})
+	err := box.away.do(ctx, func(ctx context.Context) error {
+		_, err := computeclient.IssueSecret(ctx, box.c, computeapi.IssueSecretRequest{Box: handle, Kind: computeapi.SecretKindProviderLease,
+			Name: ad.Secrets[0], Provider: ad.Name, Model: model})
+		return err
+	})
 	timing.startStep("secrets", step)
 	if err != nil {
 		return &credentialDeliveryError{err}

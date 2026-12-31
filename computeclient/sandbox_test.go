@@ -273,8 +273,23 @@ func TestPlacementNoTargetRetainsAPIError(t *testing.T) {
 	} {
 		_, err := PlaceBox(context.Background(), client.WithHandler(targetsHandler(tc.targets...)), tc.want)
 		var noTarget *NoTarget
-		if !errors.As(err, &noTarget) || !api.IsCode(err, tc.code) {
+		if !errors.As(err, &noTarget) || !api.IsCode(err, tc.code) || noTarget.Filling {
 			t.Fatalf("placement error lost type or API code: %T %v", err, err)
+		}
+	}
+	// A pool whose authority has just started lists nothing yet: no target,
+	// marked filling (not final).
+	for name, targets := range map[string][]computeapi.RunTargetView{
+		"none listed yet":       nil,
+		"none that fits listed": {boxView("small", true, "", "small", "linux", 1, 1024)},
+	} {
+		_, err := PlaceBox(context.Background(), client.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set(api.HeaderProtocol, api.Protocol)
+			api.WriteJSON(w, 200, computeapi.RunTargetList{Targets: targets, Filling: true})
+		})), BoxWant{Size: "huge"})
+		var noTarget *NoTarget
+		if !errors.As(err, &noTarget) || !noTarget.Filling || !api.IsCode(err, api.CodeUnavailable) {
+			t.Errorf("%s: %T %v", name, err, err)
 		}
 	}
 	_, err := PlaceBox(context.Background(), client.WithHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -357,17 +372,18 @@ func TestLargerBox(t *testing.T) {
 	silent := mine[9]
 	silent.Describe = nil
 	for name, tc := range map[string]struct {
-		h    http.Handler
-		w    BoxWant
-		host string
+		h       http.Handler
+		w       BoxWant
+		host    string
+		filling bool
 	}{
-		"its machine is not listed":   {targetsHandler(small...), BoxWant{On: "mini-s"}, "mini"},
-		"nor for a size":              {targetsHandler(small...), BoxWant{}, "mini"},
-		"its machine does not answer": {targetsHandler(small[0], silent), BoxWant{On: "mini-s"}, "mini"},
-		"still filling":               {filling, BoxWant{}, ""},
+		"its machine is not listed":   {targetsHandler(small...), BoxWant{On: "mini-s"}, "mini", false},
+		"nor for a size":              {targetsHandler(small...), BoxWant{}, "mini", false},
+		"its machine does not answer": {targetsHandler(small[0], silent), BoxWant{On: "mini-s"}, "mini", false},
+		"still filling":               {filling, BoxWant{}, "", true},
 	} {
 		var none *NoTarget
-		if _, _, ok, err := LargerBox(context.Background(), client.WithHandler(tc.h), tc.w, "", tc.host, 2048); ok || !errors.As(err, &none) {
+		if _, _, ok, err := LargerBox(context.Background(), client.WithHandler(tc.h), tc.w, "", tc.host, 2048); ok || !errors.As(err, &none) || none.Filling != tc.filling {
 			t.Errorf("%s: %t %v", name, ok, err)
 		}
 	}

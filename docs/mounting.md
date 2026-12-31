@@ -123,7 +123,9 @@ rt.From(d).OnBoxRequest(func(ctx context.Context, project, area string, req rt.B
 
 - `Job` is one job as the broker recorded it: id, run, repository, installation, linked area, labels, state and
   why, the binding and handle of the box it runs on (or waits to start on), and GitHub's `started_at` and
-  `completed_at` (when the broker saw the start or end, where GitHub gave no time). A job the broker never had is `not_found`. `Jobs` lists one installation's, most recently changed
+  `completed_at` (when the broker saw the start or end, where GitHub gave no time), and its `JobFacts`, the same
+  fields `GET /v0/runners/jobs` lists: names, page, phase, conclusion and whether a box of the pool ran it
+  (`docs/daemon.md`, "The job list"). A job the broker never had is `not_found`. `Jobs` lists one installation's, most recently changed
   first.
 - `OnBoxRequest` is `OnBoxAcquire` with the request: the binding, its size as its driver describes it, whether it is
   the start of a stopped box, and, for a box the broker acquires, the job (`req.Job`: id, repository, installation,

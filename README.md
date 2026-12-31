@@ -265,6 +265,10 @@ and after each release on a fresh GitHub-hosted Linux VM with gVisor (`scripts/c
 workflow). Its one-machine part has been run by hand many times on an Apple-silicon Mac with Tart; it has not
 yet been run across two machines.
 
+## T3 Code
+
+[Run a test from a T3 workflow](examples/t3/README.md) in a fresh Potluck sandbox. Pick the worker in T3 or schedule a daily run. T3 keeps the result after the worker is gone.
+
 ## MCP for agents
 
 Add Potluck to an MCP client's configuration:
@@ -368,7 +372,7 @@ Running a team of coding agents on Potluck? [Mezze: mail and work items for codi
 
 ## Sengi
 
-Potluck is made by [Sengi, Inc.](https://sengi.run), which sells hosted GitHub Actions runners. Potluck runs without
+Potluck is made by [Sengi, Inc.](https://sengi.run/?utm_source=potluck), which sells hosted GitHub Actions runners. Potluck runs without
 Sengi and without a Sengi account.
 
 ## Licence

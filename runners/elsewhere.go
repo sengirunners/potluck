@@ -33,6 +33,9 @@ import (
 // One log line per stand-down, so duplicate boots can be counted from the
 // log.
 func (s *Service) ranElsewhere(ctx context.Context, id int64, runner string) error {
+	if err := s.ranBy(ctx, id, runner, false); err != nil { // not on a box of the pool, whatever becomes of its row
+		return err
+	}
 	for try := 0; try < 3; try++ {
 		j, err := s.job(ctx, id)
 		if errors.Is(err, sql.ErrNoRows) {

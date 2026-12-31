@@ -175,7 +175,7 @@ func (o jobOptions) pushInto(ctx context.Context, c *client.Client, bx acquiredB
 	o.timing.enter("push")
 	defer o.timing.enter("start")
 	fmt.Fprintf(o.errw, "%s: %s at %s\n", o.p.name(), sandboxID(bx.handle), shortSHA(src.Head))
-	return boxpush.PushSource(ctx, boxpush.Exec(c, bx.target, bx.id), src, boxpush.PushOptions{Dest: o.push.dir, NoBase: o.push.noBase || o.push.full}, nil)
+	return boxpush.PushSource(ctx, o.away.exec(boxpush.Exec(c, bx.target, bx.id)), src, boxpush.PushOptions{Dest: o.push.dir, NoBase: o.push.noBase || o.push.full}, nil)
 }
 
 // jobCd runs "$@" in the checkout ($1, absolute or under HOME).

@@ -11,7 +11,6 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -19,7 +18,6 @@ import (
 	"github.com/sengirunners/potluck/ghapp"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/authz"
-	"github.com/sengirunners/potluck/kit/core"
 	"github.com/sengirunners/potluck/placement"
 	"github.com/sengirunners/potluck/runtarget/rt"
 )
@@ -338,6 +336,11 @@ type delivery struct {
 		// CompletedAt is GitHub's completed_at (RFC 3339), kept as text: a
 		// value that does not parse must not drop the delivery.
 		CompletedAt string `json:"completed_at"`
+		// Name and WorkflowName are the job's and its workflow's names as
+		// GitHub shows them: text from outside, kept only through jobText
+		// (learn).
+		Name         string `json:"name"`
+		WorkflowName string `json:"workflow_name"`
 	} `json:"workflow_job"`
 	Repo struct {
 		ID         int64  `json:"id"`
@@ -354,6 +357,12 @@ type delivery struct {
 // d says it is: a delivery's word until ready or decideNow set GitHub's
 // answer now (withRepo).
 func (d delivery) public() bool { return ghapp.Public(d.Repo.Private, d.Repo.Visibility) }
+
+// end is d, a completed delivery, as the job GitHub ended.
+func (d delivery) end() ghapp.Job {
+	return ghapp.Job{ID: d.Job.ID, Status: "completed", Conclusion: d.Job.Conclusion, RunnerName: d.Job.RunnerName, RunID: d.Job.RunID,
+		RunAttempt: d.Job.RunAttempt, Name: d.Job.Name, WorkflowName: d.Job.WorkflowName, CompletedAt: d.Job.CompletedAt}
+}
 
 // withRepo is d with its repository as GitHub answers it now.
 func (d delivery) withRepo(gr ghapp.Repo) delivery {
@@ -374,6 +383,9 @@ func (s *Service) apply(ctx context.Context, event string, body []byte) error {
 	if err := json.Unmarshal(body, &d); err != nil {
 		return nil // nothing to retry
 	}
+	if event == "workflow_job" { // after the delivery made its row, if it did
+		defer s.learn(ctx, d.Job.ID, d.Job.Name, d.Job.WorkflowName, d.Job.RunAttempt)
+	}
 	switch {
 	case event == "installation" && d.Action == "deleted":
 		if l, err := s.link(ctx, d.Installation.ID); err == nil {
@@ -389,14 +401,16 @@ func (s *Service) apply(ctx context.Context, event string, body []byte) error {
 	return nil
 }
 
-// upsert writes a job's state and why: a new row, or an existing one still
-// in one of the states from (any, when none is given).
+// upsert writes a job's state and why: a new row, with the names d gives
+// (learn keeps them up to date), or an existing one still in one of the
+// states from (any, when none is given).
 func (s *Service) upsert(ctx context.Context, d delivery, state, why string, from ...string) error {
 	lb, _ := json.Marshal(d.Job.Labels)
 	now := s.now().Unix()
-	q := `INSERT INTO runners_jobs (job, installation, repo, run, labels, state, why, created, updated)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job) DO UPDATE SET state = excluded.state, why = excluded.why, updated = excluded.updated`
-	args := []any{d.Job.ID, d.Installation.ID, d.Repo.FullName, d.Job.RunID, string(lb), state, clip(why), now, now}
+	q := `INSERT INTO runners_jobs (job, installation, repo, run, labels, state, why, created, updated, name, workflow, attempt)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job) DO UPDATE SET state = excluded.state, why = excluded.why, updated = excluded.updated`
+	args := []any{d.Job.ID, d.Installation.ID, d.Repo.FullName, d.Job.RunID, string(lb), state, clip(why), now, now,
+		jobText(d.Job.Name), jobText(d.Job.WorkflowName), max(d.Job.RunAttempt, 0)}
 	if len(from) > 0 {
 		q += ` WHERE runners_jobs.state IN (?` + strings.Repeat(", ?", len(from)-1) + `)`
 		for _, f := range from {
@@ -493,6 +507,7 @@ func (s *Service) try(ctx context.Context, l link, d delivery, w want, again boo
 			return err
 		}
 		observed = &gj
+		s.learn(ctx, d.Job.ID, gj.Name, gj.WorkflowName, gj.RunAttempt)
 		switch {
 		case gj.Status == "completed":
 			// On another job's runner, its completion never applied: recorded
@@ -504,11 +519,20 @@ func (s *Service) try(ctx context.Context, l link, d delivery, w want, again boo
 			if err := s.upsert(ctx, d, jobDone, "completed before it was served", toServe...); err != nil {
 				return err
 			}
+			if err := s.endFacts(ctx, d.Job.ID, gj); err != nil {
+				return err
+			}
 			return s.lostEnded(ctx, d.Job.ID, gj.RunID, gj.RunAttempt, gj.Conclusion)
 		case gj.Status == "in_progress" && again:
-			return s.upsert(ctx, d, jobDone, "GitHub has it running elsewhere: not served again", toServe...)
+			if err := s.upsert(ctx, d, jobDone, "GitHub has it running elsewhere: not served again", toServe...); err != nil {
+				return err
+			}
+			return s.ranBy(ctx, d.Job.ID, gj.RunnerName, false)
 		case gj.Status == "in_progress" && gj.RunnerName != "" && !s.ours(gj.RunnerName):
-			return s.upsert(ctx, d, jobDone, "GitHub gave it to another runner, "+placement.Quote(gj.RunnerName), toServe...)
+			if err := s.upsert(ctx, d, jobDone, "GitHub gave it to another runner, "+placement.Quote(gj.RunnerName), toServe...); err != nil {
+				return err
+			}
+			return s.ranBy(ctx, d.Job.ID, gj.RunnerName, false)
 		}
 		if _, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET checked = ? WHERE job = ?`, s.now().Unix(), d.Job.ID); err != nil {
 			return err
@@ -602,12 +626,18 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 		return false, "", err
 	}
 	var n int
+	var name string
 	// As GitHub has the repository now (ready), and only where the box's guard
 	// can check again at the job's start that it is still private (guard).
 	open := s.forkPRs(d) && at.guardsPrivate
+	// The box's binding and its runner's name in one write, so no reader
+	// pairs the new binding with the last runner: the name is runnerName's
+	// for the mint this write counts (first, the base; then base-<n>).
+	first, _ := s.runnerName(d.Job.ID, 1)
 	err = s.db().QueryRowContext(ctx, `UPDATE runners_jobs SET state = ?, why = '', target = ?, handle = '', started = 0, runs = 0, mints = mints + 1,
-		open_guard = ?, updated = ? WHERE job = ? AND state IN (?, ?, ?) AND mints < ? RETURNING mints`, jobServing, target, open, s.now().Unix(), d.Job.ID,
-		jobWaiting, jobFailed, jobTaken, maxMints).Scan(&n)
+		runner = ? || CASE WHEN mints + 1 > 1 THEN '-' || (mints + 1) ELSE '' END,
+		open_guard = ?, updated = ? WHERE job = ? AND state IN (?, ?, ?) AND mints < ? RETURNING mints, runner`, jobServing, target, first, open, s.now().Unix(), d.Job.ID,
+		jobWaiting, jobFailed, jobTaken, maxMints).Scan(&n, &name)
 	if errors.Is(err, sql.ErrNoRows) {
 		s.giveUpIf(ctx, d.Job.ID)
 		return true, "", nil // it ended (or was served) while it was checked
@@ -623,9 +653,9 @@ func (s *Service) launch(ctx context.Context, cl *ghapp.Client, sub *authz.Subje
 			return false, "", err
 		}
 	}
-	name, key := s.runnerName(d.Job.ID, n)
-	if _, err := s.db().ExecContext(ctx, `UPDATE runners_jobs SET runner = ? WHERE job = ?`, name, d.Job.ID); err != nil {
-		return false, "", err
+	want, key := s.runnerName(d.Job.ID, n)
+	if name != want {
+		return false, "", fmt.Errorf("runners: job %d: mint %d recorded runner %q, not %q", d.Job.ID, n, name, want)
 	}
 	scope := scopeOf(d.Repo.FullName)
 	id, jit, err := cl.JITConfig(ctx, d.Installation.ID, scope, name, d.Job.Labels, 0)
@@ -1223,15 +1253,13 @@ func (s *Service) ended(ctx context.Context, d delivery) error {
 	if _, ours, _ := s.labels(d.Job.Labels); ours {
 		lb, _ := json.Marshal(d.Job.Labels)
 		now := s.now().Unix()
-		if _, err := s.db().ExecContext(ctx, `INSERT INTO runners_jobs (job, installation, repo, run, labels, state, why, created, updated)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job) DO UPDATE SET state = excluded.state, why = excluded.why, updated = excluded.updated
+		if _, err := s.db().ExecContext(ctx, `INSERT INTO runners_jobs (job, installation, repo, run, labels, state, why, created, updated, name, workflow, attempt)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(job) DO UPDATE SET state = excluded.state, why = excluded.why, updated = excluded.updated
 			WHERE runners_jobs.state IN (?, ?, ?)`, d.Job.ID, d.Installation.ID, d.Repo.FullName, d.Job.RunID, string(lb), jobDone,
-			"completed on GitHub before a box took it", now, now, jobWaiting, jobFailed, jobTaken); err != nil {
+			"completed on GitHub before a box took it", now, now, jobText(d.Job.Name), jobText(d.Job.WorkflowName), max(d.Job.RunAttempt, 0),
+			jobWaiting, jobFailed, jobTaken); err != nil {
 			return err
 		}
-	}
-	if err := s.markEnded(ctx, d); err != nil { // embed.go
-		return err
 	}
 	secretsErr := s.endJobSecrets(ctx, d.Job.ID) // revoked now, not only when its box ends
 	// Stopped on a box guarded to another run, whichever of GitHub's
@@ -1242,7 +1270,7 @@ func (s *Service) ended(ctx context.Context, d delivery) error {
 	// GitHub answers; a delivery dropped after its tries leaves the taker
 	// red, as before.
 	guardErr := s.endedOnGuardedBox(ctx, d.Installation.ID, d.Repo.FullName, d.Job.ID, d.Job.RunID, d.Job.RunAttempt, d.Job.RunnerName, d.Job.Conclusion)
-	endErr := s.githubEnded(ctx, d.Job.ID, d.Job.Conclusion, d.Job.RunnerName)
+	endErr := s.githubEnded(ctx, d.Job.ID, d.end())
 	if endErr != nil && !errors.Is(endErr, errRunnerUnknown) {
 		return errors.Join(endErr, guardErr)
 	}
@@ -1355,6 +1383,11 @@ func (s *Service) runnerTaken(ctx context.Context, j job, ranOn string) (bool, e
 			return true, fmt.Errorf("%w: %w", errRunnerUnknown, err)
 		}
 		ranOn = gj.RunnerName
+		// Where j ran, now GitHub has said: shown, not acted on, so a write
+		// that fails is only logged.
+		if err := s.ranBy(ctx, j.id, ranOn, gj.Conclusion != ""); err != nil {
+			s.logf("runners: job %d: where it ran not recorded: %v", j.id, err)
+		}
 	}
 	switch ranOn {
 	case j.runner:
@@ -1562,10 +1595,10 @@ func (s *Service) Sweep(ctx context.Context) {
 			}
 			if errors.Is(guardErr, errOwnerKept) {
 				s.logf("runners: job %d completed on another job's runner: %v; tried again next sweep", on, guardErr)
-				_ = s.recordEnd(ctx, on, gj.Conclusion)
+				_ = s.recordEnd(ctx, on, gj)
 				continue
 			}
-			_ = s.githubEnded(ctx, on, gj.Conclusion, gj.RunnerName)
+			_ = s.githubEnded(ctx, on, gj)
 		default:
 			if !j.started && gj.Status == "in_progress" && gj.RunnerName != "" && !s.ours(gj.RunnerName) {
 				// Its in_progress never stood it down (a backstop): another
@@ -1921,6 +1954,7 @@ func (s *Service) boxGone(ctx context.Context, l link, sub *authz.Subject, svc r
 		if rows, _ := res.RowsAffected(); rows == 0 {
 			return
 		}
+		_ = s.endFacts(ctx, j.id, gj)
 	} else {
 		if state == jobTaken {
 			s.refusedBy(j.target, why, 0) // before unserve, whose requeue serves it at once
@@ -1931,65 +1965,4 @@ func (s *Service) boxGone(ctx context.Context, l link, sub *authz.Subject, svc r
 	}
 	s.logf("runners: job %d: %s", j.id, note)
 	s.forget(ctx, l, sub, svc, j)
-}
-
-// JobView is one job as GET /v0/runners/jobs shows it.
-type JobView struct {
-	ID          int64    `json:"job_id"`
-	Repo        string   `json:"repo"`
-	Run         int64    `json:"run_id"`
-	Labels      []string `json:"labels"`
-	State       string   `json:"state"`
-	Why         string   `json:"why,omitempty"`
-	Target      string   `json:"target,omitempty"` // the box binding it was placed on: <binding>@<machine> for a host's
-	Runner      string   `json:"runner,omitempty"`
-	Created     string   `json:"created"`
-	Updated     string   `json:"updated"`
-	LimitS      int      `json:"limit_s"`
-	LimitSource string   `json:"limit_source"`
-	StartedAt   int64    `json:"started_at,omitempty"`
-	Deadline    int64    `json:"deadline,omitempty"`
-}
-
-// jobs is GET /v0/runners/jobs: the latest jobs (?limit, default 50, at
-// most 500) of links in the caller's readable areas, newest first.
-func (s *Service) jobs(r *http.Request) (any, error) {
-	ctx := r.Context()
-	p, err := s.readPool(r, s.readablePool)
-	if err != nil {
-		return nil, err
-	}
-	limit := 50
-	if v := r.URL.Query().Get("limit"); v != "" {
-		if n, err := strconv.Atoi(v); err != nil || n < 1 || n > 500 {
-			return nil, api.Errorf(api.CodeBadRequest, "limit is 1 to 500")
-		} else {
-			limit = n
-		}
-	}
-	areaSQL, args := core.SubjectOf(ctx).Scope.AreaSQL(p.ID, "l.area", authz.Read)
-	rows, err := s.db().QueryContext(ctx, `SELECT j.job, j.repo, j.run, j.labels, j.state, j.why, j.target, j.runner, j.created, j.updated, j.limit_s, j.limit_source, j.started_at, j.deadline, j.stop_cause
-		FROM runners_jobs j JOIN runners_links l ON l.installation = j.installation WHERE l.project = ? AND `+areaSQL+`
-		ORDER BY j.updated DESC, j.job DESC LIMIT ?`, append(append([]any{p.ID}, args...), limit)...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []JobView{}
-	for rows.Next() {
-		var v JobView
-		var labels string
-		var created, updated int64
-		var stopCause string
-		if err := rows.Scan(&v.ID, &v.Repo, &v.Run, &labels, &v.State, &v.Why, &v.Target, &v.Runner, &created, &updated, &v.LimitS, &v.LimitSource, &v.StartedAt, &v.Deadline, &stopCause); err != nil {
-			return nil, err
-		}
-		if why := timeoutReason(stopCause, v.LimitS, v.LimitSource); why != "" {
-			v.Why = why
-		}
-		_ = json.Unmarshal([]byte(labels), &v.Labels)
-		v.Created, v.Updated = time.Unix(created, 0).UTC().Format(time.RFC3339), time.Unix(updated, 0).UTC().Format(time.RFC3339)
-		out = append(out, v)
-	}
-	return poolAnswer(r, p, "jobs", out), rows.Err()
 }

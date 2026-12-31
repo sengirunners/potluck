@@ -695,3 +695,14 @@ const (
 	PlaceMax = placeMax
 	MaxMints = maxMints
 )
+
+// NotePhases reads the jobs' phases once and publishes their changes
+// (poolview.go), as the phase loop does every PhaseEvery.
+func (s *Service) NotePhases(ctx context.Context) { s.notePhases(ctx) }
+
+// ForgetPhases makes the next phase read the first one after a start.
+func (s *Service) ForgetPhases() {
+	s.phases.mu.Lock()
+	defer s.phases.mu.Unlock()
+	s.phases.last, s.phases.at = nil, 0
+}

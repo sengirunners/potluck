@@ -18,7 +18,6 @@ import (
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/atomicfile"
-	"github.com/sengirunners/potluck/runtarget"
 	"github.com/sengirunners/potluck/runtarget/rt"
 )
 
@@ -75,7 +74,7 @@ func (p *pendingAcquires) load(dir string) error {
 		if r == nil || len(r.Key) != 8 || len(r.Owner) != 64 {
 			return fmt.Errorf("invalid request in %s", p.path)
 		}
-		if _, _, remote := runtarget.SplitRemoteName(r.Target); !remote && !rt.ValidName(r.Target) {
+		if _, _, remote := rt.SplitRemoteName(r.Target); !remote && !rt.ValidName(r.Target) {
 			return fmt.Errorf("invalid binding in %s", p.path)
 		}
 		suffix, ok := strings.CutPrefix(id, keyTag(&apiKey{name: r.Key}))

@@ -176,7 +176,7 @@ func LargerBox(ctx context.Context, c *client.Client, w BoxWant, image, host str
 	case best == "" && away:
 		return w, size, false, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "%s, which ran it, does not list its sandboxes now", cmp.Or(host, "this machine"))}
 	case best == "" && l.Filling:
-		return w, size, false, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "the pool's machines are still listing theirs").WithHint(computeapi.FillingHint)}
+		return w, size, false, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "the pool's machines are still listing theirs").WithHint(computeapi.FillingHint), Filling: true}
 	case best == "":
 		return w, size, false, nil
 	case named:
@@ -251,7 +251,7 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 	switch {
 	case len(boxes) == 0 && l.Filling: // the machines that share them may not have listed them yet
 		return nil, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "no machine in this pool has listed a sandbox it shares yet: the pool's authority has just started").
-			WithHint(computeapi.FillingHint)}
+			WithHint(computeapi.FillingHint), Filling: true}
 	case len(boxes) == 0 && len(public) == 0 && len(lacking) > 0:
 		return nil, &NoTarget{Err: api.Errorf(api.CodeUnavailable, "no box run target here lends the %s template image (%s): %s", w.Template, tmpl, strings.Join(lacking, ", ")).
 			WithHint("a box's owner lends it beside the default by running " + config.PotluckCommand("host") + " again")}
@@ -307,12 +307,12 @@ func PlaceBox(ctx context.Context, c *client.Client, w BoxWant) ([]string, error
 			if l.Filling {
 				hint += "; more may be listed soon: " + computeapi.FillingHint
 			}
-			return nil, &NoTarget{Err: err.WithHint(hint)}
+			return nil, &NoTarget{Err: err.WithHint(hint), Filling: l.Filling}
 		}
 		if l.Filling { // one that fits may not have listed itself yet
 			err = err.WithHint(computeapi.FillingHint)
 		}
-		return nil, &NoTarget{Err: err}
+		return nil, &NoTarget{Err: err, Filling: l.Filling}
 	}
 	return placement.Rank(fits), nil
 }

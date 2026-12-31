@@ -184,6 +184,18 @@ type publicError interface {
 	public() string
 }
 
+// refusedError is a mint its source refused, with the source's own code
+// (forbidden, not_found, ...): the caller is answered that code, never
+// unavailable, which says only that the source could not be reached and is
+// asked again. err's text is the answer's, scrubbed of any value.
+type refusedError struct {
+	code string
+	err  error
+}
+
+func (e *refusedError) Error() string { return e.err.Error() }
+func (e *refusedError) Unwrap() error { return e.err }
+
 // unrevokedError is a mint whose source answered with a credential the
 // backend refused and could not revoke: Minted retries the revocation.
 type unrevokedError struct {
@@ -595,6 +607,10 @@ func (g *Minted) issue(ctx context.Context, req Request, again bool) (Issued, er
 	tok, err := g.mint(ctx, e, &req, p)
 	if err != nil {
 		drop()
+		var re *refusedError
+		if errors.As(err, &re) {
+			return Issued{}, api.Errorf(re.code, "%s refused: %v", g.b.kind(), re.err)
+		}
 		var pe publicError
 		if errors.As(err, &pe) {
 			return Issued{}, g.unavailable("%s", pe.public())

@@ -9,6 +9,7 @@ package cli
 // (Host.RunnersRoute).
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -24,6 +25,7 @@ import (
 	"github.com/sengirunners/potluck/computeclient"
 	"github.com/sengirunners/potluck/ghapp"
 	"github.com/sengirunners/potluck/jobrule"
+	"github.com/sengirunners/potluck/kit/api/textclean"
 	"github.com/sengirunners/potluck/kit/client"
 	"github.com/sengirunners/potluck/runners"
 )
@@ -714,23 +716,8 @@ it fails when that pool has no broker or you may not read it.`,
 				return err
 			}
 			var out struct {
-				Pool string `json:"pool,omitempty"`
-				Jobs []struct {
-					ID          int64    `json:"job_id"`
-					Repo        string   `json:"repo"`
-					Run         int64    `json:"run_id"`
-					Labels      []string `json:"labels"`
-					State       string   `json:"state"`
-					Why         string   `json:"why,omitempty"`
-					Target      string   `json:"target,omitempty"`
-					Runner      string   `json:"runner,omitempty"`
-					Created     string   `json:"created"`
-					Updated     string   `json:"updated"`
-					LimitS      int      `json:"limit_s"`
-					LimitSource string   `json:"limit_source"`
-					StartedAt   int64    `json:"started_at,omitempty"`
-					Deadline    int64    `json:"deadline,omitempty"`
-				} `json:"jobs"`
+				Pool string            `json:"pool,omitempty"`
+				Jobs []runners.JobView `json:"jobs"`
 			}
 			pool := a.pool()
 			err = c.Do(cmd.Context(), "GET", namedRead("/v0/runners/jobs?limit="+strconv.Itoa(limit), pool), nil, &out)
@@ -748,15 +735,47 @@ it fails when that pool has no broker or you may not read it.`,
 				return nil
 			}
 			tw := tabwriter.NewWriter(a.host.Stdout, 0, 4, 2, ' ', 0)
-			fmt.Fprintln(tw, "JOB\tREPO\tSTATE\tWHERE\tLIMIT\tSOURCE\tUPDATED\tWHY")
+			fmt.Fprintln(tw, "JOB\tREPO\tNAME\tSTATE\tRESULT\tRAN ON\tWHERE\tLIMIT\tSOURCE\tUPDATED\tWHY")
 			for _, j := range out.Jobs {
-				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%ds\t%s\t%s\t%s\n", j.ID, j.Repo, j.State, dash(j.Target), j.LimitS, j.LimitSource, j.Updated, dash(strings.Join(strings.Fields(j.Why), " ")))
+				fmt.Fprintf(tw, "%d\t%s\t%s\t%s\t%s\t%s\t%s\t%ds\t%s\t%s\t%s\n", j.ID, cell(j.Repo, 0), cell(jobName(j), 60), cell(j.State, 0),
+					cell(cmp.Or(j.Conclusion, j.Phase), 0), cell(ranOn(j), 0), cell(j.Target, 0), j.LimitS, cell(j.LimitSource, 0), cell(j.Updated, 0), cell(j.Why, 0))
 			}
 			return tw.Flush()
 		},
 	}
 	cmd.Flags().IntVar(&limit, "limit", 50, "how many jobs, newest first (at most 500)")
 	return cmd
+}
+
+// jobName is how a jobs table names a job: its workflow's name and its own.
+func jobName(j runners.JobView) string {
+	if j.Workflow != "" && j.Name != "" {
+		return j.Workflow + " / " + j.Name
+	}
+	return cmp.Or(j.Name, j.Workflow)
+}
+
+// ranOn is where a jobs table says a job ran: the box binding, a box of the
+// pool where the daemon does not know which, not here, or not known (-).
+func ranOn(j runners.JobView) string {
+	switch {
+	case j.RanHere == nil:
+		return ""
+	case !*j.RanHere:
+		return "not here"
+	}
+	return cmp.Or(j.RanOn, "a pool box")
+}
+
+// cell is text from a daemon as one table cell: no control or invisible
+// characters, one line, cut to most characters (0: not cut), "-" when
+// empty. A daemon of any version may send it.
+func cell(s string, most int) string {
+	s = strings.Join(strings.Fields(textclean.Clean(s)), " ")
+	if r := []rune(s); most > 3 && len(r) > most {
+		s = string(r[:most-3]) + "..."
+	}
+	return dash(s)
 }
 
 func dash(s string) string {

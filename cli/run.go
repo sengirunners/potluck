@@ -94,7 +94,34 @@ type boxJobOptions struct {
 	// sandbox that may have been made: ctx comes back cancelled by it (nil:
 	// the process's signals, caughtSignals).
 	again func(ctx context.Context) (context.Context, context.CancelFunc)
+	// away, when set, waits out a pool that does not answer once the box is
+	// held (poolaway.go): the start's calls, the output followed, the work
+	// brought back and the end of the box are asked again for up to
+	// jobAwayFor; a job that gives up on the pool keeps its box (nil: a call
+	// the pool does not answer is final, as for run).
+	away *awayWait
+	// placeAway, when set (an agent-task rerun), waits out a pool that does
+	// not answer an acquire whose answer may have been lost: it is asked
+	// again under its request id, which answers the sandbox it made, and
+	// that sandbox is ended, so a rerun placed again holds only one.
+	placeAway *awayWait
+	// leaseFor is the short lease a renewed sandbox is asked for (0: runLeaseTTL).
+	leaseFor time.Duration
 }
+
+// shortLease is the lease o's sandbox is asked for and renewed by.
+func (o boxJobOptions) shortLease() time.Duration {
+	if o.leaseFor > 0 {
+		return o.leaseFor
+	}
+	return runLeaseTTL
+}
+
+// unsent marks a start's failure before the job's command was sent to the
+// box: nothing of the job runs there, so the box is ended, never kept for it.
+type unsent struct{ error }
+
+func (e unsent) Unwrap() error { return e.error }
 
 // untilAgain is ctx, cancelled by another Ctrl-C (o.again).
 func (o boxJobOptions) untilAgain(ctx context.Context) (context.Context, context.CancelFunc) {
@@ -145,6 +172,7 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 	// lifetime cap (0: none known), which counts from the acquire.
 	var planned, lifeCap time.Duration
 	var leased bool
+	short := o.shortLease()
 	var offered computeapi.RunTargetView // the binding asked last, as it described itself
 	var acquiring time.Time              // when the binding that answered was asked: its lifetime cap counts from there
 	prep := func(ctx context.Context, target string, ar *computeapi.AcquireRunTargetRequest) error {
@@ -170,7 +198,7 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 				}
 				ttl = capd
 			}
-			leased = !o.keep && ttl > runLeaseTTL && v.Describe != nil && slices.Contains(v.Describe.Verbs, "renew") // the protocol's verb
+			leased = !o.keep && ttl > short && v.Describe != nil && slices.Contains(v.Describe.Verbs, "renew") // the protocol's verb
 		}
 		if err := depscli.ImageOK(ctx, c, target, ar.Image, ar.Deps); err != nil {
 			prepErr = err
@@ -178,7 +206,7 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		}
 		planned = ttl
 		if leased {
-			ttl = runLeaseTTL
+			ttl = short
 		}
 		ar.TTLS = int(ttl / time.Second)
 		// This client renews the short lease itself: said so, the daemon's
@@ -204,6 +232,9 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 	defer endSetup()
 	target, h, err := acquireRoom(setup, wait, c, o.want, &areq, prep, o.base) // room.go
 	r.Target = target
+	if target != "" { // placement was answered: a lost acquire's answer is waited for from now
+		o.placeAway.again(nil, time.Time{})
+	}
 	unmade := target == "" || err == prepErr || computeclient.MadeNothing(err)
 	err = o.late(ctx, setup, err)
 	if err != nil && unmade { // nothing was made: nothing to end
@@ -232,7 +263,12 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 			stopHint = "Ctrl-C again to stop waiting"
 		}
 		fmt.Fprintf(o.errw, "%s: ending the sandbox that may have been made (request id %s; %s: it then ends at its lease)\n", o.p.name(), key, stopHint)
-		if h, err = computeclient.AcquireRunTarget(actx, c, target, areq); err != nil {
+		// A rerun waits out a pool that does not answer: the sandbox is found
+		// and ended before another is asked for (placeAway; nil asks once).
+		if err = o.placeAway.do(actx, func(ctx context.Context) error {
+			h, err = computeclient.AcquireRunTarget(ctx, c, target, areq)
+			return err
+		}); err != nil {
 			if computeclient.MadeNothing(err) {
 				// The daemon forgot the request: nothing was made, nothing to end.
 				r.unmade = true
@@ -245,7 +281,7 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		if err := releaseBox(actx, c, target, id, nil); err != nil {
 			return r, fmt.Errorf("%s; could not end %s (it ends at its lease): %w", what, sandboxID(h.Handle), err)
 		}
-		r.Released = true
+		r.Released, r.unmade = true, true // nothing is held
 		if interrupted {
 			return r, errInterrupted
 		}
@@ -274,12 +310,12 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		if capEnd := acquiring.Add(lifeCap); lifeCap > 0 && capEnd.Before(end) {
 			end = capEnd // the cap counts from the acquire, whenever the sandbox came up
 		}
-		stopRenew = keepLease(ctx, c, target, id, end)
+		stopRenew = keepLease(ctx, c, target, id, end, short)
 	}
 	defer func() {
 		o.timing.enter("cleanup")
 		if rerr := stopRenew(); rerr != nil {
-			fmt.Fprintf(o.errw, "%s: the last renewal of %s's lease failed (a lease runs %v from the last that got through): %v\n", o.p.name(), sid, runLeaseTTL, rerr)
+			fmt.Fprintf(o.errw, "%s: the last renewal of %s's lease failed (a lease runs %v from the last that got through): %v\n", o.p.name(), sid, short, rerr)
 		}
 		if o.keep {
 			r.Kept = true
@@ -308,6 +344,14 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 				return r, l.explain(err, sid)
 			}
 		}
+		if o.away != nil && poolAway(err) && ctx.Err() == nil && !errors.As(err, new(unsent)) {
+			// The command was sent, and may be at work in the box: it is not
+			// ended blind, and ends at its lease. A box in which nothing was
+			// sent is ended as usual.
+			o.keep = true // read by the deferred end of the sandbox above
+			r, err = r.stopped(ctx, o.late(ctx, setup, err))
+			return r, fmt.Errorf("%w; the pool did not answer, so sandbox %s is kept until its lease ends (%s ends it)", err, sid, o.p.cmd("sandbox rm "+sid))
+		}
 		return r.stopped(ctx, o.late(ctx, setup, err))
 	}
 	r.PID = pid
@@ -320,9 +364,13 @@ func boxJob(ctx context.Context, c *client.Client, o boxJobOptions, in jobResult
 		if r.State != "lost" {
 			end = boxEndOf(ctx, c, bx, lostBoxWait)
 		} else {
+			away := poolAway(err) // follow's last read: the pool did not answer
 			r, end, err = o.followOn(ctx, c, bx, &page, by, r, err)
-			// With no budget, a machine that does not answer is not kept waiting for.
-			r.unread = r.unread || r.Exit == nil && r.State != "interrupted" && (end.up || o.budget != nil && !end.known() && !end.refused)
+			// With no budget, a machine that does not answer is not kept waiting
+			// for; a pool that did not answer for o.away's wait leaves the
+			// work in the box, which collect tries for and keeps.
+			unknown := !end.known() && !end.refused
+			r.unread = r.unread || r.Exit == nil && r.State != "interrupted" && (end.up || o.budget != nil && unknown || o.away != nil && (away || poolAway(err)) && unknown)
 		}
 		r.takenAway = end.released
 		if l := end.lost; l != nil {
@@ -444,11 +492,14 @@ func (o boxJobOptions) endAfterInterrupt(ctx context.Context, c *client.Client, 
 }
 
 // follow pages the command's output, from req's offsets, until it ends,
-// Ctrl-C, or deadline.
+// Ctrl-C, or deadline. A pool that does not answer is waited for as o.away
+// says, the command at work meanwhile; then the reads go on from where they
+// stopped, so nothing is written twice.
 func follow(ctx context.Context, c *client.Client, bx acquiredBox, o boxJobOptions, deadline time.Time, req *computeapi.OutputRunTargetRequest, r jobResult) (jobResult, error) {
 	req.PID, req.MaxBytes = r.PID, 256<<10
-	var failing time.Time
-	var failed error // the last read's, nil once one got through
+	var failing, away time.Time // when the reads began to fail, the second by the clock of waits
+	var failed error            // the last read's, nil once one got through
+	pause := time.Second        // the next pause for a pool that does not answer
 	lost := func() (jobResult, error) {
 		r.State = "lost"
 		return r, fmt.Errorf("the command's output is gone (lost, never a pass): %w", failed)
@@ -474,9 +525,14 @@ func follow(ctx context.Context, c *client.Client, bx acquiredBox, o boxJobOptio
 				continue
 			}
 			if failed == nil {
-				failing = time.Now()
+				failing, away = time.Now(), clockNow()
 			}
 			failed = err
+			if o.away.again(err, away) {
+				_ = clockSleep(ctx, min(pause, max(left, 0)))
+				pause = min(2*pause, awayPauseMost)
+				continue
+			}
 			if !boxpush.Transient(err) || time.Since(failing) > jobLostAfter {
 				return lost()
 			}
@@ -486,7 +542,8 @@ func follow(ctx context.Context, c *client.Client, bx acquiredBox, o boxJobOptio
 			}
 			continue
 		}
-		failed = nil
+		failed, pause = nil, time.Second
+		o.away.again(nil, time.Time{})
 		for _, d := range []struct {
 			n    int64
 			what string
@@ -518,11 +575,12 @@ func follow(ctx context.Context, c *client.Client, bx acquiredBox, o boxJobOptio
 	}
 }
 
-// signalJob sends a job's command sig, best effort.
-func signalJob(ctx context.Context, c *client.Client, bx acquiredBox, pid, sig string) {
+// signalJob sends a job's command sig, best effort: it answers how that went.
+func signalJob(ctx context.Context, c *client.Client, bx acquiredBox, pid, sig string) error {
 	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
-	_, _ = computeclient.SignalRunTarget(ctx, c, bx.target, bx.id, computeapi.SignalRunTargetRequest{PID: pid, Signal: sig})
+	_, err := computeclient.SignalRunTarget(ctx, c, bx.target, bx.id, computeapi.SignalRunTargetRequest{PID: pid, Signal: sig})
+	return err
 }
 
 // interrupt stops a command after a Ctrl-C: TERM, then up to o.drain, and in
@@ -532,7 +590,13 @@ func signalJob(ctx context.Context, c *client.Client, bx acquiredBox, pid, sig s
 func (o boxJobOptions) interrupt(c *client.Client, bx acquiredBox, req computeapi.OutputRunTargetRequest, deadline time.Time, r jobResult) jobResult {
 	again, stop := o.untilAgain(context.Background())
 	defer stop()
-	signalJob(again, c, bx, r.PID, "TERM")
+	// A TERM the pool did not answer is sent again while the drain lasts.
+	termed := !poolAway(signalJob(again, c, bx, r.PID, "TERM"))
+	term := func(ctx context.Context) {
+		if !termed {
+			termed = !poolAway(signalJob(ctx, c, bx, r.PID, "TERM"))
+		}
+	}
 	r.State = "interrupted"
 	if o.drain == 0 {
 		return r
@@ -542,7 +606,7 @@ func (o boxJobOptions) interrupt(c *client.Client, bx acquiredBox, req computeap
 		by = deadline
 	}
 	var ended, unread bool
-	if r.Exit, ended, unread = drained(again, c, bx, o, req, by); ended {
+	if r.Exit, ended, unread = drained(again, c, bx, o, req, by, term); ended {
 		return r
 	}
 	signalJob(context.Background(), c, bx, r.PID, "KILL")
@@ -558,13 +622,16 @@ func (o boxJobOptions) interrupt(c *client.Client, bx acquiredBox, req computeap
 // drained follows a command sent TERM until it ends (its exit, true), deadline
 // passes, or again, a context of its own that another Ctrl-C cancels, ends. A
 // failure to read its output is tried again, unless it is a refusal and the
-// box is not up; unread says the last read failed.
-func drained(again context.Context, c *client.Client, bx acquiredBox, o boxJobOptions, req computeapi.OutputRunTargetRequest, deadline time.Time) (_ *int, ended, unread bool) {
+// box is not up; unread says the last read failed. term runs before each
+// read, within deadline: it sends TERM again if the pool did not answer the
+// last one.
+func drained(again context.Context, c *client.Client, bx acquiredBox, o boxJobOptions, req computeapi.OutputRunTargetRequest, deadline time.Time, term func(context.Context)) (_ *int, ended, unread bool) {
 	fmt.Fprintf(o.errw, "%s: sent TERM; waiting up to %s for it to end (Ctrl-C again to stop it now)\n", o.p.name(), max(time.Until(deadline), 0).Round(time.Second))
 	unread = true // until a read gets through
 	for time.Now().Before(deadline) && again.Err() == nil {
 		req.WaitS = max(min(20, int(time.Until(deadline)/time.Second)), 0)
 		ctx, cancel := context.WithDeadline(again, deadline)
+		term(ctx)
 		p, err := computeclient.RunTargetOutput(ctx, c, bx.target, bx.id, req)
 		up := err == nil || boxpush.Transient(err)
 		if !up && ctx.Err() == nil {
@@ -598,15 +665,26 @@ func drained(again context.Context, c *client.Client, bx acquiredBox, o boxJobOp
 	return nil, false, unread
 }
 
+// releaseFor is how long the end of the job's box is asked again for:
+// runReleaseFor, or as long as o waits for a pool that does not answer; after
+// a Ctrl-C (ctx ended), runReleaseFor alone, as a cancel promises.
+func (o boxJobOptions) releaseFor(ctx context.Context) time.Duration {
+	if ctx.Err() != nil {
+		return runReleaseFor
+	}
+	return max(runReleaseFor, o.away.limit())
+}
+
 func (o boxJobOptions) releaseJobBox(ctx context.Context, c *client.Client, target, id, sid string) error {
+	d := o.releaseFor(ctx)
 	ctx = context.WithoutCancel(ctx)
 	if o.budget != nil {
 		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, o.budget.ending(runReleaseFor))
+		ctx, cancel = context.WithTimeout(ctx, o.budget.ending(d))
 		defer cancel()
 	}
-	return releaseBox(ctx, c, target, id, func(ctx context.Context) (context.Context, context.CancelFunc) {
-		fmt.Fprintf(o.errw, "%s: the pool did not answer the end of %s; asking again for up to %v (Ctrl-C to stop: it then ends at its lease)\n", o.p.name(), sid, runReleaseFor)
+	return releaseBoxFor(ctx, c, target, id, d, func(ctx context.Context) (context.Context, context.CancelFunc) {
+		fmt.Fprintf(o.errw, "%s: the pool did not answer the end of %s; asking again for up to %v (Ctrl-C to stop: it then ends at its lease)\n", o.p.name(), sid, d)
 		return o.untilAgain(ctx)
 	})
 }

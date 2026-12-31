@@ -15,6 +15,7 @@ import (
 	"github.com/sengirunners/potluck/kit/tailnet"
 	"github.com/sengirunners/potluck/kit/teamlink"
 	"github.com/sengirunners/potluck/kit/tunnel"
+	"github.com/sengirunners/potluck/poolview"
 	"github.com/sengirunners/potluck/runners"
 	"github.com/sengirunners/potluck/runtarget"
 	"github.com/sengirunners/potluck/usage"
@@ -67,13 +68,14 @@ func Parked(d *core.Deps) ([]core.Module, error) {
 
 // Compute is Kit plus run targets (with their relay across machines on
 // teamlink), the secrets issuer (when config.json names one), runners,
-// usage and the secret grants' routes.
+// usage, the secret grants' routes and the pool view (poolview), which
+// reads run targets and runners at each request.
 func Compute(d *core.Deps) ([]core.Module, error) {
 	k := NewKit(d)
 	// The issuer after run targets (it hooks their ends) and before the
 	// broker (it issues): modules close in reverse, so the broker stops first.
 	rts := runtarget.New(d)
-	return []core.Module{k.Net, k.Link, rts, issuers.NewModule(d), runners.New(d), usage.New(d), grants.New(d), k.Own, k.Tun}, nil
+	return []core.Module{k.Net, k.Link, rts, issuers.NewModule(d), runners.New(d), usage.New(d), grants.New(d), poolview.New(d), k.Own, k.Tun}, nil
 }
 
 // ownersModule is the owners brick over its GitHub driver (SPEC 22),
@@ -94,4 +96,10 @@ func ownersModule(d *core.Deps) *owners.Service {
 // routes carry (core.Route.Module): a daemon whose routes come from all of
 // them serves what potluck's commands call (daemonrecord.Record.Serves),
 // whichever program runs it.
-var ComputeModules = []string{"grants", "runners", "runtarget", "usage"}
+var ComputeModules = []string{"grants", "poolview", "runners", "runtarget", "usage"}
+
+// ServesCompute are the modules of ComputeModules a daemon of another
+// program must serve for potluck's commands to use it (attach): all but the
+// pool view, whose command tells a daemon from before it by its "no route"
+// and says so, so such a daemon is still the machine's.
+var ServesCompute = []string{"grants", "runners", "runtarget", "usage"}

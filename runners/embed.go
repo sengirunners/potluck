@@ -9,7 +9,6 @@ package runners
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"time"
 
@@ -91,26 +90,20 @@ type Job struct {
 	// completed delivery that never came, found by asking GitHub); zero
 	// until then.
 	Started, Ended time.Time
+	JobFacts
 }
-
-const jobCols = `j.job, j.run, j.repo, j.installation, coalesce(l.area, ''), j.labels, j.state, j.why, j.target, j.handle, j.runs, j.started_at, j.ended_at,
-	j.stop_cause, j.limit_s, j.limit_source FROM runners_jobs j LEFT JOIN runners_links l ON l.installation = j.installation`
 
 // Job reads job id. api.CodeNotFound: the broker has no record of it (not
 // the pool's, or not delivered yet).
 func (s *Service) Job(ctx context.Context, id int64) (Job, error) {
-	rows, err := s.db().QueryContext(ctx, `SELECT `+jobCols+` WHERE j.job = ?`, id)
+	rows, err := s.readJobs(ctx, `WHERE j.job = ?`, id)
 	if err != nil {
 		return Job{}, err
 	}
-	out, err := s.scanJobs(ctx, rows)
-	if err != nil {
-		return Job{}, err
-	}
-	if len(out) == 0 {
+	if len(rows) == 0 {
 		return Job{}, api.Errorf(api.CodeNotFound, "the broker has no job %d", id)
 	}
-	return out[0], nil
+	return rows[0].job(), nil
 }
 
 // Jobs reads installation's jobs, the most recently changed first, at most
@@ -119,75 +112,36 @@ func (s *Service) Jobs(ctx context.Context, installation int64, limit int) ([]Jo
 	if limit < 1 || limit > 500 {
 		limit = 50
 	}
-	rows, err := s.db().QueryContext(ctx, `SELECT `+jobCols+` WHERE j.installation = ? ORDER BY j.updated DESC, j.job DESC LIMIT ?`, installation, limit)
+	rows, err := s.readJobs(ctx, `WHERE j.installation = ? ORDER BY j.updated DESC, j.job DESC LIMIT ?`, installation, limit)
 	if err != nil {
 		return nil, err
 	}
-	return s.scanJobs(ctx, rows)
-}
-
-func (s *Service) scanJobs(ctx context.Context, rows *sql.Rows) ([]Job, error) {
-	type read struct {
-		Job
-		runs     int64
-		stopWhy  string
-		started  int64
-		ended    int64
-		limitSrc string
-		limit    int
-	}
-	var all []read
-	for rows.Next() {
-		var r read
-		var labels string
-		if err := rows.Scan(&r.ID, &r.Run, &r.Repository, &r.Installation, &r.Area, &labels, &r.State, &r.Why, &r.Target, &r.Handle, &r.runs,
-			&r.started, &r.ended, &r.stopWhy, &r.limit, &r.limitSrc); err != nil {
-			rows.Close()
-			return nil, err
-		}
-		_ = json.Unmarshal([]byte(labels), &r.Labels)
-		all = append(all, r)
-	}
-	if err := rows.Close(); err != nil {
-		return nil, err
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	out := make([]Job, 0, len(all))
-	for _, r := range all {
-		if why := timeoutReason(r.stopWhy, r.limit, r.limitSrc); why != "" {
-			r.Why = why
-		}
-		if r.started > 0 {
-			r.Started = time.Unix(r.started, 0).UTC()
-		}
-		if r.ended > 0 {
-			r.Ended = time.Unix(r.ended, 0).UTC()
-		}
-		// Its own row's box is the job's only while no other job runs on it.
-		if r.State != jobServing || r.runs != 0 && r.runs != r.ID {
-			r.Target, r.Handle = "", ""
-		}
-		err := s.db().QueryRowContext(ctx, `SELECT target, handle FROM runners_jobs WHERE state = ? AND runs = ? AND handle != '' ORDER BY job = ? DESC LIMIT 1`,
-			jobServing, r.ID, r.ID).Scan(&r.Target, &r.Handle)
-		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			return nil, err
-		}
-		out = append(out, r.Job)
+	out := make([]Job, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, r.job())
 	}
 	return out, nil
 }
 
-// markEnded records GitHub's completed_at on job d, once; githubEnded
-// records when the broker saw the end where this did not.
-func (s *Service) markEnded(ctx context.Context, d delivery) error {
-	t, err := time.Parse(time.RFC3339, d.Job.CompletedAt)
-	if err != nil {
-		return nil
+// job is r as an embedding program reads it. Its own row's box is the job's
+// only while no other job runs on it; the box it runs on now (carrier), its
+// own or another job's, is the one meant once it started.
+func (r jobRow) job() Job {
+	j := Job{ID: r.ID, Run: r.Run, Repository: r.Repo, Installation: r.installation, Area: r.area, Labels: r.Labels, State: r.State, Why: r.Why,
+		JobFacts: r.JobFacts}
+	if r.StartedAt > 0 {
+		j.Started = time.Unix(r.StartedAt, 0).UTC()
 	}
-	_, err = s.db().ExecContext(ctx, `UPDATE runners_jobs SET ended_at = ? WHERE job = ? AND ended_at = 0`, t.Unix(), d.Job.ID)
-	return err
+	if r.EndedAt > 0 {
+		j.Ended = time.Unix(r.EndedAt, 0).UTC()
+	}
+	if r.State == jobServing && (r.runs == 0 || r.runs == r.ID) {
+		j.Target, j.Handle = r.Target, r.handle
+	}
+	if r.carrier != 0 {
+		j.Target, j.Handle = r.carrierTarget, r.carrierHandle
+	}
+	return j
 }
 
 // runnerJob is d as run targets' OnBoxRequest subscribers see it.

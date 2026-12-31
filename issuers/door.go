@@ -65,8 +65,8 @@ func (m *Module) issueAsked(r *http.Request) (computeapi.IssuedSecret, error) {
 	switch body.Kind {
 	case KindGitHubToken:
 	case KindProviderLease:
-		if !m.Mints(KindProviderLease) {
-			return computeapi.IssuedSecret{}, api.Errorf(api.CodeUnavailable, "%s", NoLeaseBackend)
+		if !m.Mints(KindProviderLease) { // for good, not for now: never unavailable, which a caller waits out
+			return computeapi.IssuedSecret{}, api.Errorf(api.CodeNotImplemented, "%s", NoLeaseBackend)
 		}
 	default:
 		return computeapi.IssuedSecret{}, api.Errorf(api.CodeBadRequest, "the door issues kinds %s and %s only", KindGitHubToken, KindProviderLease)

@@ -94,7 +94,7 @@ func TestMCPNoDaemon(t *testing.T) {
 	if err != nil {
 		t.Fatalf("discovery %+v %v", ls, err)
 	}
-	want := []string{"sandbox_create", "sandbox_delete", "sandbox_exec", "sandbox_list", "sandbox_output", "sandbox_preview_list", "sandbox_preview_publish", "sandbox_preview_revoke", "sandbox_read_file", "sandbox_renew", "sandbox_signal", "sandbox_spawn", "sandbox_start", "sandbox_stop", "sandbox_write_file"}
+	want := []string{"pool_view", "sandbox_create", "sandbox_delete", "sandbox_exec", "sandbox_list", "sandbox_output", "sandbox_preview_list", "sandbox_preview_publish", "sandbox_preview_revoke", "sandbox_read_file", "sandbox_renew", "sandbox_signal", "sandbox_spawn", "sandbox_start", "sandbox_stop", "sandbox_write_file"}
 	names := make([]string, 0, len(ls.Tools))
 	for _, tool := range ls.Tools {
 		names = append(names, tool.Name)

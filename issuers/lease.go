@@ -39,8 +39,12 @@ type LeaseBackend interface {
 	// Lease picks a credential for req and holds it for req.Holder. Every
 	// call answers a lease id of its own: a renewal is a new Lease, and the
 	// renewed-away lease is Released after a grace period, so Release must
-	// end exactly the lease it is given. An error is a refusal or an
-	// outage; its text reaches the ledger, so it must hold no secret.
+	// end exactly the lease it is given. An error that is an *api.Error
+	// with the code forbidden, not_found or bad_request is a refusal,
+	// answered with that code (forbidden: no seat for this holder); any
+	// other error is an outage, answered unavailable, which a caller asks
+	// again. Its text reaches the ledger and the answer, so it must hold no
+	// secret.
 	Lease(ctx context.Context, req LeaseRequest) (LeaseCredential, error)
 	// Release ends lease id. It is asked again after a failure and for a
 	// lease an earlier run left (the id is all that is kept), so an id it
@@ -132,6 +136,10 @@ func (s safeLease) Release(ctx context.Context, id string) (err error) {
 	}()
 	return s.b.Release(ctx, id)
 }
+
+// leaseRefusals are the codes of a backend's error that are a refusal for
+// good, answered as they are; any other is an outage (unavailable).
+var leaseRefusals = []string{api.CodeForbidden, api.CodeNotFound, api.CodeBadRequest}
 
 // NoLeaseBackend is the refusal where a provider-lease is asked of a pool
 // that has no backend.
@@ -233,8 +241,12 @@ func (b *leaseBackend) mint(ctx context.Context, req *Request, _ plan) (Credenti
 			}
 		}
 		// The backend's error text is scrubbed of what it answered: a value
-		// must never reach the answer or the ledger.
-		return nil, errors.New("the lease backend did not lease: " + scrub(err.Error(), cred))
+		// must never reach the answer or the ledger. A refusal keeps its code.
+		why := errors.New("the lease backend did not lease: " + scrub(err.Error(), cred))
+		if ae := (*api.Error)(nil); errors.As(err, &ae) && slices.Contains(leaseRefusals, ae.Code) {
+			return nil, &refusedError{code: ae.Code, err: why}
+		}
+		return nil, why
 	}
 	switch {
 	case got.LeaseID == "":

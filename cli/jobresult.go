@@ -78,10 +78,15 @@ func (r jobResult) stopped(ctx context.Context, err error) (jobResult, error) {
 	return r, err
 }
 
-// failureCode uses typed causes, never human-readable messages.
+// failureCode uses typed causes, never human-readable messages. No fitting
+// machine while the pool's list is still filling is unavailable, not
+// no_target: asked again in a moment, one may fit.
 func failureCode(err error) string {
 	var noTarget *computeclient.NoTarget
 	if errors.As(err, &noTarget) {
+		if noTarget.Filling {
+			return api.CodeUnavailable
+		}
 		return "no_target"
 	}
 	var unplaced *agenttasks.PlacementError

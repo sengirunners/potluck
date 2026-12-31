@@ -46,6 +46,7 @@ accepted cost of sharing one shelf; it names no one and no private package.
 /opt/potluck-cache/npm/content-v2/sha512/<aa>/<bb>/<rest>   one npm tarball, mode 0444
 /opt/potluck-cache/goproxy/<module>/@v/<version>.<ext>       a GOPROXY tree: .info, .mod, .zip, .ziphash, mode 0444
 /opt/potluck-cache/tools/go/<version>/<arch>                 Go toolchains (scripts/box-cache-fill.sh --go)
+/opt/potluck-cache/tools/node/<version>/<arch>               Node releases (scripts/box-cache-fill.sh --node)
 /opt/potluck-cache/bin/potluck-deps                          the in-box helper
 ```
 

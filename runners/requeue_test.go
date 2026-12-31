@@ -251,6 +251,7 @@ func TestBoxTakenBackMidJobIsRerun(t *testing.T) {
 	f.gh.mu.Unlock()
 	f.svc.Sweep(ctx)
 	eventually(t, "9105 not re-run after attempt 3", why(9105, "took its box back", "attempt 3 of 3", "not re-run"))
+	factsAre(t, "ended with no completed delivery", f.jobs(t)[9105], runners.PhaseEnded, "failure", "yes", "c")
 	// 9109 was cancelled by a person after its box went.
 	f.runIs(305, "completed")
 	f.deliver(t, "workflow_job", endEvent(9109, 305, "acme/app", "cancelled", 1, "pool:sh"))
@@ -448,6 +449,7 @@ func TestCancelledRunIsNotRerun(t *testing.T) {
 	eventually(t, "the start applied", func() bool { return f.svc.Undone(ctx) == 0 })
 	f.takeBack(t, 9401)
 	eventually(t, "the loss recorded", func() bool { f.svc.Watch(ctx); return f.jobs(t)[9401].State == "lost" })
+	factsAre(t, "its box taken back", f.jobs(t)[9401], "", "", "yes", "a")
 	f.gh.mu.Lock()
 	f.gh.runStatus[600], f.gh.runEnd[600] = "completed", "cancelled"
 	f.gh.mu.Unlock()
@@ -459,6 +461,8 @@ func TestCancelledRunIsNotRerun(t *testing.T) {
 	if j := f.jobs(t)[9401]; !strings.Contains(j.Why, "its run ended cancelled") || !strings.Contains(j.Why, "not re-run") {
 		t.Errorf("job 9401: %+v", j)
 	}
+	// GitHub's completed named no runner: it ran here all the same.
+	factsAre(t, "ended after its box was taken back", f.jobs(t)[9401], runners.PhaseEnded, "failure", "yes", "a")
 }
 
 // A lost job of a repository disconnected since it ran is not re-run: the

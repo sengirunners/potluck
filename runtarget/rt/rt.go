@@ -132,6 +132,27 @@ type Service interface {
 	// answers not found; another holder's, forbidden. The secrets door asks it before it issues a
 	// credential into a box for an identity.
 	HeldBox(ctx context.Context, sub *authz.Subject, project, handle string) (string, error)
+	// LiveBoxes are project's (a ULID) live boxes on every binding as sub may
+	// see them, by GET /v0/run_targets/{target}/handles's rules: only in
+	// areas sub reads, and another holder's only for this machine's owner or
+	// an owner or admin of the whole project. A box past its end (the sweep
+	// has not ended it yet) is not live. Newest first, at most 500 of those
+	// sub may see; cut says sub may see more (never how many others hold).
+	LiveBoxes(ctx context.Context, sub *authz.Subject, project string) (boxes []LiveBox, cut bool, err error)
+	// PoolTargets is List with describe as a pool view reads it: this
+	// machine's own bindings are described at once, each within within (a
+	// slower driver's binding carries the error, as a failed describe does);
+	// the other machines' bindings come from their adverts, never bounded by
+	// it, so one slow local driver never hides a machine that is up.
+	PoolTargets(ctx context.Context, sub *authz.Subject, project string, within time.Duration) (computeapi.RunTargetList, error)
+	// PoolHosts are the machines that lend project (a ULID) boxes and
+	// whether each is heard from now, for a reader of the whole project: each
+	// one enrolled now that the owner gave a class (on its invite or since),
+	// and each enrolled one whose last beat to this daemon had adverts
+	// (nothing else records that an unclassed member's machine lent once its
+	// advert is gone). None for anyone else, who learns of a machine only
+	// from what it lends now (List).
+	PoolHosts(ctx context.Context, sub *authz.Subject, project string) (map[string]bool, error)
 }
 
 // EndedOnly narrows EndedSince; an empty field matches every value.
@@ -230,4 +251,13 @@ func NoHandle(e *api.Error) error { return &noHandle{e} }
 func IsNoHandle(err error) bool {
 	var e *noHandle
 	return errors.As(err, &e)
+}
+
+// LiveBox is a live box as a pool view reads it (LiveBoxes): its handle,
+// and whether it is still being made (an acquire not yet answered) or
+// stopped (a kept disk, no VM). Neither: it runs.
+type LiveBox struct {
+	Handle   computeapi.RunTargetHandle
+	Starting bool
+	Stopped  bool
 }

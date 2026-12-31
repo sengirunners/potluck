@@ -86,6 +86,7 @@ func TestSandboxSurfaceAndCaller(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{
+		"pool_view":               "read",
 		"sandbox_create":          "additive",
 		"sandbox_delete":          "idempotent",
 		"sandbox_exec":            "additive",
@@ -147,7 +148,7 @@ func TestSandboxSurfaceAndCaller(t *testing.T) {
 	}
 	banned := regexp.MustCompile(`(?i)\b(zm|box|run target|handle|bind)\b`)
 	for _, tool := range ls.Tools {
-		if !strings.HasPrefix(tool.Name, "sandbox_") || banned.MatchString(tool.Description) || tool.Description == "" {
+		if !strings.HasPrefix(tool.Name, "sandbox_") && tool.Name != "pool_view" || banned.MatchString(tool.Description) || tool.Description == "" {
 			t.Errorf("tool surface: %+v", tool)
 		}
 	}

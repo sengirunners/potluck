@@ -15,7 +15,6 @@ import (
 	"github.com/sengirunners/potluck/agenttasks"
 	"github.com/sengirunners/potluck/boxcp"
 	"github.com/sengirunners/potluck/boxpush"
-	"github.com/sengirunners/potluck/kit/client"
 )
 
 type taskChanges struct {
@@ -30,14 +29,14 @@ type taskChanges struct {
 // pushed commit ("" and 0 when the agent made none). With an error it answers
 // what it had read: the state, once the task's status came, and the ref, once
 // the commits are in it.
-func bringBack(ctx context.Context, c *client.Client, bx acquiredBox, b *boxpush.Source) (taskChanges, error) {
+func bringBack(ctx context.Context, boxExec boxpush.ExecFunc, bx acquiredBox, b *boxpush.Source) (taskChanges, error) {
 	tmp, err := os.MkdirTemp("", "potluck-agent-task-*")
 	if err != nil {
 		return taskChanges{}, err
 	}
 	defer os.RemoveAll(tmp)
 	local := filepath.Join(tmp, agenttasks.OutDir)
-	if _, err := boxcp.Download(ctx, boxpush.Exec(c, bx.target, bx.id), agentTaskDir(bx.key)+"/"+agenttasks.OutDir, local, boxcp.Options{}); err != nil {
+	if _, err := boxcp.Download(ctx, boxExec, agentTaskDir(bx.key)+"/"+agenttasks.OutDir, local, boxcp.Options{}); err != nil {
 		return taskChanges{}, fmt.Errorf("copy the agent's commits back: %w", err)
 	}
 	statusPath := filepath.Join(local, agenttasks.Status)
@@ -103,4 +102,23 @@ func bringBack(ctx context.Context, c *client.Client, bx acquiredBox, b *boxpush
 	}
 	got.commits = count
 	return got, nil
+}
+
+// missing is what of the agent's work did not come back from a sandbox that
+// is kept, was not seen to end, and in which the agent may have started (the
+// spawn was sent; back: its out directory came back): "exit", how it ended and
+// the rest of its output, and "commits". Both are still in the sandbox until
+// its lease ends, unless the agent is at work yet.
+func (r agentTaskResult) missing(started, back bool) []string {
+	if !r.Kept || r.boxLost || !started || r.Exit != nil && *r.Exit == agenttasks.ExitNotStarted {
+		return nil
+	}
+	var m []string
+	if r.Exit == nil {
+		m = append(m, "exit")
+	}
+	if !back {
+		m = append(m, "commits")
+	}
+	return m
 }

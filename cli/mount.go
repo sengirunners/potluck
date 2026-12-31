@@ -140,7 +140,7 @@ func newApp(h Host) *app {
 func (a *app) mountable() []*cobra.Command {
 	return []*cobra.Command{a.tryCmd(), a.createCmd(), a.inviteCmd(), a.joinCmd(), a.leaveCmd(), a.disbandCmd(), a.forgetCmd(), a.remotesCmd(), a.authorityCmd(),
 		a.doctorCmd(), a.isolationCmd(), a.hostCmd(), a.ciCmd(), a.sandboxCmd(), a.usageCmd(), a.sealingCmd(),
-		a.runCmd(), a.agentTaskCmd(), a.agentRunnerCmd(), a.runnersCmd(), a.secretsCmd(), a.driverCmd(), a.softnetCmd(), a.tartCmd(), a.admissionCmd()}
+		a.runCmd(), a.agentTaskCmd(), a.agentRunnerCmd(), a.runnersCmd(), a.viewCmd(), a.secretsCmd(), a.driverCmd(), a.softnetCmd(), a.tartCmd(), a.admissionCmd()}
 }
 
 // programCommands are ProgramCommands, built.

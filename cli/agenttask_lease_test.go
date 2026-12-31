@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/sengirunners/potluck/issuers"
+	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/kit/secrets"
 )
 
@@ -19,17 +21,22 @@ import (
 // as a program that embeds Potluck would.
 var testLeaseBackend issuers.LeaseBackend
 
-// leaseFake leases fakeClaude's token and records what it was asked.
+// leaseFake leases fakeClaude's token and records what it was asked; with
+// fail set it leases nothing and answers that.
 type leaseFake struct {
 	mu       sync.Mutex
 	asked    []issuers.LeaseRequest
 	released int
+	fail     error
 }
 
 func (f *leaseFake) Lease(_ context.Context, req issuers.LeaseRequest) (issuers.LeaseCredential, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.asked = append(f.asked, req)
+	if f.fail != nil {
+		return issuers.LeaseCredential{}, f.fail
+	}
 	return issuers.LeaseCredential{Name: "CLAUDE_CODE_OAUTH_TOKEN", Value: secrets.NewValue("tok-sekrit-123"), LeaseID: "lease-" + strings.Repeat("x", len(f.asked))}, nil
 }
 
@@ -105,7 +112,7 @@ func TestAgentTaskLease(t *testing.T) {
 		m := onePoolMachine(t, refPin, agentPin)
 		m.ok(t, "secrets", "grant", "add", "--name", "CLAUDE_CODE_OAUTH_TOKEN", "--role", "owner", "--scope", "box")
 		r, _, _, code := lease(t, m, "--lease")
-		if code == 0 || r.State != "failed" || !r.Released || r.Exit != nil || r.Diagnostic != "credential_delivery_failed" ||
+		if code == 0 || r.State != "failed" || !r.Released || r.Exit != nil || r.Diagnostic != "credential_delivery_failed" || r.ErrorCode != "not_implemented" ||
 			!strings.Contains(r.Error, "no provider-lease backend on this pool") {
 			t.Fatalf("exit %d %+v", code, r)
 		}
@@ -166,4 +173,32 @@ func TestAgentTaskLease(t *testing.T) {
 			t.Fatalf("a task with no --lease asked the backend (%d)", n)
 		}
 	})
+
+	// A backend's refusal keeps its code and ends the task at once; a backend
+	// that cannot be reached is waited for as the pool is. Either way no agent
+	// was started, so the sandbox is released, not kept.
+	for _, tc := range []struct {
+		name, code string
+		fail       error
+		waited     bool
+	}{
+		{"a backend that refuses", "forbidden", api.Errorf(api.CodeForbidden, "no seat for this holder"), false},
+		{"a backend that cannot be reached", "unavailable", errors.New("the lease service does not answer"), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fakeRoomClock(t)
+			be := &leaseFake{fail: tc.fail}
+			testLeaseBackend = be
+			t.Cleanup(func() { testLeaseBackend = nil })
+			m := onePoolMachine(t, refPin, agentPin)
+			m.ok(t, "secrets", "grant", "add", "--kind", "provider-lease", "--name", "CLAUDE_CODE_OAUTH_TOKEN", "--role", "owner",
+				"--scope", "box", "--ceiling", `{"providers":["claude"]}`)
+			r, _, e, code := lease(t, m, "--lease")
+			asked, _ := be.count()
+			if code == 0 || r.State != "failed" || !r.Released || r.Kept || r.Exit != nil || len(r.Missing) != 0 || r.ErrorCode != tc.code ||
+				r.Diagnostic != "credential_delivery_failed" || strings.Contains(e, "the pool does not answer") != tc.waited || (asked > 1) != tc.waited {
+				t.Fatalf("exit %d, asked %d times %+v\n%s", code, asked, r, e)
+			}
+		})
+	}
 }

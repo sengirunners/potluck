@@ -238,7 +238,7 @@ func TestLeaseRefusedWithNoBackend(t *testing.T) {
 		t.Fatal("an issuer runs with no backend")
 	}
 	rec := le.ask(le.ctl, leaseAsk(""))
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), NoLeaseBackend) {
+	if rec.Code != http.StatusNotImplemented || !strings.Contains(rec.Body.String(), NoLeaseBackend) {
 		t.Fatalf("door: %d %s", rec.Code, rec.Body)
 	}
 	rec = le.addGrant(okGrant)
@@ -372,6 +372,30 @@ func TestLeaseReleased(t *testing.T) {
 			t.Fatalf("%d %s, wrote %v", rec.Code, rec.Body, le.rts.writes)
 		}
 	})
+}
+
+// A backend's refusal (forbidden, not_found, bad_request) is answered with its
+// own code, so a caller ends at once; any other error is an outage,
+// unavailable, which a caller asks again.
+func TestLeaseRefusalKeepsItsCode(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+	}{
+		{api.Errorf(api.CodeForbidden, "no seat for this holder"), http.StatusForbidden},
+		{fmt.Errorf("lease: %w", api.Errorf(api.CodeNotFound, "no such provider")), http.StatusNotFound},
+		{api.Errorf(api.CodeUnavailable, "the lease service is down"), http.StatusServiceUnavailable},
+		{api.Errorf(api.CodeInternal, "the lease service broke"), http.StatusServiceUnavailable},
+		{api.Errorf(api.CodeConflict, "busy"), http.StatusServiceUnavailable},
+		{errors.New("connection refused"), http.StatusServiceUnavailable},
+	} {
+		le := newLeaseEnv(t, true)
+		le.addGrant(okGrant)
+		le.be.err = tc.err
+		if rec := le.ask(le.ctl, leaseAsk("")); rec.Code != tc.status || len(le.rts.writes) != 0 || !strings.Contains(rec.Body.String(), "the lease backend did not lease") {
+			t.Errorf("%v: %d %s, wrote %v", tc.err, rec.Code, rec.Body, le.rts.writes)
+		}
+	}
 }
 
 // A lease id answered together with an error is released, not left until the
