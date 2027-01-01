@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sengirunners/potluck/kit/api"
 	"github.com/sengirunners/potluck/protocol"
 )
 
@@ -949,7 +950,37 @@ type RunTargetAcquireProgress struct {
 	Phase     string `json:"phase,omitempty"`
 	Message   string `json:"message,omitempty"`
 	Handle    string `json:"handle,omitempty"`
+	// The rest is a detached acquire's only (POST .../acquires), whose
+	// Outcome is what to go by, never State. Result is a ready one's handle,
+	// Refusal a refused one's error, Target the binding. Attempt is the POST
+	// (DetachedAcquireRequest) the answer is about: a refused one says nothing
+	// of any other, which may be on its way or queued.
+	Target  string           `json:"target,omitempty"`
+	Attempt string           `json:"attempt,omitempty"`
+	Outcome string           `json:"outcome,omitempty"`
+	Result  *RunTargetHandle `json:"result,omitempty"`
+	Refusal *api.Error       `json:"refusal,omitempty"`
 }
+
+// DetachedAcquireRequest is POST /v0/run_targets/{target}/acquires. Attempt
+// names this one POST (required, new for each, letters, digits and dashes):
+// a request_id refused before is asked again by another attempt, never by the
+// same one.
+type DetachedAcquireRequest struct {
+	AcquireRunTargetRequest
+	Attempt string `json:"attempt"`
+}
+
+// A detached acquire's outcomes. Only refused says nothing was made, and only
+// by its Attempt.
+const (
+	AcquireOutcomePending   = "pending"   // queued, or recorded and its driver is being asked
+	AcquireOutcomeReady     = "ready"     // made and checked: Result
+	AcquireOutcomeRefused   = "refused"   // its driver refused it: Refusal
+	AcquireOutcomeCancelled = "cancelled" // a cancel of it stood
+	AcquireOutcomeEnded     = "ended"     // Handle was made, and has ended since
+	AcquireOutcomeUnknown   = "unknown"   // no answer came and none will: a box may exist (Handle, when the daemon found one)
+)
 
 // RunTargetAcquireCancel is POST /v0/run_targets/{target}/acquires/{request_id}/cancel.
 // Cancelled is true when the acquire is stopped (now, or by an earlier

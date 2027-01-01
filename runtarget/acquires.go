@@ -306,6 +306,10 @@ func (s *Service) acquireProgress(r *http.Request) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	_, live := s.detachedJob(flightKey(ref.project, ref.b.Name, ref.key)).live()
+	if ref.seen && ref.rw.detached() || !ref.seen && live {
+		return s.detachedState(r.Context(), ref)
+	}
 	out := computeapi.RunTargetAcquireProgress{RequestID: ref.rid}
 	if ref.seen && ref.rw.Handle != "" {
 		if endedByCancel(ref.rw) {
@@ -637,6 +641,9 @@ func (s *Service) settleOne(ctx context.Context, project string, db *sql.DB, bin
 		return true
 	case !found:
 		_ = deleteAcquiring(ctx, db, rw.Target, rw.RequestID) // nothing was made, and the driver keeps the cancel
+		if rw.detached() {
+			_ = closeDetached(ctx, db, rw.Target, rw.RequestID, nil, s.now().UTC().Format(tsLayout))
+		}
 		return true
 	}
 	if err := s.recordFound(ctx, project, db, b, rw.RequestID, h); err != nil {

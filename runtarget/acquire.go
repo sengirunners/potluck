@@ -204,6 +204,12 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	// hidden: a row of another actor's, or in an area the caller may not
 	// operate in, answers as a missing one would.
 	hidden := func(o row) bool { return rowHidden(ctx, t.Project.ID, o) }
+	job := detachedJobOf(ctx) // detached.go; nil for the plain acquire
+	refusedBefore := seen && prev.State == stateRefused && !hidden(prev) && (job == nil || !job.refusal(prev.attempt()))
+	refused := ""
+	if refusedBefore { // it made nothing: the id is free, as after a plain acquire's refusal
+		refused, prev, seen = prev.attempt(), row{}, false
+	}
 	if seen && hidden(prev) {
 		// Another actor's key answers like a free one would not: hidden, as missing.
 		return nil, api.NotFound("handle", req.RequestID)
@@ -232,6 +238,7 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		}
 	}
 	reqJSON, _ := json.Marshal(struct {
+		Detached                                bool               `json:",omitempty"` // first: detachedPrefix
 		Database                                string             `json:",omitempty"`
 		BuilderImage                            string             `json:",omitempty"`
 		DatabaseRecipe                          *protocol.Database `json:",omitempty"`
@@ -248,9 +255,13 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		SelfRenew                               bool                     `json:",omitempty"`
 		Base                                    *baseMount               `json:",omitempty"`
 		Placement                               *computeapi.BoxPlacement `json:",omitempty"`
-	}{req.Database, x.image, dbRecipe, actor, req.Ref, req.Commit, req.Script, req.Name, req.Image, req.Args, req.TTLS, jitSum, req.JITGuard, req.Template, netKey(req.Net), req.Persist, req.Volumes, x.sum, req.SelfRenew, x.base, req.Placement})
-	if seen && prev.request != string(reqJSON) {
+	}{job != nil, req.Database, x.image, dbRecipe, actor, req.Ref, req.Commit, req.Script, req.Name, req.Image, req.Args, req.TTLS, jitSum, req.JITGuard, req.Template, netKey(req.Net), req.Persist, req.Volumes, x.sum, req.SelfRenew, x.base, req.Placement})
+	asked := string(reqJSON)
+	if seen && unmarked(prev.request) != asked {
 		return nil, api.Errorf(api.CodeConflict, "request_id %s was used for a different acquire", req.RequestID)
+	}
+	if seen && job != nil {
+		return nil, errHeld
 	}
 	if !seen && b.Kind == computeapi.RunTargetKindBox {
 		if err := s.boxRequestFree(ctx, t.Project.ID, db, b.Name, req.RequestID, hidden); err != nil { // requests.go
@@ -364,8 +375,20 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		}
 	}
 	now := s.now().UTC().Format(tsLayout)
+	if job != nil {
+		attempt, err := job.begin(refused)
+		if err != nil {
+			return nil, err
+		}
+		asked = marked(asked, attempt)
+	}
 	if !seen {
-		if err := insertAcquiring(ctx, db, b.Name, req.RequestID, string(reqJSON), b.Kind, actor, req.Ref, commit, req.Script, t.Area, now, req.SelfRenew, req.Placement != nil && whole(d)); err != nil {
+		if refusedBefore {
+			if err := dropRefused(ctx, db, b.Name, req.RequestID); err != nil {
+				return nil, err
+			}
+		}
+		if err := insertAcquiring(ctx, db, b.Name, req.RequestID, asked, b.Kind, actor, req.Ref, commit, req.Script, t.Area, now, req.SelfRenew, req.Placement != nil && whole(d)); err != nil {
 			return nil, err
 		}
 	}
@@ -426,8 +449,14 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	if !s.inflight.ask(fk) { // cancelled while queued: the driver is never asked
 		if !seen {
 			_ = deleteAcquiring(context.WithoutCancel(ctx), db, b.Name, req.RequestID)
+			if job != nil {
+				_ = closeDetached(ctx, db, b.Name, req.RequestID, nil, now)
+			}
 		}
 		return nil, errCancelled()
+	}
+	if job != nil {
+		close(job.recorded)
 	}
 	var ans acquireAnswer
 	// The acquire outlives a caller that goes away: the driver may make the
@@ -436,7 +465,7 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 	timedOut := false
 	err = s.secretsSent(actx, jitDec, func() error { // the ledger, around a jit_config's call
 		err := s.call(actx, b, verbAcquire, "", args, &ans)
-		if errors.Is(err, errTimeout) {
+		if errors.Is(err, errTimeout) && job == nil {
 			// SPEC 20: retry with the same key, never acquire afresh.
 			timedOut = true
 			err = s.call(actx, b, verbAcquire, "", args, &ans)
@@ -451,6 +480,14 @@ func (s *Service) acquireBoxWithVolumes(ctx context.Context, t core.Target, b co
 		return s.cutOff(actx, t.Project.ID, db, b, req.RequestID, fk, seen, err) // acquires.go
 	}
 	if err != nil {
+		if job != nil {
+			// Marked only once the row says so: one left acquiring is unknown.
+			marked := driverRefused(b.Kind, b.Name, err)
+			if cerr := closeDetached(actx, db, b.Name, req.RequestID, marked, s.now().UTC().Format(tsLayout)); cerr == nil {
+				err = marked
+			}
+			return nil, err
+		}
 		if !seen {
 			// A refusal made nothing: forget the request so the key is free.
 			if derr := deleteAcquiring(actx, db, b.Name, req.RequestID); derr == nil {

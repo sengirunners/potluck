@@ -23,6 +23,9 @@ func (s *Service) boxRequestFree(ctx context.Context, project string, db *sql.DB
 		return err
 	}
 	for _, o := range rows {
+		if o.State == stateRefused { // detached.go: its driver made nothing
+			continue
+		}
 		if o.Ended != "" {
 			if _, _, err := s.bindingNamed(ctx, project, o.Target); err != nil {
 				continue

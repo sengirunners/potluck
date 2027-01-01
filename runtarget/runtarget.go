@@ -68,6 +68,10 @@ type Service struct {
 	secretsMu sync.Map // project/handle -> *sync.Mutex
 	// inflight is the acquires being served now (acquires.go).
 	inflight inFlight
+	// detached is the detached acquires being served, and lately served;
+	// detachedWaits, when set, stand in for its two limits (tests).
+	detached      detachedJobs
+	detachedWaits [2]time.Duration
 	// cancels bounds cancels of request_ids never received; progressCaps
 	// keeps whether a binding's driver serves progress (acquires.go).
 	cancels      cancelQuota

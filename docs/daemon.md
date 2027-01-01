@@ -446,6 +446,17 @@ acquire for a checked answer or release the handle.
   in memory, so a restart clears it); a lending host, which cannot tell a known key from a new one, relays at most 256 cancels per actor and 1024 per project in 24 hours (then `rate_limited`, saying when to retry). A driver's refusal of `progress` or `cancel` is passed on without its words
   (it could quote what the acquire was sent); the daemon's own errors keep theirs.
   A lending host passes on a progress or cancel answer's state and phase only, and a refusal's code without its words.
+- `POST /v0/run_targets/{target}/acquires` is a detached acquire of a box (`runtarget/detached.go`, `zm sandbox create
+  --detached`), for a start that may outlast a tunnel's limit. It takes acquire's body without `deps`, `base`,
+  `database` or `jit_config`, with `attempt`, a new id for each POST. A joined machine forwards it, its read and its
+  cancel. It answers within about a minute: the whole outcome when quick (10 s), `pending` once its
+  row is committed, or `not_recorded` when it was still queued (nothing was recorded or sent; `--wait` asks again). One given up so keeps its
+  place in the queue until its turn comes: the same caller, with the same rights, asking the same again with a new
+  `attempt` is served in that place; if nobody is asking when it comes, no driver is asked and the place is lost. The same
+  `GET .../acquires/{request_id}` then says its `outcome`: `pending`, `ready` with the checked `result`, `refused`
+  with the driver's `refusal`, `cancelled`, `ended`, or `unknown`. Only `refused` says nothing was made, and only by the `attempt` it names: another may be queued or on its way. Its driver is
+  sent one acquire: not a second on a timeout, nor for a repeat of the `request_id`, and its row is never deleted for an
+  empty list, a cancel or the sweep. An `unknown` stays unknown until a person settles it.
 - An acquire the driver has been sent goes on when its caller goes away (one still queued does not). A repeat with
   the same `request_id` waits for the first and answers its handle, so a caller that lost its connection sends the
   acquire again and polls `progress` beside it.

@@ -11,6 +11,8 @@
 // (computeapi.TargetNotListed) waits too, but only after an earlier ask in
 // the same wait got a no room: the target answered then, so its host is out
 // of touch for a moment. A target never seen in the wait fails at once.
+// A detached acquire given up in its target's queue (computeapi.NotRecorded)
+// waits as a no room does: it recorded nothing and asked no driver.
 // Every other answer, a hard refusal among them (bad_request, forbidden, an
 // isolation refusal, a size no host offers), ends the wait at once.
 package roomwait
@@ -88,7 +90,7 @@ type Wait struct {
 // is not over, says why and when it asks next, waits, and asks again: every
 // ask is a real one, so a host's admission controller counts the demand
 // that waits. It answers ask's last answer: nil once one gets room, any
-// other answer at once, and the last no room when the bound or ctx ends
+// other answer at once, and the last such answer when the bound or ctx ends
 // the wait, after a line saying so. A no room made nothing, so nothing is
 // held then.
 func (w Wait) Do(ctx context.Context, ask func(context.Context) error) error {
@@ -107,8 +109,10 @@ func (w Wait) Do(ctx context.Context, ask func(context.Context) error) error {
 	// no room earlier means the target a later ask finds unlisted answered.
 	room := ""
 	for {
+		asked := now()
 		err := ask(ctx)
 		f, ok := Of(err)
+		q, queued := computeapi.NotRecorded(err)
 		if w.For <= 0 {
 			return err
 		}
@@ -120,6 +124,10 @@ func (w Wait) Do(ctx context.Context, ask func(context.Context) error) error {
 			where, why := cmp.Or(f.Where, "the pool"), cmp.Or(f.Why, "no reason given")
 			room = where + " had no room: " + why
 			state, ended = where+" has no room: "+why, where+" still has no room: "+why
+		case queued:
+			room = cmp.Or(q.On, "the pool") + " was busy starting other sandboxes"
+			state = cmp.Or(q.On, "the pool") + " is busy starting other sandboxes (this request was not recorded)"
+			ended = state
 		case gone && room != "":
 			state = name + " " + notListedNow
 			ended = state + "; before that, " + room
@@ -145,10 +153,19 @@ func (w Wait) Do(ctx context.Context, ask func(context.Context) error) error {
 			return err
 		}
 		next := f.Retry
-		if !ok || next <= 0 {
+		switch {
+		case queued:
+			// Its place in the queue is kept until its turn comes, and lost
+			// if that finds nobody asking: ask again at once, unless the ask
+			// itself was quicker than minAsk.
+			next = minAsk - t.Sub(asked)
+		case !ok || next <= 0:
 			next, backoff = backoff, min(2*backoff, backoffMax)
 		}
-		next = min(max(next, minAsk), maxAsk, w.For-waited) // the last ask comes at the bound
+		if !queued {
+			next = max(next, minAsk)
+		}
+		next = min(max(next, 0), maxAsk, w.For-waited) // the last ask comes at the bound
 		if state != said || t.Sub(saidAt) >= sayAgain {
 			w.say(fmt.Sprintf("%s; asking again at %s (waited %s of %s)", state, t.Add(next).Format("15:04:05"), round(waited), round(w.For)))
 			said, saidAt = state, t

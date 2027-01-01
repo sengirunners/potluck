@@ -50,6 +50,9 @@ type BoxWant struct {
 	// Root places only on a binding that gives its boxes root (capability
 	// root); a named binding without it is refused.
 	Root bool
+	// Detached acquires with AcquireDetached: a box with no deps, base or
+	// database, from a daemon that serves it.
+	Detached bool
 }
 
 // NoRoot is why a binding that describes itself as d (nil: it did not) is
@@ -371,6 +374,9 @@ func AcquireBox(ctx context.Context, c *client.Client, w BoxWant, req computeapi
 			if err := prep(ctx, target, &r); err != nil {
 				return computeapi.RunTargetHandle{}, err
 			}
+		}
+		if w.Detached {
+			return AcquireDetached(ctx, c, target, r)
 		}
 		return AcquireRunTarget(ctx, c, target, r)
 	}

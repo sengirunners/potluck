@@ -6,7 +6,7 @@ package runtarget
 // local; everything else is the joined project's authority's (boxes across
 // machines), by -P or the cwd. Each call asks a driver, on the authority or
 // relayed to a host, and may take its verb's limit (runTargetAnswerWithin);
-// none is hedged, and their answers (exec output, an acquire's url) are
+// none but an acquire's progress is hedged, and their answers (exec output, an acquire's url) are
 // never stored as a live write's record: a repeat is safe by request_id or
 // holder checks. Secrets and a jit_config cross the tunnel only sealed
 // (SPEC 17.11). The database recipe rows ask no driver: they read and edit
@@ -47,6 +47,10 @@ func RelayRoutes() []tl.RouteRule {
 	stream.Refuse = func(*http.Request, []byte, api.Remote) error {
 		return api.Errorf(api.CodeNotImplemented, "a port stream is not carried between machines")
 	}
+	// Only reads: a detached acquire's from its row; a plain one's may ask
+	// the driver, so it has longer to begin.
+	progress := *h
+	progress.Thinks = 5
 	once := func(p, why string, h *tl.RouteHook) tl.RouteRule {
 		return tl.RouteRule{Pattern: p, Kind: tl.KindWrite, Hedge: tl.Once, Why: why, Hook: h}
 	}
@@ -62,6 +66,9 @@ func RelayRoutes() []tl.RouteRule {
 		once("POST /v0/run_targets", "refused for a joined project (bound where served)", &bind),
 		once("DELETE /v0/run_targets/{target}", "refused for a joined project (bound where served)", &bind),
 		once("POST /v0/run_targets/{target}/acquire", "a driver call; a retry with its request_id answers the same handle", h),
+		once("POST /v0/run_targets/{target}/acquires", "a driver call at most once; a repeat is answered from the record", h),
+		{Pattern: "GET /v0/run_targets/{target}/acquires/{request_id}", Kind: tl.KindWrite, Hedge: tl.Hedged, Hook: &progress},
+		once("POST /v0/run_targets/{target}/acquires/{request_id}/cancel", "a driver call, once; a repeat answers as it stands", h),
 		once("POST /v0/run_targets/{target}/handles/{id}/exec", "runs a command once; its output is never kept at the authority", h),
 		once("POST /v0/run_targets/{target}/handles/{id}/output", "a driver call that waits up to wait_s; its output is never kept at the authority", h),
 		once("POST /v0/run_targets/{target}/handles/{id}/release", "a driver call, once", h),
@@ -118,6 +125,8 @@ func runTargetAnswerWithin(method, path string, body []byte) time.Duration {
 	case method == http.MethodPost && strings.HasSuffix(path, "/acquire"):
 		n, waitS := forwardedDeps(method, path, body)
 		return 2*(rt.AcquireLimit+rt.RelaySlack) + verb + DepsAnswerWithin(n, waitS)
+	case method == http.MethodPost && strings.HasSuffix(path, "/acquires"):
+		return detachedStartMost + verb // answered pending, or given up, by then (detached.go)
 	case method == http.MethodPost && strings.HasSuffix(path, "/exec"):
 		var req struct {
 			TimeoutS int `json:"timeout_s"`

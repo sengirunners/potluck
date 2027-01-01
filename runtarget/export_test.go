@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/sengirunners/potluck/computeapi"
@@ -323,3 +324,44 @@ func (s *Service) EnrollReading() {
 	prev := s.enrolled
 	s.enrolled = func(ctx context.Context, p, m string) bool { return ctx.Err() == nil && prev != nil && prev(ctx, p, m) }
 }
+
+// SetDetachedWaits sets when a detached acquire answers pending, and when one
+// not recorded yet is given up.
+func (s *Service) SetDetachedWaits(ack, most time.Duration) {
+	s.detachedWaits = [2]time.Duration{ack, most}
+}
+
+// DetachedCaller is one more caller of a queued detached acquire, moved by
+// hand: what awaitDetached does as its request ends, a step at a time.
+type DetachedCaller struct {
+	j *detachedJob
+	t *detachedTurn
+}
+
+// JoinDetached joins the detached acquire of request_id now served; false
+// when there is none, or it is given up or past its queue.
+func (s *Service) JoinDetached(requestID string) (*DetachedCaller, bool) {
+	s.detached.mu.Lock()
+	defer s.detached.mu.Unlock()
+	for k, j := range s.detached.m {
+		if !strings.HasSuffix(k, "-"+requestID) || j.finished() {
+			continue
+		}
+		if _, live := j.live(); !live {
+			continue
+		}
+		if t, err := j.offer(j.ask, "joined"); t != nil && err == nil {
+			return &DetachedCaller{j, t}, true
+		}
+	}
+	return nil, false
+}
+
+// GiveUp is the caller's first step: whether the turn is given up with it.
+func (c *DetachedCaller) GiveUp() bool { return c.j.giveUp(c.t, true) }
+
+// Left is its second.
+func (c *DetachedCaller) Left() { c.j.left(c.t) }
+
+// Callers is how many the turn has now.
+func (c *DetachedCaller) Callers() int { c.j.mu.Lock(); defer c.j.mu.Unlock(); return c.t.waiters }

@@ -477,7 +477,10 @@ func setBox(ctx context.Context, db *sql.DB, target, requestID, size, digest str
 	return err
 }
 
+// deleteAcquiring forgets a request with no answer. A detached acquire's row
+// (detached.go) is never forgotten.
 func deleteAcquiring(ctx context.Context, db *sql.DB, target, requestID string) error {
-	_, err := db.ExecContext(ctx, `DELETE FROM run_handles WHERE target=? AND request_id=? AND state=?`, target, requestID, stateAcquiring)
+	_, err := db.ExecContext(ctx, `DELETE FROM run_handles WHERE target=? AND request_id=? AND state=? AND substr(request,1,?)<>?`,
+		target, requestID, stateAcquiring, len(detachedPrefix), detachedPrefix)
 	return err
 }

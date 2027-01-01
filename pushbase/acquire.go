@@ -39,6 +39,9 @@ type Plan struct {
 // same request only when everything else is the same too.
 func Acquire(ctx context.Context, c *client.Client, want computeclient.BoxWant, req *computeapi.AcquireRunTargetRequest,
 	prep func(context.Context, string, *computeapi.AcquireRunTargetRequest) error, plan *Plan) (string, computeapi.RunTargetHandle, error) {
+	if want.Detached {
+		plan = nil // a base is asked again without it, or after a fill: a detached acquire is asked once
+	}
 	last := *req
 	prepared := false
 	capture := func(ctx context.Context, target string, r *computeapi.AcquireRunTargetRequest) error {

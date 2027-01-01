@@ -3,6 +3,7 @@ package runtarget_test
 import (
 	"context"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -34,6 +35,9 @@ type cancelRig struct {
 	gate  string // while it exists, a reference acquire holds in phase booting
 	// network is a client over the daemon's network handler, as a token's.
 	network func() *client.Client
+	handler func() http.Handler // that handler itself
+	// restart closes the daemon and opens another over the same home.
+	restart func()
 }
 
 type rigDriver struct{ bug, wrap string }
@@ -58,7 +62,8 @@ func newCancelRig(t *testing.T, drivers map[string]rigDriver) *cancelRig {
 	t.Cleanup(func() { dm.Close() })
 	fix, _ := filepath.EvalSymlinks(t.TempDir())
 	r := &cancelRig{t: t, ctx: context.Background(), fix: fix, gate: filepath.Join(fix, "gate"),
-		network: func() *client.Client { return client.WithHandler(dm.Handler) }}
+		network: func() *client.Client { return client.WithHandler(dm.Handler) },
+		handler: func() http.Handler { return dm.Handler }}
 	paths := map[string]string{}
 	for name, d := range drivers {
 		dir := filepath.Join(fix, name)
@@ -83,15 +88,26 @@ func newCancelRig(t *testing.T, drivers map[string]rigDriver) *cancelRig {
 			paths[name] = wrap
 		}
 	}
-	for _, m := range dm.Modules() {
-		if s, ok := m.(*runtarget.Service); ok {
-			r.svc = s
-			s.SetLookPath(func(name string) (string, error) { return paths[name], nil })
-			s.SetAcquireLimit(2 * time.Second)
+	use := func() {
+		for _, m := range dm.Modules() {
+			if s, ok := m.(*runtarget.Service); ok {
+				r.svc = s
+				s.SetLookPath(func(name string) (string, error) { return paths[name], nil })
+				s.SetAcquireLimit(2 * time.Second)
+			}
 		}
+		r.owner = client.WithHandler(dm.SocketHandler())
+		r.owner.Project, r.owner.ProjectFrom = "acme", "flag"
 	}
-	r.owner = client.WithHandler(dm.SocketHandler())
-	r.owner.Project, r.owner.ProjectFrom = "acme", "flag"
+	use()
+	r.restart = func() {
+		t.Helper()
+		dm.Close()
+		if dm, err = server.New(context.Background(), cfg, nil, wiring.Compute); err != nil {
+			t.Fatal(err)
+		}
+		use()
+	}
 	if _, err := r.owner.CreateProject(r.ctx, api.NewProjectRequest{Slug: "acme"}); err != nil {
 		t.Fatal(err)
 	}

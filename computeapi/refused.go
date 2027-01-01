@@ -36,6 +36,34 @@ const (
 	RefusedNoRoom      = "no_room"     // the binding is only full for now (RunTargetDescribe.FullNow, protocol.ReasonNoRoom): asking again later may get the box
 )
 
+// The AcquireRefused reasons of a detached acquire that ended before its row
+// was written: that call recorded nothing and asked no driver, and none of it
+// is left to. Neither is one of the rules above (RefusedBeforeRecord is false).
+const (
+	// AcquireNotRecorded: it was still queued behind other acquires of the
+	// target (On) and was given up. Asking again may get the box.
+	AcquireNotRecorded = "not_recorded"
+	// AcquireNotBegun: it failed before that.
+	AcquireNotBegun = "not_begun"
+)
+
+// NotRecorded says whether err is marked AcquireNotRecorded, and its data.
+func NotRecorded(err error) (AcquireRefused, bool) {
+	r, ok := acquireRefused(err)
+	return r, ok && r.Reason == AcquireNotRecorded
+}
+
+// NotBegun says whether err is marked AcquireNotRecorded or AcquireNotBegun.
+func NotBegun(err error) bool {
+	r, ok := acquireRefused(err)
+	return ok && (r.Reason == AcquireNotRecorded || r.Reason == AcquireNotBegun)
+}
+
+func acquireRefused(err error) (r AcquireRefused, ok bool) {
+	var e *api.Error
+	return r, errors.As(err, &e) && len(e.Data) > 0 && json.Unmarshal(e.Data, &r) == nil
+}
+
 // NoRoomWords is a RefusedNoRoom refusal as a caller reads it, said from
 // its fields: "<on> has no room now: <why>; it says to ask again in 600 s".
 // The daemon that marks the refusal makes it the refusal's message, so no

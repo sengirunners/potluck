@@ -19,6 +19,7 @@ func (s *Service) Routes(r *core.Router) {
 	r.HandleFunc("DELETE /v0/run_targets/{target}", core.Local, "machine owner only: admin on the resolved project; refused while handles are live", s.handle(s.unbind))
 	r.HandleFunc("GET /v0/run_targets/{target}", core.Authed, "read on the resolved project", s.handle(s.describe))
 	r.HandleFunc("POST /v0/run_targets/{target}/acquire", core.Authed, "operate on the resolved project; a db, credentialed or unisolated target: machine owner only", s.handle(s.acquire))
+	r.HandleFunc("POST /v0/run_targets/{target}/acquires", core.Authed, "operate on the resolved project, as acquire; a box that answers pending once recorded", s.handle(s.acquireDetached))
 	r.HandleFunc("GET /v0/run_targets/{target}/acquires/{request_id}", core.Authed, "read on the resolved project; the caller's own request_id", s.handle(s.acquireProgress))
 	r.HandleFunc("POST /v0/run_targets/{target}/acquires/{request_id}/cancel", core.Authed, "operate on the resolved project; the caller's own request_id", s.handle(s.cancelAcquire))
 	r.HandleFunc("GET /v0/run_targets/{target}/handles", core.Authed, "read on the resolved project; all handles for the machine owner or a whole-project admin, else only the caller's own; ?live=1 narrows it, ?request=<text> keeps only what the caller's own address acquired with a request id that starts with the text (actor says that address), and truncated says it read the newest 500 of more", s.handle(s.handles))

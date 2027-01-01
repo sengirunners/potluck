@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -142,11 +143,54 @@ install scripts. The files come from this directory, not from --ref.`,
 	f.BoolVar(&req.Persist, "persist", false, "keep the sandbox's disk when it stops, for "+a.cmd("sandbox start")+" (a trusted machine whose driver keeps disks)")
 	f.StringArrayVar(&vols, "volume", nil, "name:path[:rw|ro|cow]: a named volume of yours that outlives the sandbox, mounted at path (repeatable)")
 	roomFlag(f, &wait, roomwait.Default, noRoomWhile)
+	f.BoolVar(&want.Detached, "detached", false, "have the daemon acknowledge the request early and read how it ends, for a start that may outlast a tunnel's limit; never asked twice once recorded (no --deps or --database)")
 	push.add(f)
 	push.addAgainst(f)
 	df.Add(f)
 	databaseFlags(cmd, &req.Database)
 	return cmd
+}
+
+// sandboxRequestCmd reads how a create's request went. It asks for nothing.
+func (a *app) sandboxRequestCmd() *cobra.Command {
+	var on, attempt string
+	cmd := &cobra.Command{Use: "request <request-id> --on <target> [--attempt <id>]", Short: "Show how a sandbox create with a request id went, as JSON (read-only)",
+		Long: `Only the caller that created it is answered: run it as the same person, and
+in the same agent session if the create ran in one. A refused outcome says
+nothing was made by the attempt it names, and nothing of any other.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if on == "" {
+				return fmt.Errorf("--on is required: the target the create named")
+			}
+			c, err := a.inPool(cmd.Context())
+			if err != nil {
+				return err
+			}
+			p, err := computeclient.RunTargetAcquireProgress(cmd.Context(), c, on, args[0], "")
+			if api.IsCode(err, api.CodeNotFound) {
+				return fmt.Errorf("%w; that does not say nothing was made", err)
+			}
+			if err != nil {
+				return err
+			}
+			if attempt != "" && p.Attempt != attempt {
+				return fmt.Errorf("the daemon answers for attempt %q (%s), not %s, which may still be on its way: a sandbox may yet start", p.Attempt, p.Outcome, attempt)
+			}
+			return a.printJSON(p)
+		}}
+	cmd.Flags().StringVar(&attempt, "attempt", "", "fail unless the answer is about this attempt, as the create named it")
+	cmd.Flags().StringVar(&on, "on", "", "the target the create was sent to")
+	return cmd
+}
+
+// requestCmd is the sandbox request that reads u in c's pool.
+func (a *app) requestCmd(c *client.Client, u *computeclient.Unresolved) string {
+	s := "sandbox request " + u.RequestID + " --on " + u.Target + " --attempt " + u.Attempt
+	if c.Project != "" {
+		s += " -P " + c.Project
+	}
+	return a.cmd(s)
 }
 
 // volumeFlags reads --volume name:path[:mode].
@@ -236,6 +280,12 @@ func (a *app) sandboxCreate(ctx context.Context, c *client.Client, want computec
 	case err != nil && (target == "" || err == prepErr): // placement, or before the acquire: nothing was asked
 		return h, nil, err
 	case err != nil && computeclient.MadeNothing(err): // nothing was made: a retry needs no key
+		return h, nil, err
+	case err != nil && want.Detached: // no retry is offered: it is read, not asked again
+		var u *computeclient.Unresolved
+		if errors.As(err, &u) {
+			err = fmt.Errorf("%w; read it with: %s", err, a.requestCmd(c, u))
+		}
 		return h, nil, err
 	case err != nil:
 		return h, nil, retryWithKey(err, req.RequestID)
