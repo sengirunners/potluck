@@ -54,17 +54,17 @@ func newShelfOCI(t *testing.T) (o ociCLI, dir, vol string) {
 	o.stateDir = t.TempDir()
 	shims := t.TempDir()
 	if _, err := exec.LookPath("sha512sum"); err != nil {
-		if err := os.WriteFile(filepath.Join(shims, "sha512sum"), []byte("#!/bin/sh\nexec shasum -a 512 \"$@\"\n"), 0o700); err != nil {
+		if err := writeProgram(filepath.Join(shims, "sha512sum"), []byte("#!/bin/sh\nexec shasum -a 512 \"$@\"\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if exec.Command("stat", "-c", "%Y", "/").Run() != nil { // BSD stat: the scripts use stat -c
-		if err := os.WriteFile(filepath.Join(shims, "stat"), []byte(statShim), 0o700); err != nil {
+		if err := writeProgram(filepath.Join(shims, "stat"), []byte(statShim), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	front := filepath.Join(t.TempDir(), "docker")
-	if err := os.WriteFile(front, []byte(fakeShelfRun), 0o700); err != nil {
+	if err := writeProgram(front, []byte(fakeShelfRun), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_OCI_BASE", o.bin)

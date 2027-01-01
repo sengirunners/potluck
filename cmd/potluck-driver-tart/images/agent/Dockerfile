@@ -6,10 +6,14 @@
 # Built FROM the default, so it keeps the runner in /home/runner, the user runner (passwordless sudo, GitHub's
 # runner image) and every tool a box needs, and adds what a coding agent runs: git (the base's), gh, Node 22 LTS
 # with npm and corepack, Go 1.27 (GOTOOLCHAIN left at auto, so a go.mod asking for a newer Go fetches it),
-# Python 3 with pip and venv, ripgrep, jq, build-essential, and the Claude Code and Codex CLIs. Every download is pinned by version and, for tarballs, by SHA-256; never a latest. Bump a version and its
+# Python 3 with pip and venv, ripgrep, jq, build-essential, and the Claude Code and Codex CLIs. Every download is
+# pinned by version and, for tarballs, by SHA-256; never a latest. The two CLIs' versions are in package.json beside
+# this file, where Dependabot proposes bumps: before merging one, read that CLI's changelog against agenttasks/ and
+# agentrunners/ (a new default can change how their commands behave). Bump any other version and its
 # sums together (Node: https://nodejs.org/dist/v<NODE_VERSION>/SHASUMS256.txt; gh: the release's checksums.txt;
-# Go: https://go.dev/dl/?mode=json&include=all). scripts/cloudhv-image.sh reads the versions, the amd64 sums and the
-# two lists from the ARG lines below for the cloud-hypervisor layer's agent image, so that image moves with this one.
+# Go: https://go.dev/dl/?mode=json&include=all). scripts/cloudhv-image.sh reads the CLIs' versions from package.json,
+# and the other versions, the amd64 sums and the two lists from the ARG lines below, for the cloud-hypervisor layer's
+# agent image, so that image moves with this one.
 # The workflow always passes BASE; this default is the potluck-box-linux build pinned in imagepins/images.pin.
 ARG BASE=ghcr.io/sengirunners/potluck-box-linux@sha256:b47c4d9f2e92103e6a64ab4c51642a0328ab599c4580d5c560fb93f0c306c6f0
 FROM ${BASE}
@@ -23,8 +27,6 @@ ARG GH_SHA256_ARM64=ee32df2323c8847f5fac6cb6b4b69ca75828e9329a8f22f677021f7b3306
 ARG GO_VERSION=1.27.5
 ARG GO_SHA256_AMD64=174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
 ARG GO_SHA256_ARM64=6646f0fca41f88090aef3ebbfc2b93a80b33c329f16f8a140302809eea0ebbdb
-ARG CLAUDE_CODE_VERSION=2.1.319
-ARG CODEX_VERSION=0.167.0
 # The Ubuntu packages the image adds, and the tools it adds, which its build checks for.
 ARG AGENT_PACKAGES="ca-certificates curl xz-utils build-essential python3 python3-pip python3-venv ripgrep jq"
 ARG AGENT_TOOLS="gh node npm npx corepack go gofmt python3 pip3 rg jq make gcc g++ claude codex"
@@ -32,6 +34,7 @@ USER root
 # Go lives in /usr/local/go; on PATH for every user and for the checks below.
 ENV PATH=/usr/local/go/bin:$PATH
 SHELL ["/bin/bash", "-o", "pipefail", "-c"]
+COPY package.json /tmp/agent-clis.json
 RUN apt-get update \
   && apt-get install -y --no-install-recommends $AGENT_PACKAGES \
   && rm -rf /var/lib/apt/lists/*
@@ -53,7 +56,8 @@ RUN case "$TARGETARCH" in \
   && tar -xzf "$tmp/go.tar.gz" -C /usr/local --no-same-owner \
   && rm -rf "$tmp" \
   && corepack enable \
-  && npm install -g --no-fund --no-audit "@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}" "@openai/codex@${CODEX_VERSION}" \
+  && clis=$(node -p 'Object.entries(require("/tmp/agent-clis.json").dependencies).map((d) => d.join("@")).join(" ")') \
+  && npm install -g --no-fund --no-audit $clis \
   && npm cache clean --force \
   && rm -rf /root/.npm /tmp/*
 # What a box needs (as the default's build checks) and what an agent runs: fail the build without any.

@@ -27,7 +27,7 @@ The guest must support Codex's workspace-write sandbox. Check the resulting ref 
 a successful CLI exit can still include a failed tool call.
 
 This runs `codex exec` with an empty inherited environment except for PATH, a fresh home and
-CODEX_HOME, ephemeral sessions and workspace-write. The prompt arrives on stdin. No credential
+CODEX_HOME, ephemeral sessions, workspace-write and approvals off (`approval_policy="never"`). The prompt arrives on stdin. No credential
 or sandbox secret grant is used. Secret, database, effort and cooperative proxy options are
 unsupported. Placement still uses the usual sandbox network. Loopback selects the provider
 and does not restrict other guest traffic. Use a trusted image and host.
@@ -237,6 +237,11 @@ Recipes are read locally before placement, and a mismatch with the pushed commit
 
 `--model` and `--effort` pass values to the adapter's corresponding options. If an adapter does
 not support an option, the task is refused before placement. Claude uses its own defaults. Codex requires a model and does not accept an effort flag.
+
+Claude Code's defaults change with the version in the image. From 2.1.358 its default Opus is Opus 5.6, which needs
+data retention unless Anthropic has confirmed your organization for zero data retention with it, and effort starts at
+medium. Pass `--model` (for example `--model claude-opus-5-5`) and `--effort` to fix what a task runs on.
+
 Claude runs with `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS=1` and
 `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` in its environment.
 
@@ -375,7 +380,7 @@ the table; `TestAdapters` checks it. No daemon or driver change is needed.
 - Running a task from a daemon, so it goes on while your machine sleeps.
 - Exact placement with `--database` or `--deps`, on `potluck run`, or attested by the guest itself.
 
-Claude Code 2.1.319 supports these descriptor inputs and caches its initial read. This task does not promise
+Claude Code reads these descriptor inputs once, when it starts (last measured with 2.1.319). This task does not promise
 hot rotation of a running login. Remote mode stays off because Claude can persist descriptor credentials
 in that mode. There is no environment-value or disk-file fallback when the door or descriptor mapping is
 unavailable. The agent can still read its box's secret file; this prevents inheritance, not access by code

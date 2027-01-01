@@ -3,6 +3,7 @@ package tartpin
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -55,6 +56,7 @@ func TestEveryPinnedBuildIsWellFormed(t *testing.T) {
 // have any of them installed, so none ever leaves Builds: one that must not
 // be installed again is withdrawn (Build.Withdrawn).
 var shippedVersions = []string{
+	"2.43.0",
 	"2.42.0",
 }
 
@@ -111,5 +113,16 @@ func TestVersionsOrderByNumber(t *testing.T) {
 		if got != c.want || ok != c.ok {
 			t.Errorf("%q vs %q: %d %v, want %d %v", c.a, c.b, got, ok, c.want, c.ok)
 		}
+	}
+}
+
+// .github/workflows/pins.yml sets this to upstream's latest release tag.
+func TestUpstreamsLatestReleaseIsPinned(t *testing.T) {
+	tag := os.Getenv("POTLUCK_UPSTREAM_TART")
+	if tag == "" {
+		t.Skip("POTLUCK_UPSTREAM_TART is not set")
+	}
+	if _, ok := ByVersion(tag); !ok {
+		t.Fatalf("Tart %s is out and not pinned. Read its release notes (%s/releases/tag/%s), check that softnet.For still holds, and add it to Builds with what you measure from the download", tag, Upstream, tag)
 	}
 }

@@ -55,12 +55,12 @@ func TestAcquireVerifiesLiveDockerIdentity(t *testing.T) {
 			o, dir := newFakeOCI(t, "none")
 			t.Setenv("PATH", filepath.Dir(o.bin)+":"+os.Getenv("PATH"))
 			for _, name := range []string{"sudo", "busctl"} {
-				if err := os.WriteFile(filepath.Join(filepath.Dir(o.bin), name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
+				if err := writeProgram(filepath.Join(filepath.Dir(o.bin), name), []byte("#!/bin/sh\nexit 1\n"), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}
 			script := strings.Replace(fakeOCI, "info) if", `info) if [ "$3" = "{{.CgroupDriver}} {{.CgroupVersion}}" ]; then echo 'systemd 2'; exit 0; fi; if`, 1)
-			if err := os.WriteFile(o.bin, []byte(script), 0700); err != nil {
+			if err := writeProgram(o.bin, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
 			endpoint := os.Getenv("DOCKER_HOST")

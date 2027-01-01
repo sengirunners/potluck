@@ -227,7 +227,7 @@ func shelfGoOCI(t *testing.T) (o ociCLI, dir, vol, src, log string) {
 	if err := os.MkdirAll(bin, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(bin, "go"), []byte(fakeGo), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(vol, "tools", "go", "1.27.4", arch+".complete"), nil, 0o644); err != nil {

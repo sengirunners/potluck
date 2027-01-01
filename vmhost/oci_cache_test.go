@@ -82,7 +82,7 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 			t.Fatal(err)
 		}
 		sh := "#!/bin/sh\nprintf 'tools=%s\\ngoproxy=%s\\n' \"${RUNNER_TOOL_CACHE-unset}\" \"${GOPROXY-unset}\"\n"
-		if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(sh), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(sh), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		c := exec.Command("sh", "-c", jitLaunch, "sh", runner, "", "", "", cache)
@@ -112,7 +112,7 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 		}
 	}
 	// Node as its release is laid out: a program, and npm as a link into lib/.
-	if err := os.WriteFile(filepath.Join(cache, "tools/node/22.11.0/x64/bin/node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(cache, "tools/node/22.11.0/x64/bin/node"), []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(cache, "tools/node/22.11.0/x64/lib/node_modules/npm/bin/npm-cli.js"), nil, 0o755); err != nil {
@@ -192,7 +192,7 @@ func TestJITLaunchUsesTheCache(t *testing.T) {
 	// A copy that fails partway (a full disk) leaves nothing a setup-* action
 	// would take for the tool, and the runner still starts.
 	bin := t.TempDir()
-	if err := os.WriteFile(filepath.Join(bin, "cp"), []byte("#!/bin/sh\nfor d; do :; done\nmkdir -p \"$d/bin\"\nexit 1\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(bin, "cp"), []byte("#!/bin/sh\nfor d; do :; done\nmkdir -p \"$d/bin\"\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	dir, got = launch(t, cache, "PATH="+bin+":"+os.Getenv("PATH"))

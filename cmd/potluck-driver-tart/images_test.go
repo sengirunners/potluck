@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -16,14 +17,27 @@ func TestAgentImageDockerfile(t *testing.T) {
 	}
 	d := string(b)
 	for _, want := range []string{"ARG BASE=", "FROM ${BASE}", "USER runner", "test -x /home/runner/run.sh",
-		"@anthropic-ai/claude-code@${CLAUDE_CODE_VERSION}", "@openai/codex@${CODEX_VERSION}"} {
+		"COPY package.json /tmp/agent-clis.json", `require("/tmp/agent-clis.json").dependencies`} {
 		if !strings.Contains(d, want) {
 			t.Errorf("the agent Dockerfile lacks %q", want)
 		}
 	}
-	for _, v := range []string{"CLAUDE_CODE_VERSION", "CODEX_VERSION", "NODE_VERSION", "GH_VERSION"} {
+	for _, v := range []string{"NODE_VERSION", "GH_VERSION"} {
 		if !regexp.MustCompile(`(?m)^ARG ` + v + `=[0-9]+\.[0-9]+\.[0-9]+\s*$`).MatchString(d) {
 			t.Errorf("the agent Dockerfile does not pin %s to an exact version", v)
+		}
+	}
+	p, err := os.ReadFile("images/agent/package.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var clis struct{ Dependencies map[string]string }
+	if err := json.Unmarshal(p, &clis); err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range []string{"@anthropic-ai/claude-code", "@openai/codex"} {
+		if v := clis.Dependencies[n]; !regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`).MatchString(v) {
+			t.Errorf("package.json does not pin %s to an exact version: %q", n, v)
 		}
 	}
 	if strings.Contains(d, "@latest") {

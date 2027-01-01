@@ -65,6 +65,15 @@ func releaseURL(version string) string {
 
 // Builds are the Tart releases Potluck pins, newest first.
 var Builds = []Build{{
+	Version:       "2.43.0",
+	URL:           releaseURL("2.43.0"),
+	Bytes:         23602304,
+	SHA256:        "5816bc7d7c292bea1255a0f6a394d3765b07fe776ed899cf8e8de4459a2c1411",
+	ProgramSHA256: "e507f4c21a5711ec1164c9117f05bdc9558d7bb1e7cda08d0f99ca803baee402",
+	MinMacOS:      13,
+	Arches:        []string{"arm64", "amd64"},
+	LicenseSHA256: licenseSHA256,
+}, {
 	Version:       "2.42.0",
 	URL:           releaseURL("2.42.0"),
 	Bytes:         22983178,

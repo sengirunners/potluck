@@ -291,7 +291,7 @@ func gateCLI(t *testing.T, bin, line string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(bin, []byte(strings.Replace(string(b), "#!/bin/sh\n", "#!/bin/sh\n"+line+"\n", 1)), 0o700); err != nil {
+	if err := writeProgram(bin, []byte(strings.Replace(string(b), "#!/bin/sh\n", "#!/bin/sh\n"+line+"\n", 1)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -700,7 +700,7 @@ func TestHostParentBoxGoesWithItsVolumes(t *testing.T) {
 	o, dir := newFakeOCI(t, "none")
 	bin := t.TempDir()
 	for _, name := range []string{"sudo", "busctl"} { // never the real ones
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
+		if err := writeProgram(filepath.Join(bin, name), []byte("#!/bin/sh\nexit 0\n"), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}

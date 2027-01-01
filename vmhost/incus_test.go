@@ -80,7 +80,7 @@ func newFakeIncus(t *testing.T, remoteAddr string) (incusCLI, string) {
 	write("profiles/fenced.json", fencedNIC)
 	write("acls/zm-egress.json", mailACL)
 	bin := filepath.Join(t.TempDir(), "incus")
-	if err := os.WriteFile(bin, []byte(fakeIncus), 0o700); err != nil {
+	if err := writeProgram(bin, []byte(fakeIncus), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_INCUS", dir)

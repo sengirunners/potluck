@@ -43,7 +43,7 @@ func publicUnitHost(t *testing.T, state string, installed ...string) (stamps str
 	}
 	bin := t.TempDir()
 	script := "#!/bin/sh\necho " + state + "\n[ " + state + " = active ]\n"
-	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -146,7 +146,7 @@ func TestOCIPublicScriptTakesTheKeptFile(t *testing.T) {
 		"setpriv": "#!/bin/sh\nwhile [ \"$1\" != -- ]; do shift; done\nshift\nexec \"$@\"\n",
 	}
 	for name, body := range fakes {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(bin, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}

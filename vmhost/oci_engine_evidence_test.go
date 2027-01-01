@@ -23,7 +23,7 @@ func fakeEngineEvidence(t *testing.T) (dockerEngineOwner, string, string) {
 		"journalctl": "#!/bin/sh\nexec \"$ENGINE_TEST_EXE\" --fake-native-journal \"$@\"\n",
 		"systemctl":  "#!/bin/sh\ncat \"$ENGINE_SYSTEMD\"\n",
 	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0700); err != nil {
+		if err := writeProgram(filepath.Join(bin, name), []byte(body), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -286,7 +286,7 @@ func TestVerifyOCIEngineKataNeedsPasswordlessSudo(t *testing.T) {
 			verifyDockerPeer = func(_ net.Conn) (dockerEngineOwner, error) { return owner, nil }
 			t.Cleanup(func() { verifyDockerPeer = old })
 			bin := filepath.Dir(o.bin)
-			if err := os.WriteFile(filepath.Join(bin, "busctl"), []byte("#!/bin/sh\necho 'systemd 257'\n"), 0700); err != nil {
+			if err := writeProgram(filepath.Join(bin, "busctl"), []byte("#!/bin/sh\necho 'systemd 257'\n"), 0700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("PATH", bin+":"+os.Getenv("PATH"))

@@ -102,7 +102,7 @@ scripts/cloudhv-image.sh /var/lib/potluck/images/agent.raw ./potluck-guest \
 
 That is what the `agent` template for Docker boxes adds (`docs/hosts.md`, "Templates"). Its Ubuntu packages, its
 tools and its pinned versions are read from that template's file
-(`cmd/potluck-driver-tart/images/agent/Dockerfile`), so a version or a tool changed there changes in both; how
+(`cmd/potluck-driver-tart/images/agent`: the Dockerfile and its `package.json`), so a version or a tool changed there changes in both; how
 each is installed is written in both places. The Ubuntu 24.04 VM also installs Bubblewrap and loads the distribution's
 `bwrap-userns-restrict` AppArmor profile for Codex workspace-write tasks. The image build
 checks that `box` can start an isolated command with Bubblewrap. This keeps the system-wide

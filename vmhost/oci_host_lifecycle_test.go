@@ -41,7 +41,7 @@ func TestHostBudgetAdmissionParentAndCleanup(t *testing.T) {
 			if mode == "docker-hangs" {
 				docker = strings.Replace(docker, "rm) n=$3;", "rm) sleep 30; n=$3;", 1)
 			}
-			if err := os.WriteFile(o.bin, []byte(docker), 0700); err != nil {
+			if err := writeProgram(o.bin, []byte(docker), 0700); err != nil {
 				t.Fatal(err)
 			}
 			native := `#!/bin/sh
@@ -63,7 +63,7 @@ sh) if [ "$HOST_TEST_MODE" != cleanup-fails ]; then printf 'populated 0\n' > "$H
 esac
 `
 			for _, name := range []string{"sudo", "busctl"} {
-				if err := os.WriteFile(filepath.Join(bin, name), []byte(native), 0700); err != nil {
+				if err := writeProgram(filepath.Join(bin, name), []byte(native), 0700); err != nil {
 					t.Fatal(err)
 				}
 			}

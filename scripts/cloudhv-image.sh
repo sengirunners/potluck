@@ -18,8 +18,8 @@
 #
 # With agent as the fifth argument the image also has what a coding agent
 # runs: the packages, the tools and the pinned versions of the agent template
-# for Docker boxes, all read from that template's file
-# (cmd/potluck-driver-tart/images/agent/Dockerfile). That needs Docker here
+# for Docker boxes, all read from that template's files
+# (cmd/potluck-driver-tart/images/agent: Dockerfile and package.json). That needs Docker here
 # too, and so an account that may use it (agent_tools, below).
 set -eu
 [ $# -ge 3 ] || { echo "usage: $0 <out.raw> <potluck-guest binary> <firmware (CLOUDHV.fd)> [size] [agent]" >&2; exit 2; }
@@ -86,11 +86,17 @@ agent_tools() {
     [ -n "$v" ] || { echo "$df sets no $1" >&2; exit 1; }
     printf '%s' "$v"
   }
+  pkg=$(dirname "$df")/package.json
+  npm_pin() {
+    v=$(sed -n "s|.*\"$1\": *\"\([0-9][^\"]*\)\".*|\1|p" "$pkg")
+    [ -n "$v" ] || { echo "$pkg pins no $1" >&2; exit 1; }
+    printf '%s' "$v"
+  }
   node=$(pin NODE_VERSION)
   gh=$(pin GH_VERSION)
   go=$(pin GO_VERSION)
-  claude=$(pin CLAUDE_CODE_VERSION)
-  codex=$(pin CODEX_VERSION)
+  claude=$(npm_pin @anthropic-ai/claude-code)
+  codex=$(npm_pin @openai/codex)
   packages=$(pin AGENT_PACKAGES)
   tools=$(pin AGENT_TOOLS)
   fetch "node-v$node-linux-x64.tar.xz" "https://nodejs.org/dist/v$node/node-v$node-linux-x64.tar.xz" "$(pin NODE_SHA256_AMD64)"

@@ -56,7 +56,7 @@ func TestDockerSocketActivationOwnership(t *testing.T) {
 			oldPath, oldHelper := dockerOwnerPath, dockerOwnerHelper
 			dockerOwnerPath, dockerOwnerHelper = bin+":/usr/bin:/bin", filepath.Join(t.TempDir(), "no-helper")
 			t.Cleanup(func() { dockerOwnerPath, dockerOwnerHelper = oldPath, oldHelper })
-			_ = os.WriteFile(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nif [ \"$2\" = docker.socket ];then cat \"$ENGINE_SOCKET\";else cat \"$ENGINE_SYSTEMD\";fi\n"), 0700)
+			_ = writeProgram(filepath.Join(bin, "systemctl"), []byte("#!/bin/sh\nif [ \"$2\" = docker.socket ];then cat \"$ENGINE_SOCKET\";else cat \"$ENGINE_SYSTEMD\";fi\n"), 0700)
 			peer := 1
 			if mode == "direct" {
 				peer = 1817

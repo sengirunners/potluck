@@ -35,7 +35,7 @@ func (a Adapter) checkCredentialFD() error {
 
 // CredentialCommand isolates a local provider task or opens a credential on descriptor 3. No token
 // enters argv or the environment, including the environment inherited by tools.
-// Claude 2.1.319 caches its initial descriptor read; this does not rotate a login
+// Claude caches its initial descriptor read (last measured with 2.1.319); this does not rotate a login
 // in a running session. Remote mode must stay off: it persists descriptor auth.
 func (a Adapter) CredentialCommand(name, model, effort string) ([]string, error) {
 	argv, err := a.Command(model, effort)

@@ -107,10 +107,7 @@ func TestShelfHelperFollowsTheVolume(t *testing.T) {
 	cfg := shelfFillCfg(o, 1000)
 	ensureShelfHelper(cfg, o, &strings.Builder{})
 	p := filepath.Join(vol, shelfHelperPath)
-	if err := os.Chmod(p, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(p, []byte("#!/bin/sh\necho old\n"), 0o555); err != nil {
+	if err := writeProgram(p, []byte("#!/bin/sh\necho old\n"), 0o555); err != nil {
 		t.Fatal(err)
 	}
 	if shelfHelperDue(cfg) {

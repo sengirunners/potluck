@@ -94,7 +94,7 @@ func fakeDockerProc(t *testing.T, mode string) (socket string) {
 		"sudo":      fakeSudo,
 		"systemctl": "#!/bin/sh\necho MainPID=" + mainPID + "\necho InvocationID=x\n",
 	} {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
+		if err := writeProgram(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -117,10 +117,7 @@ func installFakeHelper(t *testing.T, body string, mode os.FileMode) {
 	if err := os.MkdirAll(filepath.Dir(dockerOwnerHelper), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dockerOwnerHelper, []byte(body), mode); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chmod(dockerOwnerHelper, mode); err != nil {
+	if err := writeProgram(dockerOwnerHelper, []byte(body), mode); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -291,7 +288,7 @@ eval "src=\${$(($#-1))}"; /bin/mkdir -p "$ROOT$(dirname "$dst")"; cp "$src" "$RO
 				"sudo":   `[ "$*" = "-u $SUDO_USER sudo -n -k ` + DockerOwnerHelper + `" ] && [ "$BAD" != sudo ] && exit "${HELPER_EXIT:-3}"`,
 			}
 			for name, body := range fakes {
-				_ = os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700)
+				_ = writeProgram(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o700)
 			}
 			steps := OCIOwnerRootSteps()
 			if len(steps) != 1 {

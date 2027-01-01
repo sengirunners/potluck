@@ -18,3 +18,10 @@ updates:
     groups:
       actions:
         patterns: ["*"]
+  # The Claude Code and Codex CLIs of the agent box image. Merging a bump publishes no image: box-images does that.
+  - package-ecosystem: npm
+    directory: /cmd/potluck-driver-tart/images/agent
+    versioning-strategy: increase
+    schedule:
+      interval: weekly
+      day: monday

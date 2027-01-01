@@ -340,7 +340,7 @@ func TestShelfLinkAndCollect(t *testing.T) {
 	}
 	line := "npm a 1.0.0 " + fakeSRI(1)
 	helper := "#!/bin/sh\necho \"$@ go=$POTLUCK_DEPS_GO\" > \"$HOME/args\"; mkdir -p \"$HOME/.potluck\"; echo '" + line + "' >> \"$HOME/.potluck/wants\"; echo junk >> \"$HOME/.potluck/wants\"\n"
-	if err := os.WriteFile(filepath.Join(shelf, shelfHelperPath), []byte(helper), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(shelf, shelfHelperPath), []byte(helper), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	l := shelfExecLayer{shelf: shelf, home: home}
@@ -367,7 +367,7 @@ func TestShelfLinkAndCollect(t *testing.T) {
 	}
 
 	// A failing helper is logged; the step goes on.
-	if err := os.WriteFile(filepath.Join(shelf, shelfHelperPath), []byte("#!/bin/sh\necho broken >&2; exit 3\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(shelf, shelfHelperPath), []byte("#!/bin/sh\necho broken >&2; exit 3\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	log.Reset()

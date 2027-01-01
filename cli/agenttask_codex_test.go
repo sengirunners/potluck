@@ -19,6 +19,7 @@ test -d "$CODEX_HOME"
 test ! -e "$CODEX_HOME/auth.json"
 case "$CODEX_HOME/" in "$PWD/"*|*/inherited-codex/) exit 11 ;; esac
 case " $* " in *" --sandbox workspace-write "*|*" --sandbox=workspace-write "*) ;; *) exit 12 ;; esac
+case "$*" in *'approval_policy="never"'*) ;; *) exit 18 ;; esac
 case " $* " in *" --ephemeral "*) ;; *) exit 13 ;; esac
 case " $* " in *" --ignore-user-config "*) ;; *) exit 14 ;; esac
 case " $* " in *" --model fixture "*|*" --model=fixture "*) ;; *) exit 15 ;; esac

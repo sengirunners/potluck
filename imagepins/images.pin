@@ -41,10 +41,10 @@ tart darwin ghcr.io/cirruslabs/macos-tahoe-base@sha256:65c3133a633fda8753cf1f71f
 #   Mac from Cirrus Labs' Debian image (perl and git added, floor lowered to 1 vCPU and 2 GiB) and pushes it to
 #   ghcr.io/sengirunners/potluck-box-tart-linux (public); write the digest it prints here. No GitHub runner.
 tart linux ghcr.io/sengirunners/potluck-box-tart-linux@sha256:918d883297f39cb3da38d170b42c3cf1bb7876c5a8c616c136087529b8564589 name=small-linux min_cpu=1 min_memory_mb=2048 min_free_gb=10 pull_minutes=20 pull_gb=1 min_host_macos=13 arch=arm64
-oci linux ghcr.io/sengirunners/potluck-box-linux@sha256:52d4579f4396c53e7466f5be79da3701e7a2382a8c3f89232c6dd1024feacc89 runner_dir=/home/runner
-oci linux ghcr.io/sengirunners/potluck-box-agent@sha256:4907fdbed73eb4e7dfa33ea6c701202266230c9cf9c23999f00d2724acf073dc runner_dir=/home/runner template=agent
-# Built by box-images run 43289820968 from its freshly published agent/Linux chain.
-oci linux ghcr.io/sengirunners/potluck-box-browser@sha256:28b009beab77de08afbc02a1205085a4e595191f32198e4c8df3e164583b487e runner_dir=/home/runner template=browser
+oci linux ghcr.io/sengirunners/potluck-box-linux@sha256:926e48e2274d92bc075ca401b7a2a5ec6148418e2b4764f352241f2246a436f6 runner_dir=/home/runner
+oci linux ghcr.io/sengirunners/potluck-box-agent@sha256:74a6de639aa1ad537c00d94677bc1f19c1e35a3ae727ccac160ce12604b13c5e runner_dir=/home/runner template=agent
+# Built by box-images run 53083585440 from its freshly published agent/Linux chain.
+oci linux ghcr.io/sengirunners/potluck-box-browser@sha256:a317004368ffbbcb820fc0fde6f3c993a6f1424cfe4b5fd03e0b41a3552b9574 runner_dir=/home/runner template=browser
 # min_free_gb budgets download, unpacked disk and box space; pull_minutes bounds the pull; pull_gb is about what a
 # first pull downloads, for the words that warn of it.
 # Named Mac image: selected alone by --with xcode, not as a sandbox template.

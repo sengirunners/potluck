@@ -316,7 +316,7 @@ func TestDockerImageHelper(t *testing.T) {
 		t.Run(mode, func(t *testing.T) {
 			dir := t.TempDir()
 			daemon := filepath.Join(dir, "dockerd-rootless.sh")
-			if err := os.WriteFile(daemon, []byte(`#!/bin/sh
+			if err := writeProgram(daemon, []byte(`#!/bin/sh
 set -eu
 if [ "$ZM_DOCKER_NETWORK" = bridge ]; then
   test -d "$XDG_RUNTIME_DIR/docker/libnetwork"

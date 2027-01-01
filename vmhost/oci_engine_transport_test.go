@@ -12,7 +12,7 @@ func TestKnownRunscAcquirePinsHandleEndpoint(t *testing.T) {
 	o, dir := newFakeOCI(t, "none")
 	endpoint := os.Getenv("DOCKER_HOST")
 	script := strings.Replace(fakeOCI, "d=$FAKE_OCI; echo", `d=$FAKE_OCI; if [ "$DOCKER_HOST" != "$FAKE_EXPECT_ENGINE" ];then echo wrong-engine >> "$d/calls"; exit 9;fi; echo`, 1)
-	if err := os.WriteFile(o.bin, []byte(script), 0700); err != nil {
+	if err := writeProgram(o.bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_EXPECT_ENGINE", endpoint)

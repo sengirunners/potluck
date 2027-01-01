@@ -83,21 +83,21 @@ func newFakeOCI(t *testing.T, network string) (ociCLI, string) {
 		}
 	}
 	bin := filepath.Join(t.TempDir(), "docker")
-	if err := os.WriteFile(bin, []byte(fakeOCI), 0o700); err != nil {
+	if err := writeProgram(bin, []byte(fakeOCI), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_OCI", dir)
 	t.Setenv("DOCKER_CONTEXT", "")
 	t.Setenv("DOCKER_HOST", fakeDockerEngine(t, dir))
 	shim := filepath.Join(dir, "runsc")
-	if err := os.WriteFile(shim, []byte("#!/bin/sh\necho 'runsc version release-test'\n"), 0700); err != nil {
+	if err := writeProgram(shim, []byte("#!/bin/sh\necho 'runsc version release-test'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "runtimes"), []byte(strings.ReplaceAll(fakeRuntimes, "/usr/local/bin/runsc", shim)), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	kata := filepath.Join(dir, "kata-shim")
-	if err := os.WriteFile(kata, []byte("#!/bin/sh\necho 'Kata Containers containerd shim (Rust): id: io.containerd.kata.v2, version: 4.3.1, commit: 03cf2ec06a5d302f23af811744f6bcea49988bfb'\n"), 0700); err != nil {
+	if err := writeProgram(kata, []byte("#!/bin/sh\necho 'Kata Containers containerd shim (Rust): id: io.containerd.kata.v2, version: 4.3.1, commit: 03cf2ec06a5d302f23af811744f6bcea49988bfb'\n"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "runtimes"))
@@ -511,7 +511,7 @@ func TestOCIRunnerBoxGetsTheNetworkAndDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	runner := t.TempDir() // the "guest" is the host here: a runner that stays up
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	state := stateDir(t)
@@ -582,7 +582,7 @@ func TestOCINetReadyAsksTheNetworksUnit(t *testing.T) {
 	t.Cleanup(func() { ociPublicUnitDir = oldDir })
 	bin := t.TempDir()
 	script := "#!/bin/sh\n[ \"$1 $2\" = \"is-active zm-box-net.service\" ] && { echo active; exit 0; }\necho inactive; exit 3\n"
-	if err := os.WriteFile(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(bin, "systemctl"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))

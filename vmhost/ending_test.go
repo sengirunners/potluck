@@ -543,7 +543,7 @@ func movedEngine(t *testing.T, engineID string) (m map[string]string, st store, 
 		t.Fatal(err)
 	}
 	gate := "#!/bin/sh\n[ -S \"${DOCKER_HOST#unix://}\" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }\n"
-	if err := os.WriteFile(m["oci_cli"], []byte(strings.Replace(string(b), "#!/bin/sh\n", gate, 1)), 0o700); err != nil {
+	if err := writeProgram(m["oci_cli"], []byte(strings.Replace(string(b), "#!/bin/sh\n", gate, 1)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	r, err = st.update(r.ID, func(r *record) error {
@@ -749,7 +749,7 @@ func TestSweepAsksTheRecordsOwnLayer(t *testing.T) {
 func scriptCLI(t *testing.T, name, body string) string {
 	t.Helper()
 	p := filepath.Join(t.TempDir(), name)
-	if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
+	if err := writeProgram(p, []byte("#!/bin/sh\n"+body), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	return p

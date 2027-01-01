@@ -217,7 +217,7 @@ func oldRunner(t *testing.T, version string) string {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(r, name)), 0o755); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(r, name), []byte(body), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(r, name), []byte(body), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -236,7 +236,7 @@ func curlShim(t *testing.T, serve string) string {
 	} else {
 		body += fmt.Sprintf("o=\nwhile [ $# -gt 0 ]; do [ \"$1\" = -o ] && o=$2; shift; done\ncat %q >\"$o\"\n", serve)
 	}
-	if err := os.WriteFile(filepath.Join(d, "curl"), []byte(body), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(d, "curl"), []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", d+string(os.PathListSeparator)+os.Getenv("PATH"))
@@ -410,8 +410,8 @@ func TestDescribeRunnersPerImage(t *testing.T) {
 		t.Fatalf("acquire of the image that cannot refresh: %v", err)
 	}
 	// Image B's is current. B finishes last.
-	_ = os.WriteFile(filepath.Join(runner, "bin", "Runner.Listener"), []byte(imageRunnerListener(runnerMinVersion)), 0o755)
-	_ = os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", started)), 0o755)
+	_ = writeProgram(filepath.Join(runner, "bin", "Runner.Listener"), []byte(imageRunnerListener(runnerMinVersion)), 0o755)
+	_ = writeProgram(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", started)), 0o755)
 	b, err := call(t, m, "acquire", "", map[string]any{"request_id": "b", "ttl_s": 60, "jit_config": testJIT, "image": "fake/b"})
 	if err != nil {
 		t.Fatal(err)
@@ -470,7 +470,7 @@ func TestDescribeRunnerClearedByAnImageWithNone(t *testing.T) {
 func TestDescribeRunnerVersionUnreadable(t *testing.T) {
 	m, runner, started := jitRefreshBox(t, "2.332.0")
 	t.Setenv("ZMRT_RUNNER_TARBALL", fakeRelease(t, runnerPinVersion, started))
-	_ = os.WriteFile(filepath.Join(runner, "bin", "Runner.Listener"), []byte("#!/bin/sh\necho 'secret words the guest printed'\n"), 0o755)
+	_ = writeProgram(filepath.Join(runner, "bin", "Runner.Listener"), []byte("#!/bin/sh\necho 'secret words the guest printed'\n"), 0o755)
 	_, err := call(t, m, "acquire", "", map[string]any{"request_id": "k", "ttl_s": 60, "jit_config": testJIT})
 	if code(err) != "unavailable" {
 		t.Fatalf("acquire with an unreadable runner version: %v", err)
@@ -506,7 +506,7 @@ func TestDescribeRunnerStatusFileRead(t *testing.T) {
 		}
 	}
 	// And a good result is written over the bad file.
-	_ = os.WriteFile(filepath.Join(m["runner_dir"], "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", started)), 0o755)
+	_ = writeProgram(filepath.Join(m["runner_dir"], "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", started)), 0o755)
 	t.Setenv("ZMRT_RUNNER_TARBALL", fakeRelease(t, runnerPinVersion, filepath.Join(t.TempDir(), "x")))
 	a, err := call(t, m, "acquire", "", map[string]any{"request_id": "k", "ttl_s": 60, "jit_config": testJIT})
 	if err != nil {
@@ -657,7 +657,7 @@ func TestBoxOldRunnerRefreshFailsPlainly(t *testing.T) {
 func TestBoxCurrentRunnerUntouched(t *testing.T) {
 	m, runner, _ := jitRefreshBox(t, runnerMinVersion)
 	started := filepath.Join(t.TempDir(), "started")
-	_ = os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", started)), 0o755)
+	_ = writeProgram(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", started)), 0o755)
 	t.Setenv("ZMRT_RUNNER_TARBALL", fakeRelease(t, runnerPinVersion, filepath.Join(t.TempDir(), "not-this")))
 	t.Setenv("ZMRT_RUNNER_HOSTFAIL", "1")
 	calls := curlShim(t, "")
@@ -683,11 +683,11 @@ func TestBoxRunnerProbeWithImageLogging(t *testing.T) {
 	m, runner, _ := jitRefreshBox(t, runnerMinVersion)
 	started := filepath.Join(t.TempDir(), "started-with-env")
 	listener := imageRunnerListener(runnerMinVersion)
-	if err := os.WriteFile(filepath.Join(runner, "bin", "Runner.Listener"), []byte(listener), 0755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "bin", "Runner.Listener"), []byte(listener), 0755); err != nil {
 		t.Fatal(err)
 	}
 	launch := fmt.Sprintf("#!/bin/sh\nprintf '%%s|%%s\\n' \"$ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT\" \"$*\" >%q\nexec sleep 60\n", started)
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(launch), 0755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(launch), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT", "1")

@@ -127,7 +127,7 @@ func (l dirLayer) Clone(image, vm string, _, _ int) error {
 	// The fake guest is this machine, whose sudo may need no password (a CI
 	// runner's): this box lists no root, so its sudo refuses, as a default
 	// box's does (no-new-privileges), first on its PATH.
-	if err := os.WriteFile(filepath.Join(l.dir(vm), "bin", "sudo"), []byte(fakeNoSudo), 0o700); err != nil {
+	if err := writeProgram(filepath.Join(l.dir(vm), "bin", "sudo"), []byte(fakeNoSudo), 0o700); err != nil {
 		return err
 	}
 	if err := l.memFS(vm); err != nil {
@@ -159,7 +159,7 @@ func (l dirLayer) memFS(vm string) error {
 	if err := os.WriteFile(filepath.Join(l.dir(vm), "swaps"), []byte(fakeSwaps), 0o600); err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(l.dir(vm), "bin", "stat"), []byte(fakeStat(real)), 0o700)
+	return writeProgram(filepath.Join(l.dir(vm), "bin", "stat"), []byte(fakeStat(real)), 0o700)
 }
 
 // fakeSwaps is a fake guest's swap table: none (the header alone).
@@ -506,7 +506,7 @@ func fakeBinding(t *testing.T, image string) (string, refdriver.Repo, map[string
 		t.Fatal(err)
 	}
 	drv := filepath.Join(dir, "zm-run-tart")
-	if err := os.WriteFile(drv, []byte(fmt.Sprintf("#!/bin/sh\nexec %q %s\n", self, flagDriverTest)), 0o755); err != nil {
+	if err := writeProgram(drv, []byte(fmt.Sprintf("#!/bin/sh\nexec %q %s\n", self, flagDriverTest)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	repo, err := refdriver.NewRepo(dir, conformance.ProbeScript)

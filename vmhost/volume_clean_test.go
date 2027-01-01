@@ -121,7 +121,7 @@ func TestSealCleanIgnoresPlantedTools(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tool := range []string{"find", "chmod", "rm"} {
-		_ = os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755)
+		_ = writeProgram(filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755)
 	}
 	u := filepath.Join(dir, "node_modules", "u")
 	_ = os.WriteFile(u, []byte("u"), 0o755)
@@ -177,7 +177,7 @@ func TestOCIViewsAreNosuidNodev(t *testing.T) {
 	o, dir := newFakeOCI(t, "none")
 	o.stateDir = t.TempDir()
 	check := `exec) for arg; do printf '%s\n' "$arg"; done >> "$d/execargs"; exit 0;;`
-	if err := os.WriteFile(o.bin, []byte(fakeOCICase(t, fakeOCI, check)), 0o700); err != nil {
+	if err := writeProgram(o.bin, []byte(fakeOCICase(t, fakeOCI, check)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	img := filepath.Join(dir, "images")
@@ -223,7 +223,7 @@ func TestOCICheckViews(t *testing.T) {
 	o, dir := newFakeOCI(t, "none")
 	o.runtime = "crun"
 	check := `exec) for arg; do printf '%s\n' "$arg"; done >> "$d/execargs"; [ ! -e "$d/views-fail" ]; exit;;`
-	if err := os.WriteFile(o.bin, []byte(fakeOCICase(t, fakeOCI, check)), 0o700); err != nil {
+	if err := writeProgram(o.bin, []byte(fakeOCICase(t, fakeOCI, check)), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	img := filepath.Join(dir, "images")

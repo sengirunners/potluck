@@ -118,7 +118,7 @@ func TestOCICleanSealHelper(t *testing.T) {
 			exit = "1"
 		}
 		helper := `run) previous=;for arg;do if [ "$previous" = --cidfile ];then printf '%s\n' "` + cid + `" > "$arg";fi;previous=$arg;done; for arg; do printf '%s\n' "$arg"; done > "$d/runargs"; printf '4096\t/potluck-keep\n'; exit ` + exit + `;;`
-		if err := os.WriteFile(o.bin, []byte(fakeOCICase(t, fakeOCI, helper)), 0o700); err != nil {
+		if err := writeProgram(o.bin, []byte(fakeOCICase(t, fakeOCI, helper)), 0o700); err != nil {
 			t.Fatal(err)
 		}
 		b, err := o.CleanSeal("box-img", "lay1", []string{"node_modules", "ws/node_modules"})

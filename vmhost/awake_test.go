@@ -30,7 +30,7 @@ func fakeCaffeinate(t *testing.T) (log string) {
 	dir := t.TempDir()
 	log = filepath.Join(dir, "calls")
 	script := "#!/bin/sh\necho \"$$ $*\" >> \"$FAKE_CAFFEINATE_LOG\"\nwhile s=$(ps -o stat= -p \"$3\" 2>/dev/null); [ -n \"$s\" ] && [ \"${s#Z}\" = \"$s\" ]; do sleep 0.1; done\n"
-	if err := os.WriteFile(filepath.Join(dir, "caffeinate"), []byte(script), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(dir, "caffeinate"), []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("FAKE_CAFFEINATE_LOG", log)

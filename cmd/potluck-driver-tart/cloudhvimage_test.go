@@ -22,8 +22,8 @@ import (
 // build boot's console holds, so these tests are of what a build does: whether
 // it writes an image, what it leaves behind, what it downloads and asks Docker
 // for. The script runs from a copy of the tree whose agent Dockerfile has
-// other values on its ARG lines (agentArgs), so what the script takes from
-// that file shows.
+// other values on its ARG lines (agentArgs) and in the package.json beside it
+// (agentCLIs), so what the script takes from those files shows.
 type imageBuild struct {
 	t    *testing.T
 	dir  string
@@ -32,9 +32,11 @@ type imageBuild struct {
 
 var agentArgs = map[string]string{
 	"NODE_VERSION": "91.1.1", "NODE_SHA256_AMD64": "sum-node", "GH_VERSION": "92.2.2", "GH_SHA256_AMD64": "sum-gh",
-	"GO_VERSION": "93.3.3", "GO_SHA256_AMD64": "sum-go", "CLAUDE_CODE_VERSION": "94.4.4", "CODEX_VERSION": "95.5.5",
+	"GO_VERSION": "93.3.3", "GO_SHA256_AMD64": "sum-go",
 	"AGENT_PACKAGES": "pkg-one pkg-two", "AGENT_TOOLS": "tool-one tool-two",
 }
+
+var agentCLIs = map[string]string{"@anthropic-ai/claude-code": "94.4.4", "@openai/codex": "95.5.5"}
 
 var imageStandIns = map[string]string{
 	// -o <file> <url> writes a file; a url alone is Ubuntu's list of checksums.
@@ -143,6 +145,12 @@ func newImageBuild(t *testing.T) *imageBuild {
 		d = line.ReplaceAllString(d, "ARG "+name+"="+value)
 	}
 	b.write("repo/cmd/potluck-driver-tart/images/agent/Dockerfile", d)
+	var deps []string
+	for name, v := range agentCLIs {
+		deps = append(deps, `    "`+name+`": "`+v+`"`)
+	}
+	sort.Strings(deps)
+	b.write("repo/cmd/potluck-driver-tart/images/agent/package.json", "{\n  \"dependencies\": {\n"+strings.Join(deps, ",\n")+"\n  }\n}\n")
 	docker := regexp.MustCompile(`(?m)^docker_sha256=([0-9a-f]{64})$`).FindStringSubmatch(script)
 	if docker == nil {
 		t.Fatal("the image script pins no checksum for Docker's release")
@@ -424,8 +432,8 @@ func TestCloudHVImageChecksEveryDownload(t *testing.T) {
 }
 
 // The agent image is the agent template as a VM image: the versions it downloads and installs, the Ubuntu
-// packages and the tools its build boot checks for are the ones on the Dockerfile's ARG lines, whatever those
-// are. How each is installed is written in both files, and this does not compare that.
+// packages and the tools its build boot checks for are the ones on the Dockerfile's ARG lines and in its
+// package.json, whatever those are. How each is installed is written in both files, and this does not compare that.
 func TestCloudHVAgentImageIsTheAgentTemplate(t *testing.T) {
 	setUp, installed := imageConsoleLines(t)
 	b := newImageBuild(t)
@@ -447,7 +455,7 @@ func TestCloudHVAgentImageIsTheAgentTemplate(t *testing.T) {
 	} {
 		for _, want := range wants {
 			if !strings.Contains(b.file(file), want) {
-				t.Errorf("%s lacks %q, what the Dockerfile's ARG lines ask for; it is:\n%s", file, want, b.file(file))
+				t.Errorf("%s lacks %q, what the template's files ask for; it is:\n%s", file, want, b.file(file))
 			}
 		}
 	}
@@ -469,6 +477,20 @@ func TestCloudHVAgentImageIsTheAgentTemplate(t *testing.T) {
 			if code != 1 || !strings.Contains(said, "sets no "+name+"\n") || b.names("images") != "" ||
 				regexp.MustCompile(`(?m)^(docker (import|run)|cloud-hypervisor)`).MatchString(calls) {
 				t.Errorf("the build exited %d, left %q and went on to:\n%s\nit said:\n%s", code, b.names("images"), calls, said)
+			}
+		})
+	}
+	// So does a package.json that no longer pins one of the CLIs to a version.
+	const manifest = "repo/cmd/potluck-driver-tart/images/agent/package.json"
+	for name, v := range agentCLIs {
+		t.Run("without "+name, func(t *testing.T) {
+			b := newImageBuild(t)
+			b.write("console", installed+setUp)
+			b.write(manifest, strings.Replace(b.file(manifest), `"`+v+`"`, `"latest"`, 1))
+			code, said := b.run("20G", "agent")
+			if code != 1 || !strings.Contains(said, "pins no "+name+"\n") || b.names("images") != "" ||
+				regexp.MustCompile(`(?m)^(docker (import|run)|cloud-hypervisor)`).MatchString(b.file("calls")) {
+				t.Errorf("the build exited %d, left %q; it said:\n%s", code, b.names("images"), said)
 			}
 		})
 	}

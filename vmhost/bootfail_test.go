@@ -160,7 +160,7 @@ func TestFailureReportsAreBounded(t *testing.T) {
 func TestTartNamesItsComponents(t *testing.T) {
 	bin := t.TempDir()
 	script := func(name, body string) {
-		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(bin, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -187,7 +187,7 @@ func TestTartNamesItsPinnedSoftnet(t *testing.T) {
 	dir, pinDir := t.TempDir(), t.TempDir()
 	script := func(d, name, body string) string {
 		p := filepath.Join(d, name)
-		if err := os.WriteFile(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+		if err := writeProgram(p, []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		return p

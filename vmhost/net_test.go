@@ -43,7 +43,7 @@ func TestTartBootBlocksMail(t *testing.T) {
 	dir := t.TempDir()
 	argsFile := filepath.Join(dir, "args")
 	bin := filepath.Join(dir, "tart")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$1\" = run ] && printf '%s\\n' \"$@\" > "+strconv.Quote(argsFile)+"\nexit 0\n"), 0o755); err != nil {
+	if err := writeProgram(bin, []byte("#!/bin/sh\n[ \"$1\" = run ] && printf '%s\\n' \"$@\" > "+strconv.Quote(argsFile)+"\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fakeHostAddrs(t, nil, "192.168.1.20/24", "203.0.113.7/24", "203.0.113.9/24", "127.0.0.1/8", "100.101.5.5/32", "fe80::1/64", "2001:db8::5/64")
@@ -143,18 +143,18 @@ func TestTartBootUsesPinnedSoftnet(t *testing.T) {
 	if err := os.Mkdir(fallbackDir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(fallbackDir, "softnet"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	if err := writeProgram(filepath.Join(fallbackDir, "softnet"), []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", fallbackDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 	helper := filepath.Join(helperDir, "softnet")
-	if err := os.WriteFile(helper, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
+	if err := writeProgram(helper, []byte("#!/bin/sh\nexit 0\n"), 0755); err != nil {
 		t.Fatal(err)
 	}
 	result := filepath.Join(dir, "resolved")
 	tart := filepath.Join(dir, "tart")
 	script := "#!/bin/sh\nif [ \"$1\" = run ]; then command -v softnet > " + strconv.Quote(result) + "; fi\n"
-	if err := os.WriteFile(tart, []byte(script), 0755); err != nil {
+	if err := writeProgram(tart, []byte(script), 0755); err != nil {
 		t.Fatal(err)
 	}
 	cmd, held, err := (tartCLI{bin: tart, softnetPath: helper}).Boot("fake-vm", true, io.Discard)

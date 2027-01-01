@@ -333,7 +333,7 @@ func cloudhvFixture(t *testing.T, nap int) chTest {
 	qemu := filepath.Join(dir, "qemu-img") // makes the last argument, as create does
 	for p, body := range map[string]string{filepath.Join(dir, "images", "img.raw"): "disk", filepath.Join(dir, "fw"): "firmware",
 		qemu: "#!/bin/sh\nfor a; do last=$a; done\n: > \"$last\"\n"} {
-		if err := os.WriteFile(p, []byte(body), 0o700); err != nil {
+		if err := writeProgram(p, []byte(body), 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -872,7 +872,7 @@ func TestCloudHVHelperHoldsTheNetworkLock(t *testing.T) {
 	dir := t.TempDir()
 	helper := filepath.Join(dir, "helper")
 	gate := filepath.Join(dir, "end")
-	if err := os.WriteFile(helper, []byte("#!/bin/sh\nwhile [ ! -e '"+gate+"' ]; do sleep 0.05; done\n"), 0o700); err != nil {
+	if err := writeProgram(helper, []byte("#!/bin/sh\nwhile [ ! -e '"+gate+"' ]; do sleep 0.05; done\n"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	held, locked := cloudhvNetLock(dir, time.Second)

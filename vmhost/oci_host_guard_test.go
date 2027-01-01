@@ -49,8 +49,8 @@ rm) if [ "$GUARD_MODE" = attach-exits-during-cleanup ]; then sleep 30; fi;;
 *) exit 2;;
 esac
 `
-			_ = os.WriteFile(filepath.Join(bin, "sudo"), []byte(sudo), 0700)
-			_ = os.WriteFile(filepath.Join(bin, "docker"), []byte(docker), 0700)
+			_ = writeProgram(filepath.Join(bin, "sudo"), []byte(sudo), 0700)
+			_ = writeProgram(filepath.Join(bin, "docker"), []byte(docker), 0700)
 			r, w, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
@@ -161,7 +161,7 @@ cg="$HOST_TEST_ROOT/potluck.slice/$7"; mkdir -p "$cg"
 printf '1048576\n' > "$cg/memory.max"; printf '100000 100000\n' > "$cg/cpu.max"; printf 'populated 0\n' > "$cg/cgroup.events"
 `
 				for name, body := range map[string]string{"sudo": fakeSudo, "busctl": busctl, "docker": "#!/bin/sh\n[ \"$1\" != start ] || exec sleep 30\n"} {
-					if err := os.WriteFile(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
+					if err := writeProgram(filepath.Join(bin, name), []byte(body), 0o700); err != nil {
 						t.Fatal(err)
 					}
 				}

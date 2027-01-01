@@ -36,7 +36,7 @@ func TestBootRefusesAWithdrawnManagedSoftnet(t *testing.T) {
 	tart := filepath.Join(dir, "tart")
 	resolved := filepath.Join(dir, "resolved")
 	script := "#!/bin/sh\nif [ \"$1\" = run ]; then command -v softnet > " + strconv.Quote(resolved) + "; fi\n"
-	if err := os.WriteFile(tart, []byte(script), 0o755); err != nil {
+	if err := writeProgram(tart, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	cmd, held, err := (tartCLI{bin: tart, softnetPath: store.Current()}).Boot("fake-vm", true, io.Discard)

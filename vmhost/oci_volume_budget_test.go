@@ -18,7 +18,7 @@ func boundedVolumeFixture(t *testing.T, runtime string, profileOn bool) (map[str
 	installProfileOnFakeEngine(t, p, dir)
 	t.Setenv("PATH", filepath.Dir(o.bin)+":"+os.Getenv("PATH"))
 	for _, name := range []string{"sudo", "busctl"} {
-		if err := os.WriteFile(filepath.Join(filepath.Dir(o.bin), name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+		if err := writeProgram(filepath.Join(filepath.Dir(o.bin), name), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -27,7 +27,7 @@ func boundedVolumeFixture(t *testing.T, runtime string, profileOn bool) (map[str
 	_ = os.WriteFile(filepath.Join(dir, "images", image+".inspect"), []byte("agent\nHOME=/home/agent\n"), 0600)
 	// The helper would succeed if reached. Its CLI is still only a private fake.
 	script := fakeOCICase(t, fakeOCI, "run) printf '123\\t/potluck-measure/0\\n'; exit 0;;")
-	if err := os.WriteFile(o.bin, []byte(script), 0700); err != nil {
+	if err := writeProgram(o.bin, []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
 	m := map[string]string{"target": "bounded-volumes", "kind": "box", "vm": "oci", "oci_cli": o.bin, "oci_runtime": runtime, "state_dir": stateDir(t), "size": "c1m2", "cpu": "1", "memory": "2048", "images": image, "boot_timeout_s": "1", "admission_ttl_s": "120", "persist_min_free_gb": "0"}
@@ -210,7 +210,7 @@ func TestKnownVolumeHelperUsesPinnedBoundedCommands(t *testing.T) {
 				helper = "run) echo 'Conflict: name already in use' >&2;exit 125;;"
 			}
 			script = fakeOCICase(t, script, helper)
-			if err := os.WriteFile(o.bin, []byte(script), 0700); err != nil {
+			if err := writeProgram(o.bin, []byte(script), 0700); err != nil {
 				t.Fatal(err)
 			}
 			t.Setenv("FAKE_EXPECT_ENGINE", endpoint)
@@ -249,7 +249,7 @@ func TestNativeShelfBoundariesNeverStartHelper(t *testing.T) {
 			t.Run(runtime+"/"+map[bool]string{true: "profile", false: "missing-profile"}[profile], func(t *testing.T) {
 				m, o, dir := boundedVolumeFixture(t, runtime, profile)
 				script := fakeOCICase(t, fakeOCI, "run) printf 'bytes 123 files 1\\n'; exit 0;;")
-				if err := os.WriteFile(o.bin, []byte(script), 0700); err != nil {
+				if err := writeProgram(o.bin, []byte(script), 0700); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(filepath.Join(dir, "cache-volume"), nil, 0600); err != nil {

@@ -73,7 +73,7 @@ grep -Eq "bootout system/com.(openssh|apple).$s|disable --now ssh.socket" "$LOG"
 			"uname": "echo " + osName, "id": "echo 501", "sudo": `echo "sudo $*" >>"$LOG"; [ "$1" = -n ] && shift; exec "$@"`,
 			"launchctl": `echo "launchctl $*" >>"$LOG"`, "systemctl": `echo "systemctl $*" >>"$LOG"`, "nc": nc,
 		} {
-			if err := os.WriteFile(filepath.Join(stub, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
+			if err := writeProgram(filepath.Join(stub, name), []byte("#!/bin/sh\n"+body+"\n"), 0o755); err != nil {
 				t.Fatal(err)
 			}
 		}

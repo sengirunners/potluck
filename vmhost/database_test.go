@@ -118,7 +118,7 @@ else
 fi
 `
 			path := filepath.Join(m["state_dir"], "fakevms", r.VM, "bin", "sh")
-			if err := os.WriteFile(path, []byte(shim), 0700); err != nil {
+			if err := writeProgram(path, []byte(shim), 0700); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -179,7 +179,7 @@ func TestDatabaseOCIStartupLifecycle(t *testing.T) {
 	if !strings.Contains(fakeOCI, needle) {
 		t.Fatal("fake OCI exec boundary missing")
 	}
-	if err := os.WriteFile(m["oci_cli"], []byte(strings.Replace(fakeOCI, needle, replacement, 1)), 0700); err != nil {
+	if err := writeProgram(m["oci_cli"], []byte(strings.Replace(fakeOCI, needle, replacement, 1)), 0700); err != nil {
 		t.Fatal(err)
 	}
 	// Populate one ordinary warm box first. A database acquire must make its

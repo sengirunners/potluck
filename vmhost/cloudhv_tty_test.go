@@ -138,7 +138,7 @@ func TestCloudHVBoxTerminalEnds(t *testing.T) {
 	gone("a signal", pid)
 
 	// The guest's signal command now hangs: a guest can make it.
-	if err := os.WriteFile(filepath.Join(bin, "perl"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(bin, "perl"), []byte("#!/bin/sh\nexec sleep 60\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	b = openTerm(t, m, h, 24, 80, []string{"sh", "-c", `echo $$; exec sleep 60`}, "timeout_s", 5)
@@ -150,7 +150,7 @@ func TestCloudHVBoxTerminalEnds(t *testing.T) {
 	gone("a timeout in a guest that does not answer", pid)
 
 	// And one whose signal command fails: signal says so, and sends once it works.
-	if err := os.WriteFile(filepath.Join(bin, "perl"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(bin, "perl"), []byte("#!/bin/sh\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	b = openTerm(t, m, h, 24, 80, []string{"sh", "-c", `echo $$; exec sleep 60`})

@@ -29,7 +29,7 @@ func TestBoxJITConfigStartsTheRunner(t *testing.T) {
 	}
 	got := filepath.Join(dir, "started")
 	// A runner stays up, listening for its job (release ends it).
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", got)), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"$*\" >%q\nexec sleep 60\n", got)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m["target"], m["kind"], m["size"], m["cpu"], m["memory"] = "t", "box", "small", "1", "512"
@@ -77,7 +77,7 @@ func TestBoxJITConfigStartsTheRunner(t *testing.T) {
 		t.Errorf("the same request_id without its jit_config: %v, want bad_request", err)
 	}
 	// A runner that dies at start fails the acquire.
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte("#!/bin/sh\nexit 3\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := call(t, m, "acquire", "", map[string]any{"request_id": "dies", "ttl_s": 60, "jit_config": jit}); code(err) != "unavailable" || !strings.Contains(err.Error(), "exited 3") {
@@ -216,7 +216,7 @@ func TestJITHookStopsWhatTheBrokerRefuses(t *testing.T) {
 			}
 		}
 		out, errs, pidf, job := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env")
-		if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		launch := exec.Command("sh", "-c", jitLaunch, "sh", runner, "acme/app", c.events, "")
@@ -281,7 +281,7 @@ func TestJITHookOpenIfPrivateChecksThePayload(t *testing.T) {
 			}
 		}
 		out, errs, pidf, job := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env")
-		if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		launch := exec.Command("sh", "-c", jitLaunch, "sh", runner, "acme/app", broker, "", "", "", "", "", "", "", c.open)
@@ -323,7 +323,7 @@ func TestJITHookStopsTheWorkerWithoutPs(t *testing.T) {
 	}
 	read := func(p string) string { b, _ := os.ReadFile(p); return string(b) }
 	busybox := t.TempDir()
-	if err := os.WriteFile(filepath.Join(busybox, "ps"), []byte("#!/bin/sh\necho \"ps: unrecognized option: p\" >&2\nexit 1\n"), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(busybox, "ps"), []byte("#!/bin/sh\necho \"ps: unrecognized option: p\" >&2\nexit 1\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	setup := func() (dir, runner string) {
@@ -346,7 +346,7 @@ func TestJITHookStopsTheWorkerWithoutPs(t *testing.T) {
 	for name, hookPath := range map[string]string{"no ps": t.TempDir(), "a BusyBox ps": busybox} {
 		dir, runner := setup()
 		out, errs, pidf, job := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env")
-		if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fakeRunnerShPath(node, out, errs, pidf, job, hookPath)), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fakeRunnerShPath(node, out, errs, pidf, job, hookPath)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		launch := start(dir, runner, os.Getenv("PATH"))
@@ -379,7 +379,7 @@ func TestJITHookStopsTheWorkerWithoutPs(t *testing.T) {
 	for name, path := range map[string]string{"no ps": tools, "a BusyBox ps": busybox + ":" + tools} {
 		dir, runner := setup()
 		pidf := filepath.Join(dir, "pid")
-		if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho $$ >%q\nexec sleep 60\n", pidf)), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho $$ >%q\nexec sleep 60\n", pidf)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		launch := start(dir, runner, path)
@@ -423,7 +423,7 @@ func TestBoxJITGuardReachesTheRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errs, pidf, job := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env")
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m["target"], m["kind"], m["size"], m["cpu"], m["memory"] = "t", "box", "small", "1", "512"
@@ -490,7 +490,7 @@ func TestBoxJITGuardOpenIfPrivateReachesTheRunner(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, errs, pidf, job := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env")
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fakeRunnerSh(node, out, errs, pidf, job)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m["target"], m["kind"], m["size"], m["cpu"], m["memory"] = "t", "box", "small", "1", "512"
@@ -594,7 +594,7 @@ func TestJITHookHoldsARunForItsSecrets(t *testing.T) {
 			}
 		}
 		out, errs, pidf, job, envf := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env"), filepath.Join(dir, "env")
-		if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fakeRunnerShEnv(node, out, errs, pidf, job, envf)), 0o755); err != nil {
+		if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fakeRunnerShEnv(node, out, errs, pidf, job, envf)), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		marker := filepath.Join(secrets, protocol.SecretNameReady)
@@ -652,7 +652,7 @@ func TestJITHookHoldsARunForItsSecrets(t *testing.T) {
 		t.Fatal(err)
 	}
 	envf := filepath.Join(dir, "env")
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"${POTLUCK_SECRETS-unset} ${ZM_SECRETS-unset}\" >%q\n", envf)), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(fmt.Sprintf("#!/bin/sh\necho \"${POTLUCK_SECRETS-unset} ${ZM_SECRETS-unset}\" >%q\n", envf)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	launch := exec.Command("sh", "-c", jitLaunch, "sh", runner, "acme/app", "push", "", "", "", "", "", "", "")
@@ -713,7 +713,7 @@ func TestBoxJITRunGuard(t *testing.T) {
 
 	m, dir := binding("fake/linux@sha256:" + strings.Repeat("ab", 32))
 	out, errs, pidf, job, envf := filepath.Join(dir, "out"), filepath.Join(dir, "hook-stderr"), filepath.Join(dir, "pid"), filepath.Join(dir, "job.env"), filepath.Join(dir, "env")
-	if err := os.WriteFile(filepath.Join(m["runner_dir"], "run.sh"), []byte(fakeRunnerShEnv(node, out, errs, pidf, job, envf)), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(m["runner_dir"], "run.sh"), []byte(fakeRunnerShEnv(node, out, errs, pidf, job, envf)), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if d, _ := call(t, m, "describe", "", nil); !strings.Contains(fmt.Sprint(d["capabilities"]), protocol.CapJITGuardRun) {

@@ -463,7 +463,7 @@ while [ ! -e %[1]q/job-$2 ]; do sleep 0.1; done
 echo "2026-11-12 12:00:00Z: Running job: build"
 while [ ! -e %[1]q/done-$2 ]; do sleep 0.1; done
 `, dir)
-	if err := os.WriteFile(filepath.Join(runner, "run.sh"), []byte(run), 0o755); err != nil {
+	if err := writeProgram(filepath.Join(runner, "run.sh"), []byte(run), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	m["target"], m["kind"], m["size"], m["cpu"], m["memory"], m["runner_dir"], m["linux_slots"] = "t", "box", "small", "1", "512", runner, "3"

@@ -26,7 +26,7 @@ func testHostProfileRuntime(t *testing.T, runtime string) (string, *ociHostProfi
 		t.Fatal(err)
 	}
 	binary := []byte("#!/bin/sh\necho 'Kata Containers containerd shim (Rust): id: io.containerd.kata.v2, version: 4.3.1, commit: 03cf2ec06a5d302f23af811744f6bcea49988bfb'\n")
-	if err := os.WriteFile(shim, binary, 0700); err != nil {
+	if err := writeProgram(shim, binary, 0700); err != nil {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(config)

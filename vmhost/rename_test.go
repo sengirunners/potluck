@@ -66,7 +66,7 @@ func TestOCIListBothLabels(t *testing.T) {
 		"*label=dev.zm.run-target=1*) printf 'zmrt-a\\tUp 1 second\\n' ;;\n" +
 		"*label=dev.potluck.run-target=1*) printf 'potluck-b\\tCreated\\nzmrt-a\\tUp 1 second\\n' ;;\n" +
 		"esac\n"
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := writeProgram(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	vs, err := ociCLI{bin: bin}.List()

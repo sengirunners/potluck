@@ -282,7 +282,7 @@ func TestOCIKeptBoxRootMustMatchTheBinding(t *testing.T) {
 func TestOCIRootRuntimeSymlinked(t *testing.T) {
 	bin := t.TempDir()
 	real := filepath.Join(bin, "runsc-20261102")
-	if err := os.WriteFile(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
+	if err := writeProgram(real, []byte("#!/bin/sh\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	link := filepath.Join(bin, "runsc")

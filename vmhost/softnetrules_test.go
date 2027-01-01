@@ -35,7 +35,7 @@ func TestTartBootRefusedWithoutHostAddresses(t *testing.T) {
 	dir := t.TempDir()
 	ran := filepath.Join(dir, "ran")
 	bin := filepath.Join(dir, "tart")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$1\" = run ] && touch "+strconv.Quote(ran)+"\nexit 0\n"), 0o755); err != nil {
+	if err := writeProgram(bin, []byte("#!/bin/sh\n[ \"$1\" = run ] && touch "+strconv.Quote(ran)+"\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fakeHostAddrs(t, errors.New("route socket closed"))
@@ -103,7 +103,7 @@ func TestTartBootRefusedWithoutThePublicAddress(t *testing.T) {
 	dir := t.TempDir()
 	ran := filepath.Join(dir, "ran")
 	bin := filepath.Join(dir, "tart")
-	if err := os.WriteFile(bin, []byte("#!/bin/sh\n[ \"$1\" = run ] && touch "+strconv.Quote(ran)+"\nexit 0\n"), 0o755); err != nil {
+	if err := writeProgram(bin, []byte("#!/bin/sh\n[ \"$1\" = run ] && touch "+strconv.Quote(ran)+"\nexit 0\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	fakeHostAddrs(t, nil, "192.168.1.20/24")

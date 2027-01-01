@@ -81,7 +81,7 @@ func TestDefaultPins(t *testing.T) {
 	if got := computeapi.BoxTemplates(); !slices.Equal(got, []string{"agent", "browser"}) {
 		t.Errorf("published templates: %v", got)
 	}
-	const browserPin = "ghcr.io/sengirunners/potluck-box-browser@sha256:28b009beab77de08afbc02a1205085a4e595191f32198e4c8df3e164583b487e"
+	const browserPin = "ghcr.io/sengirunners/potluck-box-browser@sha256:a317004368ffbbcb820fc0fde6f3c993a6f1424cfe4b5fd03e0b41a3552b9574"
 	if b := have["oci browser"]; b.OS != "linux" || b.Image != browserPin || b.RunnerDir != "/home/runner" {
 		t.Errorf("oci's browser template: %+v", b)
 	}

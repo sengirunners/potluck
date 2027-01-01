@@ -1,0 +1,9 @@
+{
+  "name": "potluck-box-agent-clis",
+  "description": "The coding-agent CLIs the agent box image installs, at exact versions. Dependabot proposes bumps.",
+  "private": true,
+  "dependencies": {
+    "@anthropic-ai/claude-code": "2.1.358",
+    "@openai/codex": "0.180.0"
+  }
+}

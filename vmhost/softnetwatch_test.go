@@ -49,7 +49,7 @@ while IFS= read -r line <&4; do
 done
 exec sleep 600
 `
-	if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+	if err := writeProgram(bin, []byte(script), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	return bin, dir

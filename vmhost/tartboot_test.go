@@ -30,7 +30,7 @@ func TestTartBootDropsUSBAccessoriesWhenTartKnowsTheFlag(t *testing.T) {
 				help = "exit 3"
 			}
 			script := "#!/bin/sh\nif [ \"$1 $2\" = 'run --help' ]; then " + help + "; exit 0; fi\n[ \"$1\" = run ] && printf '%s\\n' \"$@\" > " + strconv.Quote(argsFile) + "\nexit 0\n"
-			if err := os.WriteFile(bin, []byte(script), 0o755); err != nil {
+			if err := writeProgram(bin, []byte(script), 0o755); err != nil {
 				t.Fatal(err)
 			}
 			for _, isolated := range []bool{true, false} {

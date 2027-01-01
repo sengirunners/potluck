@@ -1,0 +1,56 @@
+# Pinned upstream releases Dependabot cannot watch. Today: Tart (tartpin/builds.go). A newer upstream release, or a
+# check that could not ask for it, opens one issue (scripts/ci/failing-issue.sh); the run's log says which. The next
+# pass closes it. The bump is not made here: a new Tart runs on lenders' Macs, so someone reads its release notes and
+# measures the download.
+# The other watchers are .github/dependabot.yml (Go modules, actions, the agent image's CLIs).
+name: pins
+on:
+  schedule:
+    - cron: "41 8 * * 1"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tart:
+    # The public copy gets the pin from here; it has nothing to report.
+    if: endsWith(github.repository, '-private')
+    runs-on: sengi-standard-2-ubuntu-2404
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version-file: go.mod
+      - name: Tart's latest release is pinned
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest=$(gh api repos/openai/tart/releases/latest --jq .tag_name)
+          # An empty tag would skip the test and pass.
+          [ -n "$latest" ]
+          POTLUCK_UPSTREAM_TART=$latest go test -count=1 -v -run '^TestUpstreamsLatestReleaseIsPinned$' ./tartpin
+  report:
+    needs: tart
+    if: always() && (needs.tart.result == 'success' || needs.tart.result == 'failure')
+    runs-on: sengi-standard-2-ubuntu-2404
+    permissions:
+      contents: read
+      issues: write
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: scripts/ci/failing-issue.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RESULT: ${{ needs.tart.result }}
+          URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        shell: bash
+        run: bash scripts/ci/failing-issue.sh "Tart pin check failing" "$RESULT" "$URL" "The check that tartpin pins Tart's latest release (the run's log names the release and what to do)"
